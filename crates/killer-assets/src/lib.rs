@@ -24,6 +24,7 @@ pub mod projectile;
 pub mod ribbon_point;
 pub mod pickup;
 pub mod pawn_textures;
+pub mod physics_trailer;
 pub mod part_materials;
 pub mod scene;
 pub mod shots;

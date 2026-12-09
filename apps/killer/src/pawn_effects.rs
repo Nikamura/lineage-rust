@@ -617,15 +617,11 @@ fn sync_transients(renderer: &mut Renderer, cache: &mut CharacterCache, transien
             trailer.same_rotation = same_rotation;
         }
         let follow = match spawn.owner {
-            Some(owner) if trailer.physics == killer_assets::client::PHYS_TRAILER => {
-                if trailer.relative_trail {
-                    continue;
-                }
-                Some((owner, characters::OwnerFollow {
-                    pre_pivot: trailer.pre_pivot.then_some(owner.pre_pivot),
-                    rotation: (!trailer.same_rotation).then_some(spawn.rotation),
-                }))
-            }
+            Some(owner) if trailer.physics == killer_assets::client::PHYS_TRAILER => Some((owner, characters::OwnerFollow {
+                pre_pivot: trailer.pre_pivot.then_some(owner.pre_pivot),
+                rotation: (!trailer.same_rotation).then_some(spawn.rotation),
+                relative_offset: trailer.relative_trail.then(|| glam::Vec3::from(trailer.relative_offset)),
+            })),
             Some(owner) if owner.relative => continue,
             _ => None,
         };

@@ -397,10 +397,22 @@ pub struct Transient {
 
 /// `AActor::physTrailer` (0x105fe4c0), ramo `Physics == 10`: posição = `Owner.Location` mais o `TrailerPrePivot` quando a
 /// classe tem `bTrailerPrePivot`; rotação = `Owner.Rotation` quando tem `bTrailerSameRotation`, senão a do próprio ator.
+/// Com `bRelativeTrail` a posição é `Owner.Location` mais `RelativeTrailOffset` girado pela rotação do dono, e o
+/// `TrailerPrePivot` é ignorado (ver `killer_assets::physics_trailer`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct OwnerFollow {
     pub pre_pivot: Option<Vec3>,
     pub rotation: Option<[i32; 3]>,
+    pub relative_offset: Option<Vec3>,
+}
+
+impl OwnerFollow {
+    pub fn location(&self, owner: Vec3, owner_rotation: [i32; 3]) -> Vec3 {
+        match self.relative_offset {
+            Some(offset) => owner + Vec3::from(killer_assets::physics_trailer::relative_offset(owner_rotation, offset.to_array())),
+            None => owner + self.pre_pivot.unwrap_or(Vec3::ZERO),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1104,8 +1116,12 @@ pub fn light_actor(
     let Some(actor) = &light.actor else { return pawn };
     let follow = trailers
         .get(actor.class)
-        .filter(|trailer| trailer.physics == killer_assets::client::PHYS_TRAILER && !trailer.relative_trail)
-        .map(|trailer| killer_assets::pawn_light::TrailerFollow { pre_pivot: trailer.pre_pivot, same_rotation: trailer.same_rotation });
+        .filter(|trailer| trailer.physics == killer_assets::client::PHYS_TRAILER)
+        .map(|trailer| killer_assets::pawn_light::TrailerFollow {
+            pre_pivot: trailer.pre_pivot,
+            same_rotation: trailer.same_rotation,
+            relative_offset: trailer.relative_trail.then_some(trailer.relative_offset),
+        });
     killer_assets::pawn_light::follow_actor(actor, pawn, follow)
 }
 
@@ -1988,7 +2004,7 @@ impl CharacterCache {
     pub fn spawn_owner_effect(&mut self, object_id: i32, key: AppearanceKey, class: &str) -> u64 {
         let handle = self.next_transient;
         self.next_transient += 1;
-        let follow = OwnerFollow { pre_pivot: None, rotation: None };
+        let follow = OwnerFollow { pre_pivot: None, rotation: None, relative_offset: None };
         self.transients.push(Transient { handle, object_id, key, bone: None, yaw: 0, relative: Vec3::ZERO, follow: Some(follow), owner_rotation: false, ribbon: false, life: None });
         self.transient_spawns.push(TransientSpawn { handle, class: class.to_owned(), stick_velocity: None, modifiers: EffectModifiers::default(), trailer: None });
         handle
@@ -2666,7 +2682,7 @@ pub fn instances_drawn(
                 if let Some(follow) = transient.follow {
                     cache.transient_frames.push(TransientFrame {
                         handle: transient.handle,
-                        location: entity.position + follow.pre_pivot.unwrap_or(Vec3::ZERO),
+                        location: follow.location(entity.position, [0, entity.heading, 0]),
                         rotation: follow.rotation.unwrap_or([0, entity.heading, 0]),
                         zone,
                         ribbon: None,
@@ -4110,8 +4126,12 @@ mod tests {
         cache.note_trailer_class(effect.class, trailer);
         cache.note_trailer_class(effect.class, killer_assets::client::TrailerClass::default());
         assert_eq!(light_actor(&cache.trailer_classes, &light, pawn), Actor { location: [100.0, 200.0, 260.0], rotation: [0, 16384, 0] });
+        // bRelativeTrail: Owner.Location + RelativeTrailOffset turned by the owner's yaw; TrailerPrePivot is ignored.
         cache.trailer_classes.insert(effect.class.to_owned(), killer_assets::client::TrailerClass { relative_trail: true, ..trailer });
-        assert_eq!(light_actor(&cache.trailer_classes, &light, pawn).location, [0.0; 3]);
+        assert_eq!(light_actor(&cache.trailer_classes, &light, pawn).location, [100.0, 200.0, 300.0]);
+        cache.trailer_classes.insert(effect.class.to_owned(), killer_assets::client::TrailerClass { relative_trail: true, relative_offset: [10.0, 0.0, 5.0], ..trailer });
+        let ahead = glam::Vec3::from(light_actor(&cache.trailer_classes, &light, pawn).location);
+        assert!((ahead - glam::Vec3::new(100.0, 210.0, 305.0)).length() < 1e-3, "{ahead}");
     }
 
     #[test]

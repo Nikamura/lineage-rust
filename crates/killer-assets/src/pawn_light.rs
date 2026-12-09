@@ -70,10 +70,12 @@ pub struct LightActor {
     pub pre_pivot: [f32; 3],
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TrailerFollow {
     pub pre_pivot: bool,
     pub same_rotation: bool,
+    /// `bRelativeTrail`: `RelativeTrailOffset`, placed in the owner's rotated frame (wins over `pre_pivot`).
+    pub relative_offset: Option<[f32; 3]>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -472,7 +474,11 @@ pub fn add_phase_light(list: &mut Vec<PawnLight>, light: &PhaseLight, actor: Lig
 pub fn follow_actor(actor: &LightActor, owner: Actor, trailer: Option<TrailerFollow>) -> Actor {
     match trailer {
         Some(follow) => Actor {
-            location: if follow.pre_pivot { sum(owner.location, actor.pre_pivot) } else { owner.location },
+            location: match follow.relative_offset {
+                Some(offset) => sum(owner.location, crate::physics_trailer::relative_offset(owner.rotation, offset)),
+                None if follow.pre_pivot => sum(owner.location, actor.pre_pivot),
+                None => owner.location,
+            },
             rotation: if follow.same_rotation { owner.rotation } else { actor.rotation },
         },
         None => Actor { location: actor.location, rotation: actor.rotation },
@@ -634,7 +640,7 @@ mod tests {
         assert_eq!((light.life, light.radius, light.location), (1.5, 775.0, [0.0; 3]));
         assert_eq!(light.target, [100.0, 200.0, 340.0]);
         assert_eq!(light.actor, Some(actor));
-        let effect = follow_actor(&actor, Actor { location: [100.0, 200.0, 300.0], rotation: [0, 16384, 0] }, Some(TrailerFollow { pre_pivot: true, same_rotation: false }));
+        let effect = follow_actor(&actor, Actor { location: [100.0, 200.0, 300.0], rotation: [0, 16384, 0] }, Some(TrailerFollow { pre_pivot: true, same_rotation: false, relative_offset: None }));
         assert_eq!(effect, Actor { location: [100.0, 200.0, 340.0], rotation: [0; 3] });
         assert_eq!(light.position(Some(effect)), [100.0, 200.0, 340.0]);
         let still = follow_actor(&actor, Actor { location: [100.0, 200.0, 300.0], rotation: [0, 16384, 0] }, None);

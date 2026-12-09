@@ -16,13 +16,16 @@ use thiserror::Error;
 use ue2_level::Level;
 use ue2_package::{ObjectRef, Package};
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct TrailerClass {
     pub physics: u8,
     pub pre_pivot: bool,
     pub same_rotation: bool,
     pub relative_trail: bool,
     pub no_owner_destroy: bool,
+    /// `Actor.RelativeTrailOffset` (the vector at `+0x68` that the `bRelativeTrail` branch of `physTrailer` rotates
+    /// by the owner's rotation).
+    pub relative_offset: [f32; 3],
 }
 
 pub const PHYS_TRAILER: u8 = 10;
@@ -419,10 +422,13 @@ impl Client {
 
     /// Propriedades de `AActor::physTrailer` (0x105fe4c0) lidas dos padrões da classe: `Physics` (10 = trailer, o ramo
     /// `cmp cl, 0xa`) e os bits `bTrailerPrePivot` (0x40000), `bTrailerSameRotation` (0x20000), `bRelativeTrail`
-    /// (0x100000) e `bTrailerNoOwnerDestroy` (0x80000) testados nesse ramo.
+    /// (0x100000) e `bTrailerNoOwnerDestroy` (0x80000) testados nesse ramo, mais `RelativeTrailOffset` (o vetor em
+    /// `+0x68` do ator que o ramo `bRelativeTrail` gira pela rotação do dono). No Engine.dll C4 de `~/L2C4` (base
+    /// 0x10300000) a função começa em 0x105fe2c0 (export `?physTrailer@AActor@@QAEXM@Z`).
     pub fn trailer_class(&mut self, path: &str) -> Result<TrailerClass,AssetError> {
         let flags = self.class_boolean_defaults(path,&["bTrailerPrePivot","bTrailerSameRotation","bRelativeTrail","bTrailerNoOwnerDestroy"])?;
         let physics = self.class_byte_defaults(path,&["Physics"])?;
+        let offset = self.class_vector_defaults(path,&["RelativeTrailOffset"])?;
         let flag = |name: &str| flags.get(name).copied().unwrap_or(false);
         Ok(TrailerClass {
             physics: physics.get("Physics").copied().unwrap_or(0),
@@ -430,6 +436,7 @@ impl Client {
             same_rotation: flag("bTrailerSameRotation"),
             relative_trail: flag("bRelativeTrail"),
             no_owner_destroy: flag("bTrailerNoOwnerDestroy"),
+            relative_offset: offset.get("RelativeTrailOffset").copied().unwrap_or([0.0; 3]),
         })
     }
 
