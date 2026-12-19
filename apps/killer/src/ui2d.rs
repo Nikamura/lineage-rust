@@ -818,6 +818,7 @@ pub fn abnormal_view(world: &World, tables: Option<&DatTables>, now: Instant) ->
 }
 
 pub struct GameUi {
+    pub touch_layout: bool,
     pub chat_second: Option<killer_platform::time::Instant>,
     pub chat_seen: u64,
     pub chat_origin: Option<(i32, i32)>,
@@ -986,6 +987,10 @@ impl GameUi {
     }
 
     pub fn load(client: &mut Client, size: (i32, i32)) -> Result<GameUi, Box<dyn std::error::Error + Send + Sync>> {
+        Self::load_with_touch(client, size, cfg!(target_os = "ios"))
+    }
+
+    pub fn load_with_touch(client: &mut Client, size: (i32,i32), touch_layout: bool) -> Result<GameUi, Box<dyn std::error::Error + Send + Sync>> {
         let localization = parse_ini(&client.read_system_text(LOCALIZATION_INI)?);
         let fonts = FontSet::from_localization(&localization)
             .ok_or_else(|| AssetError::NotFound(format!("{LOCALIZATION_INI}: language fonts")))?;
@@ -1003,12 +1008,13 @@ impl GameUi {
         windows_info.discard_off_screen(options.viewport.unwrap_or(size));
         let filter = ChatFilter::from_ini(&optional_ini(client, CHAT_FILTER_INI));
         let mut ui = GameUi::new(small, large, options, windows_info, filter, size)?;
+        ui.touch_layout = touch_layout;
         for atlas in gfx_atlases {
             let data = killer_assets::textures::TextureData { width: atlas.width, height: atlas.height, format: killer_assets::textures::TextureFormatKind::Rgba8, mips: vec![atlas.rgba()] };
             ui.texture_bank.insert(&atlas.name, data);
         }
         if l2_dat::Chronicle::forced() == Some(l2_dat::Chronicle::Interlude) {
-            match crate::ui_interlude::InterludeUi::load(client, &mut ui.texture_bank, ui.shortcut.vertical, &ui.windows_info) {
+            match crate::ui_interlude::InterludeUi::load(client, &mut ui.texture_bank, ui.shortcut.vertical, &ui.windows_info, touch_layout) {
                 Ok(interlude) => ui.interlude = Some(interlude),
                 Err(error) => log::warn!("interface.xdat: {error}"),
             }
@@ -1195,6 +1201,7 @@ impl GameUi {
         let window_registry = WindowRegistry::from_windows(&desktop.windows)?;
         let alpha = frame_alpha(&options);
         let mut ui = GameUi {
+            touch_layout: cfg!(target_os = "ios"),
             chat_second: None,
             chat_seen: 0,
             chat_origin: None,
@@ -1770,7 +1777,7 @@ impl GameUi {
         if let Some(window) = self.desktop.window_mut(WindowId::PARTY_STATUS) {
             let height = views.party.height();
             window.visible = height > 0;
-            if !interlude_hud || cfg!(target_os = "ios") {
+            if !interlude_hud || self.touch_layout {
                 window.rect.h = height;
                 window.grip = party::grip(height);
             }
@@ -2019,15 +2026,12 @@ impl GameUi {
         button_map.clear();
         let style = |id: WindowId| killer_ui::window_owner::original_registration(id).map(|registration| registration.flags_argument);
         let front = self.desktop.windows.iter().rev().find(|w| w.visible && style(w.id).is_some_and(|flags| flags & 0x800000 != 0)).or_else(|| self.desktop.windows.iter().rev().find(|w| w.visible)).map(|w| w.id);
-        #[cfg(target_os = "ios")]
-        let chat_open = self.desktop.window(WindowId::CHAT).is_some_and(|w| w.visible);
-        #[cfg(target_os = "ios")]
-        if chat_open || self.desktop.windows.iter().any(|w| w.visible && matches!(w.id, WindowId::MAIN
+        let chat_open = self.touch_layout && self.desktop.window(WindowId::CHAT).is_some_and(|w| w.visible);
+        if chat_open || self.touch_layout && self.desktop.windows.iter().any(|w| w.visible && matches!(w.id, WindowId::MAIN
             | WindowId::INVENTORY | WindowId::SYSTEM_MENU | WindowId::MAP_COVER | WindowId::BOARD | WindowId::OPTION)) {
             list.draw_fill(0, 0, self.desktop.size.0, self.desktop.size.1, Argb(0x86040a12));
         }
         for window in &self.desktop.windows {
-            #[cfg(target_os = "ios")]
             if chat_open && matches!(window.id, WindowId::STATUS | WindowId::ABNORMAL_STATUS | WindowId::TARGET | WindowId::PARTY_STATUS) {
                 continue;
             }
@@ -2037,7 +2041,7 @@ impl GameUi {
             if !window.visible { continue; }
             if self.shortcut.modern.is_some() && (matches!(window.id, WindowId::STATUS | WindowId::CHAT | WindowId::SYSTEM_MSG | WindowId::SHORTCUT) || crate::ui_modern_windows::supports(window.id)) { continue; }
             let first = list.buttons.len();
-            list.transparent = !cfg!(target_os = "ios") && self.options.transparency && front != Some(window.id) && style(window.id).is_some_and(|flags| flags & 0x80000 == 0);
+            list.transparent = !self.touch_layout && self.options.transparency && front != Some(window.id) && style(window.id).is_some_and(|flags| flags & 0x80000 == 0);
             self.paint_window(&mut list,window,world,chat,target,views);
             list.transparent = false;
             button_map.extend(list.buttons[first..].iter().map(|button| (window.id, *button)));

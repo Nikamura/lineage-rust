@@ -81,8 +81,8 @@ export function attachTouchKeyboard({canvas, send, inLobby, document = globalThi
 
     return {
         // Called for every canvas pointer event. Returns true when the canvas must not take focus.
-        pointer(kind, event) {
-            if (event.pointerType === 'mouse' || !inLobby()) return false;
+        pointer(kind, event, wantsInput = inLobby()) {
+            if (event.pointerType === 'mouse' || !wantsInput) return false;
             // pointerup counts as a user gesture for a touch, so the keyboard may open here.
             if (kind === 'up') open();
             return true;

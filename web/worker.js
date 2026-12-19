@@ -2,6 +2,7 @@ import {Preparation} from './preparation-cache.mjs';
 
 Error.stackTraceLimit=200;
 let client;
+let mobileView, keyboardRects;
 let preparation;
 let mountedFiles=[];
 let preparationArgs=null;
@@ -196,6 +197,8 @@ async function start(data) {
     status('Initializing WebGPU…');
     canvas = data.canvas;
     client = guarded(await WebClient.create(canvas, data.scale));
+    mobileView=data.mobileView;
+    if (mobileView) client.set_mobile_view(...mobileView);
     client.set_progress((name)=>stage('complete',name));
     const url=new URL(data.gateway);
     if (!['ws:','wss:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) throw new Error('Invalid gateway address');
@@ -301,6 +304,13 @@ function beginFrames(initialPreferences) {
         try {
             const frameStarted=performance.now();
             client.frame(time / 1000);
+            if (mobileView) {
+                const rects=client.keyboard_targets();
+                if (rects.toString()!==keyboardRects) {
+                    keyboardRects=rects.toString();
+                    postMessage({type:'keyboardTargets',rects});
+                }
+            }
             const key=client.game_cursor_request();
             if (key && key!==cursorRequest) {
                 cursorRequest=key;
@@ -357,8 +367,10 @@ function handle(data) {
             canvas.width = data.width;
             canvas.height = data.height;
             client.resize(data.width, data.height);
+            if (data.mobileView) client.set_mobile_view(...data.mobileView);
         } else if (data.type === 'look') client.look(data.dx, data.dy);
         else if (data.type === 'movement') client.movement(...data.values);
+        else if (data.type === 'touch') client.touch(...data.values);
         else if (data.type === 'pointer') client.pointer(...data.values);
         else if (data.type === 'wheel') client.wheel(...data.values);
         else if (data.type === 'keyboard') client.keyboard(...data.values);

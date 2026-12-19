@@ -136,6 +136,14 @@ Open `http://127.0.0.1:8080` in Chrome or Edge and pick your C4 client folder wi
 of every race, which is the scene used to measure loading and frame times. When `clientUrl` is set in
 `web/config.mjs` the page starts by itself in the saved interface style; `/?gate=1` shows the entry screen instead.
 
+The Controls selector on the entry screen defaults to Auto. A coarse primary pointer
+selects the same touch controls as iOS. Use `?ui=mobile` or `?ui=desktop` to override
+this on hybrid devices, or `?mode=demo&ui=mobile` to try the touch layout offline.
+Landscape gives the shortcut bar the most room. On narrow screens the 12 slots wrap
+into two rows. Drag the left stick to move, pinch or use −/+ for zoom, and hold a shot
+on the bar to toggle automatic use. Tap Community Board buttons to follow links and
+swipe the page to scroll. The offline board only demonstrates navigation.
+
 Browsers cannot open raw TCP sockets, so online play goes through a small WebSocket gateway. Run it
 in a second terminal, pointing at the login and game servers:
 

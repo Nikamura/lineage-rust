@@ -1538,39 +1538,13 @@ impl App {
     }
 
     fn drive_joystick(&mut self) {
-        const STEP: f32 = 500.0;
-        const REPEAT: Duration = Duration::from_millis(250);
-        let vector = self.joystick.vector();
-        let (Some(view), Some(me)) = (self.world_view.as_ref(), self.world.me.as_ref()) else { return };
-        if view.use_free || self.pending.is_some() {
-            return;
+        let Some(view) = &self.world_view else { return };
+        if view.use_free || self.pending.is_some() { return; }
+        if let Some(command) = self.joystick.drive(&mut self.world, &view.current(), &mut self.joystick_sent, |p| {
+            view.ground_for(p).ground_at(p.x, p.y, p.z + 200., p.z - 400.)
+        }) {
+            self.send(command);
         }
-        let Some((right, forward)) = vector else {
-            if self.joystick_sent.take().is_some() {
-                let position = me.position;
-                self.send(NetCommand::MoveTo { target: coords(position), origin: coords(position) });
-                if let Some(me) = self.world.me.as_mut() {
-                    me.dest = None;
-                }
-            }
-            return;
-        };
-        let due = self.joystick_sent.is_none_or(|(at, last)| at.elapsed() >= REPEAT || last.0 * right + last.1 * forward < 0.96);
-        if !due {
-            return;
-        }
-        let camera = view.current();
-        let ahead = (camera.target - camera.eye).truncate().normalize_or_zero();
-        let side = glam::Vec2::new(-ahead.y, ahead.x);
-        let direction = ahead * forward + side * right;
-        let from = me.position;
-        let x = from.x + direction.x * STEP;
-        let y = from.y + direction.y * STEP;
-        let z = view.ground_for(Vec3::new(x, y, from.z)).ground_at(x, y, from.z + 200.0, from.z - 400.0).unwrap_or(from.z);
-        let target = Vec3::new(x, y, z);
-        self.joystick_sent = Some((Instant::now(), (right, forward)));
-        self.send(NetCommand::MoveTo { target: coords(target), origin: coords(from) });
-        self.world.walk_ahead(target);
     }
 
     fn landmark_life(&mut self, class: &'static str) -> f32 {
@@ -2009,11 +1983,7 @@ impl App {
             self.world = characters::demo_world(camera.target, camera.facing(), self.demo_crowd);
             ui_keys::demo_fill(&mut self.world);
             #[cfg(target_os = "ios")]
-            {
-                use l2_net::game::{InventoryItem, Shortcut, ShortcutKind};
-                self.world.inventory.items.push(InventoryItem { item_id: 1835, object_id: 109, count: 100, ..Default::default() });
-                self.world.shortcuts.push(Shortcut { slot: 4, kind: ShortcutKind::Item { object_id: 109 }, character_type: 1 });
-            }
+            crate::mobile::demo_shots(&mut self.world);
             if let Some(ui) = self.game_ui.as_mut() {
                 let windows = std::env::var("KILLER_DEMO_WINDOWS").unwrap_or_default();
                 if (!self.interlude_hud && !cfg!(target_os = "ios")) || windows.split(',').map(str::trim).any(|name| name == "inventory") {
@@ -3301,6 +3271,8 @@ impl App {
                 return;
             }
             KeyAction::Bypass(command) => {
+                #[cfg(target_os = "ios")]
+                if self.demo && self.net.is_none() && self.game_ui.as_mut().is_some_and(|ui| crate::mobile::demo_board(ui,&command)) {return;}
                 log::debug!("bypass {command}");
                 self.send(NetCommand::Bypass { command });
                 return;
@@ -4467,23 +4439,15 @@ impl ApplicationHandler for App {
                         let bypass_stick = if let Some(ui) = self.game_ui.as_mut() {
                             let busy = self.mobile.busy(ui);
                             let layout = crate::mobile::Layout::from_window(&stage.window);
-                            let (consumed, fired) = self.mobile.control(layout, touch, busy, ui);
-                            if let Some(control) = fired {
-                                use crate::mobile::Control;
-                                match control {
-                                    Control::ZoomOut | Control::ZoomIn => {
-                                        if let Some(view) = &mut self.world_view {
-                                            view.camera.touch_zoom(if control == Control::ZoomOut { 140. } else { -140. });
-                                        }
-                                    }
-                                    Control::ClearTarget if self.demo && self.net.is_none() => self.world.target = None,
-                                    _ => {
-                                        self.mobile.activate(control, ui, &self.world, self.demo && self.net.is_none());
-                                        self.run_ui_commands();
-                                    }
-                                }
+                            if let Some(events) = self.mobile.board_touch(layout, touch, self.ui_scale, ui) {
+                                for event in events { self.dispatch(event); }
+                                return;
                             }
-                            if consumed { return; }
+                            if let Some(view) = &mut self.world_view
+                                && self.mobile.handle(layout, touch, ui, &mut self.world, &mut view.camera, self.demo && self.net.is_none()) {
+                                self.run_ui_commands();
+                                return;
+                            }
                             busy || (touch.phase == winit::event::TouchPhase::Started && !layout.on_stick(touch))
                         } else { false };
                         #[cfg(not(target_os = "ios"))]

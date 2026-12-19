@@ -1,4 +1,4 @@
-use std::time::{Duration, Instant};
+use killer_platform::time::{Duration, Instant};
 use winit::dpi::PhysicalPosition;
 use winit::event::{Touch, TouchPhase};
 
@@ -120,6 +120,29 @@ impl Joystick {
         let reach = if length > radius { radius / length } else { 1.0 };
         let clamped = PhysicalPosition::new(origin.x + (current.x - origin.x) * reach, origin.y + (current.y - origin.y) * reach);
         Some(Knob { origin, current: clamped, radius })
+    }
+
+    /// Both clients use camera-relative destinations and send one stop on release.
+    pub fn drive(&self, world: &mut killer_world::World, camera: &killer_render::camera::Camera,
+        sent: &mut Option<(Instant, (f32,f32))>, ground: impl FnOnce(glam::Vec3) -> Option<f32>) -> Option<killer_world::NetCommand> {
+        let me = world.me.as_mut()?;
+        let from = me.position;
+        let origin = from.round().as_ivec3().to_array();
+        let Some((right, forward)) = self.vector() else {
+            sent.take()?;
+            me.dest = None;
+            return Some(killer_world::NetCommand::MoveTo { target: origin, origin });
+        };
+        if sent.is_some_and(|(at,last)| at.elapsed() < Duration::from_millis(250) && last.0*right + last.1*forward >= 0.96) {
+            return None;
+        }
+        let ahead = (camera.target-camera.eye).truncate().normalize_or_zero();
+        let side = glam::Vec2::new(-ahead.y, ahead.x);
+        let mut target = from + (ahead*forward + side*right).extend(0.)*500.;
+        target.z = ground(target).unwrap_or(from.z);
+        *sent = Some((Instant::now(),(right, forward)));
+        world.walk_ahead(target);
+        Some(killer_world::NetCommand::MoveTo {target:target.round().as_ivec3().to_array(),origin})
     }
 
     pub fn vector(&self) -> Option<(f32, f32)> {

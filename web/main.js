@@ -4,7 +4,7 @@ import {prefetch,discardStale,openCache,learnPaths,wantedFiles} from './prefetch
 import {upgrade} from './upgrade.mjs';
 import {config} from './config.mjs';
 import {BrowserAudio} from './audio.mjs';
-import {PointerDelta,CursorBank} from './pointer.mjs';
+import {PointerDelta,TouchPointers,CursorBank,mobileControls,textTarget} from './pointer.mjs';
 import {withStyle} from './hud-style.mjs';
 import {LoadingModel,LoadingView,LOBBY_STAGES,WORLD_STAGES} from './loading.mjs';
 import {attachTouchKeyboard,touchDevice} from './touch-keyboard.mjs';
@@ -67,6 +67,16 @@ const cursors=new CursorBank(image=>{
     return `url("${surface.toDataURL()}") ${image.hotspot[0]} ${image.hotspot[1]}, default`;
 });
 const mode=new URLSearchParams(location.search).get('mode');
+const controls=document.querySelector('#controls');
+const requestedUI=new URLSearchParams(location.search).get('ui');
+if (['auto','mobile','desktop'].includes(requestedUI)) controls.value=requestedUI;
+let mobile=false,keyboardTargets=[];
+function viewSettings() {
+    if (!mobile) return {};
+    const style=getComputedStyle(document.querySelector('#safe-area'));
+    const insets=['Left','Top','Right','Bottom'].map(side=>parseFloat(style['padding'+side]) || 0);
+    return {mobileView:[devicePixelRatio,...insets]};
+}
 const varied=new URLSearchParams(location.search).get('varied')==='1';
 const crowd=Math.max(0,Math.min(2000,Number(new URLSearchParams(location.search).get('crowd'))||0));
 const notice = document.querySelector('#notice');
@@ -96,7 +106,15 @@ function start(files,trusted=false) {
     preferences = withStyle(preferences, document.querySelector('#hud-style').value);
     try { localStorage.setItem('killer.hud', preferences); } catch {}
     const chronicle = new URLSearchParams(location.search).get('chronicle') || config.chronicle || '';
-    worker.postMessage({ type: 'start', canvas: surface, files, trusted, mode, crowd, varied, scale: devicePixelRatio, preferences, settings, chronicle, gateway:document.querySelector('#gateway').value }, [surface]);
+    mobile=mobileControls(controls.value);
+    if (mobile) {
+        document.body.classList.add('mobile');
+        const safe=document.createElement('div');
+        safe.id='safe-area';
+        safe.style.cssText='position:fixed;visibility:hidden;pointer-events:none;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)';
+        document.body.append(safe);
+    }
+    worker.postMessage({ type: 'start', ...viewSettings(), canvas: surface, files, trusted, mode, crowd, varied, scale: devicePixelRatio, preferences, settings, chronicle, gateway:document.querySelector('#gateway').value }, [surface]);
 }
 
 let remoteStats=null;
@@ -136,6 +154,7 @@ async function preloadList() {
 }
 
 worker.addEventListener('message', ({ data }) => {
+    if (data.type==='keyboardTargets') {keyboardTargets=data.rects;return;}
     if (data.type === 'opened') {
         try {learnPaths(localStorage,data.paths);} catch {}
     } else if (data.type === 'remoteStats') {
@@ -301,7 +320,7 @@ if (window.showDirectoryPicker) savedFolder().then(handle=>{
     remembered=handle;reuse.textContent=`Continue with ${handle.name}`;reuse.hidden=false;
 }).catch(()=>warn('Could not restore the previous folder. Select the folder again.'));
 addEventListener('resize', () => {
-    if (started) worker.postMessage({ type: 'resize', width: Math.max(1, Math.round(innerWidth * devicePixelRatio)), height: Math.max(1, Math.round(innerHeight * devicePixelRatio)) });
+    if (started) worker.postMessage({ type: 'resize', ...viewSettings(), width: Math.max(1, Math.round(innerWidth * devicePixelRatio)), height: Math.max(1, Math.round(innerHeight * devicePixelRatio)) });
 });
 const keys = new Set();
 const movement = () => worker.postMessage({ type: 'movement', values: [keys.has('KeyW'), keys.has('KeyS'), keys.has('KeyA'), keys.has('KeyD'), keys.has('ShiftLeft') || keys.has('ShiftRight')] });
@@ -321,9 +340,19 @@ const touchKeyboard=touchDevice() ? attachTouchKeyboard({
     send:(key,vk,pressed)=>{if (ready) worker.postMessage({type:'keyboard',values:[key,vk,false,pressed,false]});},
 }) : null;
 const pointerDelta=new PointerDelta();
+const touchPointers=new TouchPointers(values=>worker.postMessage({type:'touch',values}));
+addEventListener('blur',()=>touchPointers.cancel());
+canvas.addEventListener('lostpointercapture',event=>touchPointers.update('cancel',event));
 for (const kind of ['down','move','up','cancel','leave']) canvas.addEventListener(`pointer${kind}`, event => {
-    const keepKeyboard=touchKeyboard?.pointer(kind,event);
-    if (kind === 'down') {if (!keepKeyboard) canvas.focus();canvas.setPointerCapture(event.pointerId);}
+    const keepKeyboard=touchKeyboard?.pointer(kind,event,mobile ? textTarget(keyboardTargets,event.offsetX,event.offsetY) : undefined);
+    if (kind === 'down') {
+        if (!keepKeyboard) canvas.focus({preventScroll:true});
+        if (event.isTrusted) canvas.setPointerCapture(event.pointerId);
+    }
+    if (mobile) {
+        if (ready) touchPointers.update(kind,event);
+        return;
+    }
     const [dx,dy]=pointerDelta.update(kind,event.offsetX,event.offsetY);
     if (ready) worker.postMessage({type:'pointer',values:[kind,event.offsetX,event.offsetY,dx,dy,event.buttons,event.button]});
 });

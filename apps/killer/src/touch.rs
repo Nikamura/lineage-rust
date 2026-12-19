@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::time::{Duration, Instant};
+use killer_platform::time::{Duration, Instant};
 use winit::dpi::PhysicalPosition;
 use winit::event::{DeviceId, ElementState, MouseButton, MouseScrollDelta, Touch, TouchPhase, WindowEvent};
 
@@ -35,12 +35,12 @@ pub struct Touches {
 }
 
 impl Touches {
-    #[cfg(any(target_os = "ios", test))]
+    #[cfg(any(target_os = "ios", target_arch = "wasm32", test))]
     pub fn set_world_input(&mut self, enabled: bool) {
         self.world_input = enabled;
     }
 
-    #[cfg(any(target_os = "ios", test))]
+    #[cfg(any(target_os = "ios", target_arch = "wasm32", test))]
     pub fn take_zoom(&mut self) -> f32 {
         std::mem::take(&mut self.zoom_delta)
     }
@@ -228,6 +228,11 @@ pub fn nearest(x: i32, y: i32, radius: i32, hit: impl Fn(i32, i32) -> bool) -> (
 
 fn distance(a: PhysicalPosition<f64>, b: PhysicalPosition<f64>) -> f64 {
     (a.x - b.x).hypot(a.y - b.y)
+}
+
+pub fn tap(t: Touch) -> Vec<WindowEvent> {
+    vec![moved(t.device_id, t.location), button(t.device_id, ElementState::Pressed, MouseButton::Left),
+        button(t.device_id, ElementState::Released, MouseButton::Left)]
 }
 
 fn moved(device_id: DeviceId, position: PhysicalPosition<f64>) -> WindowEvent {

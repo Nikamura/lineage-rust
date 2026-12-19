@@ -1,3 +1,32 @@
+export function mobileControls(choice,win=globalThis) {
+    if (choice==='desktop' || choice==='mobile') return choice==='mobile';
+    return Boolean(win.matchMedia?.('(pointer: coarse)').matches);
+}
+
+export function textTarget(rects,x,y) {
+    for (let i=0;i+3<rects.length;i+=4) {
+        if (x>=rects[i] && y>=rects[i+1] && x<rects[i+2] && y<rects[i+3]) return true;
+    }
+    return false;
+}
+
+// Only forward moves for fingers that started on the game surface. Browser
+// interruptions can release capture before a pointerup ever arrives.
+export class TouchPointers {
+    active=new Map();
+    constructor(send) {this.send=send;}
+    update(kind,{pointerId:id,offsetX:x,offsetY:y}) {
+        if (kind==='leave' || (kind!=='down' && !this.active.has(id))) return;
+        if (kind==='up' || kind==='cancel') this.active.delete(id);
+        else this.active.set(id,[x,y]);
+        this.send([kind,id,x,y]);
+    }
+    cancel() {
+        for (const [id,[x,y]] of this.active) this.send(['cancel',id,x,y]);
+        this.active.clear();
+    }
+}
+
 export class PointerDelta {
     last=null;
     update(kind,x,y) {

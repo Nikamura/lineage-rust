@@ -1,6 +1,40 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {PointerDelta,decodeCursor,CursorBank} from './pointer.mjs';
+import {PointerDelta,TouchPointers,decodeCursor,CursorBank,mobileControls,textTarget} from './pointer.mjs';
+
+test('auto uses the primary pointer and explicit controls override hybrid devices',()=>{
+    const fine={matchMedia:()=>({matches:false}),navigator:{maxTouchPoints:5}};
+    const coarse={matchMedia:q=>({matches:q==='(pointer: coarse)'})};
+    assert.equal(mobileControls('auto',fine),false);
+    assert.equal(mobileControls('auto',coarse),true);
+    assert.equal(mobileControls('mobile',fine),true);
+    assert.equal(mobileControls('desktop',coarse),false);
+});
+
+test('only the painted account and password fields request the keyboard',()=>{
+    const fields=new Float32Array([480,105,780,155,480,161,780,211]);
+    assert.ok(textTarget(fields,500,130));
+    assert.ok(textTarget(fields,500,188));
+    assert.equal(textTarget(fields,500,157),false);
+    assert.equal(textTarget(fields,500,239),false);
+    assert.equal(textTarget([],500,130),false);
+});
+
+test('two fingers keep separate positions through capture loss and blur',()=>{
+    const sent=[];
+    const touches=new TouchPointers(values=>sent.push(values));
+    const at=(kind,pointerId,offsetX,offsetY)=>touches.update(kind,{pointerId,offsetX,offsetY});
+    at('move',3,20,20);
+    at('down',1,20,100);
+    at('down',2,80,120);
+    at('leave',1,25,100);
+    at('move',1,27,105);
+    at('up',2,80,135);
+    at('cancel',2,80,135);
+    touches.cancel();
+    at('up',1,27,105);
+    assert.deepEqual(sent,[['down',1,20,100],['down',2,80,120],['move',1,27,105],['up',2,80,135],['cancel',1,27,105]]);
+});
 
 test('drag starts at press and uses canvas coordinates regardless of browser movement units',()=>{
     const pointer=new PointerDelta();

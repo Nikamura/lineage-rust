@@ -10,6 +10,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use wasm_bindgen::prelude::*;
 use crate::camera::{FreeCamera, Movement};
+#[path = "browser_touch.rs"]
+mod browser_touch;
 
 /// Must be called before the client is created. Returns false for an unknown name ("c4", "interlude", "h5").
 #[wasm_bindgen]
@@ -75,6 +77,7 @@ pub struct WebClient {
     hud_ms: f64,
     render_frames: u32,
     scale: f32,
+    touch_input: browser_touch::BrowserTouch,
     click: crate::input::ClickTracker,
     ui_drag: bool,
     right_pressed_at: Option<killer_platform::time::Instant>,
@@ -466,7 +469,7 @@ impl WebClient {
         Ok(Self { renderer, adapter, surface, config, depth, environment: Environment::default(),timeenv:None,
             free_camera: FreeCamera { position: Vec3::new(81000.0,146000.0,-2200.0), yaw: direction.y.atan2(direction.x), pitch: direction.z.asin() },
             movement: Movement::default(),
-            runtime: None, lobby:None, lobby_ui, boot_lobby:crate::lobby::Lobby::new(Default::default()), lobby_ui_enabled:true, lobby_shift:false, lobby_actions:Vec::new(), table_cache:Default::default(), audio_enabled:false, parked_audio:None, entry_events:Default::default(), loading_stats:String::new(), background_loading:false, pending_world:None, loading_art:false, progress:None, pending_events:Vec::new(), render_ms:0.0,hud_ms:0.0,render_frames:0,scale: scale.max(0.1), click: Default::default(), ui_drag: false, right_pressed_at: None,
+            touch_input: Default::default(), runtime: None, lobby:None, lobby_ui, boot_lobby:crate::lobby::Lobby::new(Default::default()), lobby_ui_enabled:true, lobby_shift:false, lobby_actions:Vec::new(), table_cache:Default::default(), audio_enabled:false, parked_audio:None, entry_events:Default::default(), loading_stats:String::new(), background_loading:false, pending_world:None, loading_art:false, progress:None, pending_events:Vec::new(), render_ms:0.0,hud_ms:0.0,render_frames:0,scale: scale.max(0.1), click: Default::default(), ui_drag: false, right_pressed_at: None,
             network: Default::default(),
             validate: Default::default(),
             camera: Camera { eye: Vec3::new(81000.0,146000.0,-2200.0), target: Vec3::new(83400.0,148000.0,-3400.0),
@@ -606,7 +609,7 @@ impl WebClient {
         client.catalog().release_files();
         let upload_ms = started.elapsed().as_secs_f64() * 1000.0;
         report("upload", upload_ms);
-        let mut runtime = crate::runtime::Runtime::new(client,loaded.level,scene,&self.renderer,self.config.format,(self.config.width,self.config.height),self.scale,spawn,trace,&mut self.table_cache,self.demo_crowd).map_err(error)?;
+        let mut runtime = crate::runtime::Runtime::new(client,loaded.level,scene,&self.renderer,self.config.format,(self.config.width,self.config.height),self.scale,spawn,trace,&mut self.table_cache,self.demo_crowd,self.touch_input.layout).map_err(error)?;
         let runtime_ms = started.elapsed().as_secs_f64() * 1000.0;
         report("runtime", runtime_ms);
         runtime.initialize_video(&mut self.renderer,&self.adapter,video).map_err(error)?;
@@ -755,6 +758,7 @@ impl WebClient {
 
     pub fn frame(&mut self, seconds: f32) -> Result<(), JsValue> {
         if let Some(reason)=gpu_failure() {return Err(error(reason));}
+        self.tick_touch();
         let dt = self.previous_time.map_or(0.0, |previous| crate::pace::engine_delta(std::time::Duration::from_secs_f32((seconds-previous).max(0.0))));
         self.previous_time = Some(seconds);
         self.free_camera.advance(&self.movement, dt);
@@ -785,8 +789,13 @@ impl WebClient {
         let c4=self.c4_lobby();
         let mut lobby_commands=Vec::new();
         if c4 && let Some(lobby)=&mut self.lobby {
-            let ui_size=((self.config.width as f32/self.scale) as i32,(self.config.height as f32/self.scale) as i32);
-            lobby.c4_frame(&mut self.renderer,&self.adapter,ui_size,(dt*1000.0) as u32,(self.config.width,self.config.height));
+            let size=(self.config.width,self.config.height);
+            let layout=self.touch_input.layout;
+            let scale=layout.map_or(self.scale,|l|l.scale(None,Some(lobby.lobby.screen)));
+            let ui_size=((size.0 as f32/scale) as i32,(size.1 as f32/scale) as i32);
+            if let Some(l)=layout { self.lobby_ui.begin(size,l.density,f64::from(seconds)); }
+            lobby.c4_frame(&mut self.renderer,&self.adapter,ui_size,(dt*1000.0) as u32,size,
+                layout.map(|l|(l,&mut self.touch_input.login,&self.lobby_ui.context,scale)));
             lobby_commands=lobby.c4_commands();
         }
         let prepare_started=killer_platform::time::Instant::now();
@@ -811,6 +820,9 @@ impl WebClient {
         self.render_ms+=render_started.elapsed().as_secs_f64()*1000.0;
         let hud_started=killer_platform::time::Instant::now();
         let mut commands = self.runtime.as_mut().zip(hud).map(|(runtime,hud)|runtime.paint(&self.renderer,&mut encoder,&view,(self.config.width,self.config.height),hud)).unwrap_or_default();
+        if c4 && self.touch_input.layout.is_some() {
+            commands.extend(self.lobby_ui.paint(&self.renderer,&mut encoder,&view,(self.config.width,self.config.height)));
+        }
         if self.runtime.is_none() && self.lobby_ui_enabled && !c4 {
             let size=(self.config.width,self.config.height);
             self.lobby_ui.begin(size,self.scale,f64::from(seconds));

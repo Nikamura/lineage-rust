@@ -349,6 +349,7 @@ impl InterludeUi {
         bank: &mut TextureBank,
         vertical_shortcut: bool,
         info: &killer_ui::ini::WindowsInfo,
+        touch_layout: bool,
     ) -> Result<InterludeUi, String> {
         let body = client.read_system_file(XDAT_FILE).map_err(|error| error.to_string())?;
         let mut xdat = l2_xdat::read(&body).map_err(|error| error.to_string())?;
@@ -438,7 +439,7 @@ impl InterludeUi {
         for (id, window, name) in windows {
             // Use the Rust handlers on iOS. The scripted tab contents and nested
             // shortcut bar have independent desktop anchors and hit regions.
-            if cfg!(target_os = "ios") && matches!(id, WindowId::MAIN | WindowId::SHORTCUT | WindowId::CHAT
+            if touch_layout && matches!(id, WindowId::MAIN | WindowId::SHORTCUT | WindowId::CHAT
                 | WindowId::SYSTEM_MSG | WindowId::INVENTORY | WindowId::TARGET | WindowId::PARTY_STATUS) {
                 continue;
             }

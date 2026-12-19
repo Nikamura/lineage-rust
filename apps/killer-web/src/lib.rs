@@ -65,21 +65,27 @@ pub mod fishing_host;
 #[path = "../../killer/src/zone_music.rs"]
 pub mod zone_music;
 
+#[cfg(target_arch = "wasm32")]
 #[path = "../../killer/src/ui_manor_setting.rs"]
 pub mod ui_manor_setting;
 
+#[cfg(target_arch = "wasm32")]
 #[path = "../../killer/src/ui_hero_tower.rs"]
 pub mod ui_hero_tower;
 
+#[cfg(target_arch = "wasm32")]
 #[path = "../../killer/src/ui_broadcast.rs"]
 pub mod ui_broadcast;
 
+#[cfg(target_arch = "wasm32")]
 #[path = "../../killer/src/ui_messenger.rs"]
 pub mod ui_messenger;
 
+#[cfg(target_arch = "wasm32")]
 #[path = "../../killer/src/ui_petition.rs"]
 pub mod ui_petition;
 
+#[cfg(target_arch = "wasm32")]
 #[path = "../../killer/src/ui_shop.rs"]
 pub mod ui_shop;
 #[cfg(target_arch = "wasm32")]
@@ -134,6 +140,7 @@ pub mod characters;
 #[path = "../../killer/src/loader.rs"]
 pub mod loader;
 
+#[cfg(target_arch = "wasm32")]
 #[path = "../../killer/src/notifies.rs"]
 pub mod notifies;
 
@@ -171,6 +178,7 @@ pub mod tiles;
 #[cfg(target_arch = "wasm32")]
 #[path = "../../killer/src/items.rs"]
 pub mod items;
+#[cfg(target_arch = "wasm32")]
 #[path = "../../killer/src/server_objects.rs"]
 pub mod server_objects;
 
@@ -198,6 +206,7 @@ pub mod quest_arrow;
 #[cfg(target_arch = "wasm32")]
 #[path = "../../killer/src/pawn_effects.rs"]
 pub mod pawn_effects;
+#[cfg(target_arch = "wasm32")]
 #[path = "../../killer/src/abnormal_host.rs"]
 pub mod abnormal_host;
 
@@ -211,6 +220,18 @@ pub mod cursor;
 #[cfg(target_arch = "wasm32")]
 #[path = "../../killer/src/touch.rs"]
 pub mod touch;
+
+#[cfg(target_arch = "wasm32")]
+#[path = "../../killer/src/joystick.rs"]
+pub mod joystick;
+
+#[cfg(target_arch = "wasm32")]
+#[path = "../../killer/src/touch_hud.rs"]
+pub mod touch_hud;
+
+#[cfg(target_arch = "wasm32")]
+#[path = "../../killer/src/mobile.rs"]
+pub mod mobile;
 
 #[cfg(target_arch = "wasm32")]
 #[path = "../../killer/src/ui_interlude.rs"]

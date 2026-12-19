@@ -69,7 +69,12 @@ pub struct Runtime {
     painter: egui_wgpu::Renderer,
     pub chat: Vec<ChatEntry>,
     crest_inbox: crate::crest_file::Inbox,
-    scale: f32,
+    pub scale: f32,
+    pub layout: Option<crate::mobile::Layout>,
+    pub mobile: crate::mobile::Mobile,
+    pub joystick: crate::joystick::Joystick,
+    joystick_sent: Option<(Instant,(f32,f32))>,
+    surface_size: (u32,u32),
     tile: String,
     banks_age: f32,
     zone_music: crate::zone_music::ZoneMusic,
@@ -99,7 +104,7 @@ pub struct Runtime {
 
 impl Runtime {
     #[allow(clippy::too_many_arguments)]
-    pub fn new(mut client: Client, level: ue2_level::Level, scene: killer_assets::scene::Scene, renderer: &Renderer, format: wgpu::TextureFormat, size: (u32,u32), scale: f32, spawn: Option<(Vec3,i32)>, trace_file: Option<web_sys::Blob>, table_cache: &mut crate::table_cache::SessionTables, crowd: (usize,bool)) -> Result<Self, String> {
+    pub fn new(mut client: Client, level: ue2_level::Level, scene: killer_assets::scene::Scene, renderer: &Renderer, format: wgpu::TextureFormat, size: (u32,u32), scale: f32, spawn: Option<(Vec3,i32)>, trace_file: Option<web_sys::Blob>, table_cache: &mut crate::table_cache::SessionTables, crowd: (usize,bool), layout: Option<crate::mobile::Layout>) -> Result<Self, String> {
         let started = Instant::now();
         let tables = table_cache.load(&mut client).map_err(|e| e.to_string())?;
         let user = killer_ui::ini::parse_ini(&client.read_system_text("user.ini").map_err(|e| e.to_string())?);
@@ -154,7 +159,12 @@ impl Runtime {
         } else { crate::trace::TraceMesh::from_owned_scene(scene) };
         let trace_ms = started.elapsed().as_secs_f64()*1000.0;
         if let Some(me) = world.me.as_mut() { ground.place(me); }
-        let mut ui = GameUi::load(&mut client, ((size.0 as f32 / scale) as i32,(size.1 as f32 / scale) as i32)).map_err(|e| e.to_string())?;
+        if layout.is_some() && spawn.is_none() {
+            crate::ui_keys::demo_fill(&mut world);
+            crate::mobile::demo_shots(&mut world);
+        }
+        let scale = layout.map_or(scale, |l| l.scale(None,None));
+        let mut ui = GameUi::load_with_touch(&mut client, ((size.0 as f32 / scale) as i32,(size.1 as f32 / scale) as i32), layout.is_some()).map_err(|e| e.to_string())?;
         ui.set_tab_names(&tables);
         let mut modern = ModernHud::default();
         modern.configure(if killer_platform::hud_preferences().contains("modern=") {None}else{Some("classic")});
@@ -165,7 +175,7 @@ impl Runtime {
         let mut shared=Shared::default();
         let music_times=client.read_system_text("alaudio.int").map(|text|{let ini=killer_ui::ini::parse_ini(&text);crate::zone_music::MusicTimes::read(|section,key|ini.get(section,key).map(str::to_owned))}).unwrap_or_default();
         if let Err(error)=shared.collision.tile(&mut client,&killer_assets::tiles::tile_name(anchor.x,anchor.y),&level) {log::warn!("colisão do tile: {error}");}
-        Ok(Self { client,audio,audio_frame:None,audio_time:0.0,world,ui,orbit,ground,trace,tables,cache:{let mut cache=CharacterCache::default();cache.set_sound_config(sound_config);cache},items:Default::default(),fences:Default::default(),sound_bank:Default::default(),shakes:Default::default(),fade:Default::default(),fade_shown:false,effects:Default::default(),flying_classes:Default::default(),abnormal:Default::default(),shared,walk_warned:Default::default(),walk_state:Default::default(),marks:Default::default(),level,zones,neighbours,moving_trace:Default::default(),options,video:None,labels:Vec::new(),lights,display,
+        Ok(Self { layout,mobile:Default::default(),joystick:Default::default(),joystick_sent:None,surface_size:size,client,audio,audio_frame:None,audio_time:0.0,world,ui,orbit,ground,trace,tables,cache:{let mut cache=CharacterCache::default();cache.set_sound_config(sound_config);cache},items:Default::default(),fences:Default::default(),sound_bank:Default::default(),shakes:Default::default(),fade:Default::default(),fade_shown:false,effects:Default::default(),flying_classes:Default::default(),abnormal:Default::default(),shared,walk_warned:Default::default(),walk_state:Default::default(),marks:Default::default(),level,zones,neighbours,moving_trace:Default::default(),options,video:None,labels:Vec::new(),lights,display,
             bank:TextureBank::new(),radar_toggle:false,binds,modern,context:egui::Context::default(),painter:egui_wgpu::Renderer::new(renderer.device(),format,Default::default()),chat:Vec::new(),crest_inbox:Default::default(),scale,tile:killer_assets::tiles::tile_name(anchor.x,anchor.y),online:spawn.is_some(),disconnect_accepted:false,leave_requested:false,exit_requested:false,keyboard_moving:false,cursor:None,hovered:None,loading_profile:[setup_ms,ground_ms-setup_ms,trace_ms-ground_ms,started.elapsed().as_secs_f64()*1000.0-trace_ms],profile:[0.0;4],profile_frames:0,load_worst:0.0,load_total:0.0,loads:0,inflight:Vec::new(),banks_age:0.0,zone_music:Default::default(),music_zone:None,music_times,fishing_host:Default::default(),fishing_target:None,appendix:Default::default(),windows_age:0.0,windows_saved:None,console_mark:Default::default() })
     }
 
@@ -380,6 +390,7 @@ impl Runtime {
 
     pub fn resize(&mut self, size: (u32,u32), scale: f32) {
         if let Some(video)=&mut self.video {video.resize(size);}
+        self.surface_size = size;
         self.scale = scale;
         self.ui.resized(((size.0 as f32 / scale) as i32,(size.1 as f32 / scale) as i32));
     }
@@ -388,7 +399,10 @@ impl Runtime {
         if let Some(video)=&mut self.video {video.reset();}
         self.audio.stop();
         self.audio_frame=None;
-        let mut ui=GameUi::load(&mut self.client,self.ui.desktop.size).map_err(|e|e.to_string())?;
+        self.mobile=Default::default();
+        self.joystick.reset();
+        self.joystick_sent=None;
+        let mut ui=GameUi::load_with_touch(&mut self.client,self.ui.desktop.size,self.layout.is_some()).map_err(|e|e.to_string())?;
         ui.set_tab_names(&self.tables);
         self.modern.sync(&mut ui);
         self.ui=ui;
@@ -474,6 +488,7 @@ impl Runtime {
                 self.say(text);
                 None
             }
+            ui2d::KeyAction::Bypass(command) if !self.online && self.layout.is_some() && crate::mobile::demo_board(&mut self.ui,&command) => None,
             ui2d::KeyAction::Bypass(command)=>Some(NetCommand::Bypass {command}),
             ui2d::KeyAction::LinkHtml(link)=>Some(NetCommand::LinkHtml {link}),
             ui2d::KeyAction::Dialog(ui2d::DialogAnswer::Disconnected,accept)=>{self.disconnect_accepted|=accept;None}
@@ -544,7 +559,8 @@ impl Runtime {
     }
 
     pub fn release(&mut self) {
-        let clicked=self.ui.mouse_up_in(&self.world).and_then(|action|{
+        let dropped=self.layout.zip(self.cursor).and_then(|(l,p)|self.mobile.drop_slot(l,&self.ui,p,self.scale));
+        let clicked=self.ui.release_over(&self.world,dropped).and_then(|action|{
             if killer_ui::html::split_message(&action).0.is_some() {
                 self.ui.html_confirm(Some(&self.tables),&action,Instant::now());
                 return None;
@@ -608,6 +624,9 @@ impl Runtime {
         }
         for command in self.ui.take_commands() {
             match command {
+                UiCommand::Net(killer_world::NetCommand::AutoSoulShot {item_id,enable}) if !self.online && self.layout.is_some()=>{
+                    self.world.apply_world(&killer_world::WorldEvent::AutoSoulShot(l2_net::game::AutoSoulShot {values:[item_id,i32::from(enable)]}));
+                }
                 UiCommand::Net(command)=>outgoing.push(command),
                 UiCommand::ServerTransfer {..}=>outgoing.push(killer_world::NetCommand::Logout),
                 UiCommand::ReplayRecord(_)=>{},
@@ -925,6 +944,19 @@ impl Runtime {
         self.modern.sync(&mut self.ui);
         self.sync_video_page();
         self.ui.sync_windows(&self.world,Some(&self.tables),Instant::now());
+        if let Some(layout)=self.layout {
+            let scale=layout.scale(Some(&self.ui),None);
+            let size=((self.surface_size.0 as f32/scale) as i32,(self.surface_size.1 as f32/scale) as i32);
+            self.scale=scale;
+            if self.ui.desktop.size!=size {self.ui.resized(size);}
+            layout.arrange(&mut self.ui,scale,self.mobile.chat);
+            self.joystick.set_scale(layout.density as f64);
+            self.mobile.tick_shot(&mut self.ui,&self.world,Instant::now());
+            if self.mobile.busy(&self.ui) { self.joystick.reset(); }
+            if let Some(command)=self.joystick.drive(&mut self.world,&camera,&mut self.joystick_sent,|p| {
+                self.neighbours.ground_at(p,&self.ground).ground_at(p.x,p.y,p.z+200.,p.z-400.)
+            }) { self.ui.keys.send(command); }
+        }
         for cell in self.ui.take_zone_texture_requests() {
             let texture=self.client.catalog().texture_raw(&killer_ui::zone_title::zone_texture_name(cell)).and_then(|raw|{
                 let mip=raw.mips.into_iter().next()?;
@@ -940,7 +972,10 @@ impl Runtime {
         views.radar.camera_yaw=self.orbit.facing();
         views.radar.camera_pitch=-(self.orbit.pitch/std::f32::consts::TAU*crate::camera::UE_UNITS_PER_TURN) as i32;
         self.ui.show_pet_window(&views);
-        let input = egui::RawInput { screen_rect:Some(egui::Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(self.ui.desktop.size.0 as f32*self.scale,self.ui.desktop.size.1 as f32*self.scale))),time:Some(self.audio_time),events:vec![self.cursor.map_or(egui::Event::PointerGone,|(x,y)|egui::Event::PointerMoved(egui::pos2(x*self.scale,y*self.scale)))],..Default::default() };
+        let density=self.layout.map_or(1.,|l|l.density);
+        self.context.set_pixels_per_point(density);
+        let unit=self.scale/density;
+        let input = egui::RawInput { screen_rect:Some(egui::Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(screen.0*unit,screen.1*unit))),time:Some(self.audio_time),events:vec![self.cursor.map_or(egui::Event::PointerGone,|(x,y)|egui::Event::PointerMoved(egui::pos2(x*unit,y*unit)))],..Default::default() };
         self.context.begin_pass(input);
         self.labels = characters::labels_drawn(&self.world,&self.tables,&self.cache,&frame,&camera,(self.ui.desktop.size.0 as f32,self.ui.desktop.size.1 as f32),hovered,&drawn);
         let target = self.world.targeted().map(|entity|ui2d::target_view(&self.world,entity,characters::display_name(entity,&self.tables),Some(&self.tables))).or_else(||ui2d::static_target_view(&self.world,Some(&self.tables)));
@@ -960,7 +995,16 @@ impl Runtime {
             renderer.clear_ui_external_texture(killer_ui::fishing::VIEWPORT_TEXTURE);
         }
         self.ui.desktop.raise_newly_shown();
-        let list = self.ui.frame(&self.world,&self.labels,&self.chat,target.as_ref(),&views);
+        let mut list = self.ui.frame(&self.world,&self.labels,&self.chat,target.as_ref(),&views);
+        if let Some(layout)=self.layout {
+            let anchor=self.world.targeted().and_then(|e| {
+                characters::project(&camera,screen,e.position+Vec3::Z*e.collision_height)
+                    .or_else(||characters::project(&camera,screen,e.position))
+            }).map(|[x,y]|egui::pos2(x,y)*unit);
+            self.mobile.paint_target(&self.context,layout,&self.ui,target.as_ref(),anchor);
+            self.mobile.shortcuts(&self.context,layout,self.scale,&self.ui,&mut list);
+            self.mobile.paint(&self.context,layout,&self.ui,&self.joystick);
+        }
         renderer.set_ui_size(Some((self.ui.desktop.size.0 as u32,self.ui.desktop.size.1 as u32)));
         renderer.set_ui(&list,&mut BankSource {bank:&mut self.bank,catalog:self.client.catalog()});
         if !renderer.radar_meshes_loaded() {

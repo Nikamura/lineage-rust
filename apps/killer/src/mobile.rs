@@ -1,7 +1,8 @@
-//! Landscape touch layer. Geometry here is in UIKit points, independent of the
+//! Shared touch layer. Geometry uses device-independent points, independent of the
 //! resolution used for 3D rendering and of the original client's bitmap windows.
 use crate::{joystick::Joystick, lobby::LobbyScreen, touch_hud::Button, ui2d::GameUi};
 use egui::{Align2, Color32 as Color, Context, FontId, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, pos2, vec2};
+use killer_platform::time::{Duration, Instant};
 use killer_ui::{
     draw::DrawList,
     keys::{Effect, Hooked, MainTab},
@@ -11,7 +12,6 @@ use killer_ui::{
     window::WindowId as Id,
 };
 use killer_world::World;
-use std::time::{Duration, Instant};
 use winit::{
     event::{Touch, TouchPhase},
     window::Window,
@@ -45,6 +45,19 @@ pub struct Layout {
 }
 
 impl Layout {
+    /// CSS safe-area insets and physical backing size share one transform
+    /// with the pointer coordinates passed to the renderer.
+    pub fn browser(size: (u32, u32), dpr: f32, insets: [f32; 4]) -> Self {
+        let [left, top, right, bottom] = insets.map(|n| n.max(0.) * dpr);
+        let (width, height) = (size.0 as f32, size.1 as f32);
+        let density = dpr.min(((width - left - right) / 568.).max(0.1)).min(((height - top - bottom) / 320.).max(0.1));
+        Self {
+            density,
+            right_clear: false,
+            safe: Rect::from_min_max(pos2(left, top) / density, pos2(width - right, height - bottom) / density),
+        }
+    }
+
     pub fn from_window(window: &Window) -> Self {
         let density = window.scale_factor() as f32;
         let full = window.outer_size().to_logical::<f32>(density as f64);
@@ -196,7 +209,7 @@ impl Layout {
     }
 
     fn zoom(self) -> Rect {
-        let y = 14. + 102. * self.scale(None, None) / self.density;
+        let y = self.safe.top() + 14. + 102. * self.scale(None, None) / self.density;
         Rect::from_min_size(pos2(self.dock().left() - GAP - 88., y), vec2(88., 44.))
     }
 
@@ -363,19 +376,135 @@ impl Control {
     }
 }
 
+struct BoardDrag {
+    start: Touch,
+    tap: Touch,
+    last_y: i32,
+    scrolling: bool,
+    hit: Option<killer_ui::board::BoardHit>,
+}
+
+const DEMO_HOME: &str = r#"<html><body><center>Community Board<br>Offline preview<br><table align=center><tr><td><button value="Locations" action="bypass _bbstop;gatekeeper/main.html" width=114 height=30 back="L2UI_CH3.Button.bigbutton2_down" fore="L2UI_CH3.Button.bigbutton2"></td></tr></table></center></body></html>"#;
+const DEMO_LOCATIONS: &str = r#"<html><body><center>Locations<br>Giran Castle Town<br><button value="Home" action="bypass _bbstop;home.html" width=114 height=30 back="L2UI_CH3.Button.bigbutton2_down" fore="L2UI_CH3.Button.bigbutton2"></center></body></html>"#;
+
+pub fn demo_board(ui: &mut GameUi, command: &str) -> bool {
+    let html = match command {
+        "_bbstop;gatekeeper/main.html" => DEMO_LOCATIONS,
+        "_bbstop;home.html" => DEMO_HOME,
+        _ => return false,
+    };
+    ui.show_board(Some((&[], html)));
+    true
+}
+
+pub fn demo_shots(world: &mut World) {
+    use l2_net::game::{InventoryItem, Shortcut, ShortcutKind};
+    world.inventory.items.push(InventoryItem { item_id: 1835, object_id: 109, count: 100, ..Default::default() });
+    world.shortcuts.push(Shortcut { slot: 4, kind: ShortcutKind::Item { object_id: 109 }, character_type: 1 });
+}
+
 #[derive(Default)]
 pub struct Mobile {
     held: Option<(u64, Control)>,
+    board_drag: Option<BoardDrag>,
     pub chat: bool,
     target_visible: bool,
     shot_hold: Option<(i32, Instant)>,
     pub editing: bool,
     login_press: Option<(u64, LoginHit)>,
+    #[cfg(not(target_arch = "wasm32"))]
     login_check: Option<std::thread::JoinHandle<bool>>,
+    #[cfg(not(target_arch = "wasm32"))]
     login_ready: Option<bool>,
 }
 
 impl Mobile {
+    /// The board is a scrollable HTML document. Keep the original hit through
+    /// finger jitter and only hand a completed tap to the regular HTML path.
+    pub fn board_touch(
+        &mut self,
+        layout: Layout,
+        t: Touch,
+        scale: f32,
+        ui: &mut GameUi,
+    ) -> Option<Vec<winit::event::WindowEvent>> {
+        use killer_ui::board::content_rect;
+        let local = |t: Touch| ((t.location.x / scale as f64) as i32, (t.location.y / scale as f64) as i32);
+        let (x, y) = local(t);
+        if t.phase == TouchPhase::Started
+            && self.board_drag.is_none()
+            && self.held.is_none()
+            && ui.dialog.is_none()
+            && !ui.warning.shown
+            && Board.active(ui)
+            && let Some((Id::BOARD, bx, by)) = ui.window_under(x, y)
+            && content_rect().contains(bx, by)
+        {
+            let mut tap = t;
+            let mut hit = ui.board.hit(bx, by, &ui.small);
+            // The navigation column has narrow gaps. Only expand links that
+            // open another page. Actions such as buying and teleporting must
+            // still be tapped inside their exact bounds.
+            if hit.is_none() {
+                let radius = (4. * layout.density / scale).ceil().min(12.) as i32;
+                let (sx, sy) = crate::touch::nearest(bx, by, radius, |a, b| {
+                    matches!(ui.board.hit(a,b,&ui.small),Some(killer_ui::board::BoardHit::Link(cmd))
+                        if cmd.starts_with("bypass _bbstop;") && cmd.ends_with(".html"))
+                });
+                hit = ui.board.hit(sx, sy, &ui.small);
+                tap.location.x = ((x + sx - bx) as f64 + 0.5) * scale as f64;
+                tap.location.y = ((y + sy - by) as f64 + 0.5) * scale as f64;
+            }
+            self.board_drag = Some(BoardDrag { start: t, tap, last_y: y, scrolling: false, hit });
+        }
+        let drag = self.board_drag.as_mut()?;
+        if drag.start.id != t.id {
+            return None;
+        }
+        let (ox, oy) = local(drag.start);
+        drag.scrolling |= ((x - ox) as f32).hypot((y - oy) as f32) * scale > 8. * layout.density;
+        if drag.scrolling && t.phase == TouchPhase::Moved && Board.active(ui) {
+            ui.board.scroll_by(drag.last_y - y);
+            drag.last_y = y;
+        }
+        if matches!(t.phase, TouchPhase::Ended | TouchPhase::Cancelled) {
+            let drag = self.board_drag.take().unwrap();
+            let (tx, ty) = local(drag.tap);
+            if t.phase == TouchPhase::Ended
+                && !ui.warning.shown
+                && !drag.scrolling
+                && ui.dialog.is_none()
+                && let Some((Id::BOARD, bx, by)) = ui.window_under(tx, ty)
+                && drag.hit.is_some()
+                && drag.hit == ui.board.hit(bx, by, &ui.small)
+                && let Some((Id::BOARD, ex, ey)) = ui.window_under(x, y)
+                && ui.board.hit(ex, ey, &ui.small).is_none_or(|hit| Some(hit) == drag.hit)
+            {
+                return Some(crate::touch::tap(drag.tap));
+            }
+        }
+        Some(Vec::new())
+    }
+
+    pub fn handle(
+        &mut self,
+        layout: Layout,
+        t: Touch,
+        ui: &mut GameUi,
+        world: &mut World,
+        camera: &mut crate::camera::OrbitCamera,
+        demo: bool,
+    ) -> bool {
+        let (consumed, fired) = self.control(layout, t, self.busy(ui), ui);
+        match fired {
+            Some(control @ (ZoomOut | ZoomIn)) => camera.touch_zoom(if control == ZoomOut { 140. } else { -140. }),
+            Some(ClearTarget) if demo => world.target = None,
+            Some(control) => self.activate(control, ui, world, demo),
+            None => {}
+        }
+        consumed
+    }
+
     pub fn busy(&self, ui: &GameUi) -> bool {
         self.chat || ui.desktop.windows.iter().any(|w| w.visible && panel(w.id) && w.rect.w > 60 && w.rect.h > 60)
     }
@@ -490,10 +619,7 @@ impl Mobile {
                     return;
                 }
                 Board if !Board.active(ui) => {
-                    ui.show_board(Some((
-                        &[],
-                        "<html><body>The Community Board requires a server connection.</body></html>",
-                    )));
+                    ui.show_board(Some((&[], DEMO_HOME)));
                     return;
                 }
                 _ => {}
@@ -892,7 +1018,7 @@ impl LoginLayout {
     fn new(safe: Rect, editing: bool) -> Self {
         let w = (safe.width() * 0.43).clamp(222., 326.).min(safe.width() - 24.);
         let h = if editing { (safe.height() * 0.54).clamp(160., 194.) } else { 210. };
-        let top = if editing { 5. } else { (safe.height() - h) * 0.5 };
+        let top = safe.top() + if editing { 5. } else { (safe.height() - h) * 0.5 };
         let panel = Rect::from_min_size(pos2(safe.center().x + safe.width() * 0.03, top), vec2(w, h));
         let rh = ((h - 28.) / 3.).min(50.);
         let y = panel.center().y - rh * 1.5 - 6.;
@@ -919,6 +1045,17 @@ impl LoginLayout {
     }
 }
 impl Mobile {
+    #[cfg(target_arch = "wasm32")]
+    pub fn input_rects(&self, l: Layout, login: bool) -> Vec<Rect> {
+        if login {
+            LoginLayout::new(l.safe, self.editing).rows[..2].to_vec()
+        } else if !self.chat {
+            vec![l.tab(0)]
+        } else {
+            vec![Rect::from_min_max(l.safe.min, pos2(l.chat_close().left(), l.safe.bottom()))]
+        }
+    }
+
     pub fn login_touch(
         &mut self,
         l: Layout,
@@ -959,6 +1096,7 @@ impl Mobile {
 
     // Ask iOS for LAN access before the first password submission. Check only
     // the configured private endpoint, once, without sending any account data.
+    #[cfg(not(target_arch = "wasm32"))]
     fn login_status(&mut self, p: &Painter, at: Pos2) {
         let Some(ip) = option_env!("KILLER_IOS_LOGIN_HOST")
             .and_then(|s| s.trim().parse::<std::net::Ipv4Addr>().ok())
@@ -1078,6 +1216,7 @@ impl Mobile {
         label(&p, submit.center(), if connecting { "Connecting…" } else { "Log in" }, 17., Color::from_rgb(33, 25, 18));
         if !self.editing {
             let options = geometry.options();
+            #[cfg(not(target_arch = "wasm32"))]
             self.login_status(&p, pos2(logo.center().x, options.center().y));
             plate(&p, options.shrink2(vec2(6., 7.)), 12, INK, EDGE);
             label(&p, options.center(), "Options", 13., IVORY);
@@ -1091,6 +1230,7 @@ impl Mobile {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn login_greeting(addr: std::net::SocketAddr) -> bool {
     use std::{io::Read, net::TcpStream, time::Duration};
     let timeout = Duration::from_secs(4);
@@ -1139,6 +1279,90 @@ mod tests {
             force: None,
             id: 1,
         }
+    }
+
+    #[test]
+    fn board_tap_delivers_the_full_bypass_at_phone_and_browser_scales() {
+        for layout in
+            [phone(), Layout::browser((1688, 780), 2., [47., 0., 47., 21.]), Layout::browser((740, 360), 1., [0.; 4])]
+        {
+            let mut ui = fixture_ui((1024, 768));
+            let mut mobile = Mobile::default();
+            let world = World::default();
+            mobile.activate(Board, &mut ui, &world, true);
+            let scale = layout.scale(Some(&ui), None);
+            layout.arrange(&mut ui, scale, false);
+            let rect = ui.desktop.window(Id::BOARD).unwrap().rect;
+            let area = killer_ui::board::content_rect();
+            let (x, y) = (area.y..area.y + area.h)
+                .flat_map(|y| (area.x..area.x + area.w).map(move |x| (x, y)))
+                .find(|&(x, y)| matches!(ui.board.hit(x, y, &ui.small), Some(killer_ui::board::BoardHit::Link(_))))
+                .unwrap();
+            let (x, y) = (rect.x + x + 50, rect.y + y + 14);
+            let p = pos2(x as f32 + 0.5, y as f32 + 0.5) * scale / 3.;
+            let mut send =
+                |phase, dy| mobile.board_touch(layout, touch(p + vec2(0., dy), phase), scale, &mut ui).unwrap();
+            use TouchPhase::*;
+            assert!(send(Started, 0.).is_empty());
+            assert!(send(Moved, 14.).is_empty());
+            assert!(send(Ended, 0.).is_empty());
+            assert!(send(Started, 0.).is_empty());
+            assert!(send(Cancelled, 0.).is_empty());
+            assert!(send(Started, 0.).is_empty());
+            assert_eq!(send(Ended, 1.).len(), 3);
+            // A press just outside the rendered navigation button is still
+            // sent through the real press/release path at its corrected pixel.
+            let gap = -16. * scale / 3.;
+            assert!(send(Started, gap).is_empty());
+            let events = send(Ended, gap);
+            assert_eq!(events.len(), 3);
+            let winit::event::WindowEvent::CursorMoved { position, .. } = events[0] else { panic!() };
+            let (x, y) = ((position.x / scale as f64) as i32, (position.y / scale as f64) as i32);
+            ui.mouse_move(x, y);
+            assert!(ui.mouse_down_at(x, y, Instant::now(), &world));
+            let action = ui.release_over(&world, None).unwrap();
+            assert_eq!(
+                crate::ui2d::html_action(&action),
+                Some(crate::ui2d::KeyAction::Bypass("_bbstop;gatekeeper/main.html".into()))
+            );
+        }
+    }
+
+    #[test]
+    fn board_swipes_scroll_and_action_buttons_do_not_expand_into_the_gaps() {
+        use winit::event::TouchPhase::*;
+        let layout = phone();
+        let mut ui = fixture_ui((1280, 768));
+        let html = format!(
+            "<html><body>{}</body></html>",
+            r#"<button value="Buy" action="bypass _bbsmultisell;100,merchant/main" width=114 height=30><br>"#
+                .repeat(28)
+        );
+        ui.show_board(Some((&[], &html)));
+        let scale = layout.scale(Some(&ui), None);
+        layout.arrange(&mut ui, scale, false);
+        let rect = ui.desktop.window(Id::BOARD).unwrap().rect;
+        let area = killer_ui::board::content_rect();
+        let (x, y) = ui
+            .board
+            .lines
+            .iter()
+            .find_map(|line| line.widgets.iter().find(|w| w.action.is_some()).map(|w| (w.x, line.y)))
+            .unwrap();
+        let point = |dx: i32, dy: i32| {
+            pos2((rect.x + area.x + x + dx) as f32 + 0.5, (rect.y + area.y + y + dy) as f32 + 0.5) * scale
+                / layout.density
+        };
+        let mut m = Mobile::default();
+        for phase in [Started, Ended] {
+            assert!(m.board_touch(layout, touch(point(116, 15), phase), scale, &mut ui).unwrap().is_empty());
+        }
+        let start = point(50, 120);
+        for (phase, p) in [(Started, start), (Moved, start - vec2(0., 38.)), (Ended, start - vec2(0., 38.))] {
+            assert!(m.board_touch(layout, touch(p, phase), scale, &mut ui).unwrap().is_empty());
+        }
+        assert!(ui.board.scroll > 0);
+        assert!(ui.take_commands().is_empty());
     }
 
     #[test]

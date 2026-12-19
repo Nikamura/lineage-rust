@@ -229,6 +229,7 @@ impl Runtime {
     }
 
     pub fn save_windows_info(&mut self) {
+        if self.layout.is_some() {return;}
         let current=self.client.read_system_text("WindowsInfo.ini").unwrap_or_default();
         let saved=crate::ui_option_config::edit_ini(&current,&crate::ui_windows_info::edits(&self.ui));
         if self.windows_saved.as_deref()==Some(saved.as_str()) || saved==current {
