@@ -16,8 +16,8 @@ const gatewayInput = document.querySelector('#gateway');
 gatewayInput.value = config.gateway;
 if (!config.gatewayEditable) document.querySelector('#gateway-field').hidden = true;
 const play = document.querySelector('#play');
-if (!config.clientUrl) {play.hidden = true;document.querySelector('#intro').textContent = 'Selecione sua pasta do cliente C4. Os arquivos são lidos no seu computador e não são enviados para um servidor.';}
-if (gpuState) { const ok = Boolean(navigator.gpu); gpuState.dataset.state = ok ? 'ok' : 'missing'; gpuState.querySelector('b').textContent = ok ? 'WebGPU disponível' : 'WebGPU indisponível'; }
+if (!config.clientUrl) {play.hidden = true;document.querySelector('#intro').textContent = 'Select your C4 client folder. The files are read on your computer and are not uploaded to a server.';}
+if (gpuState) { const ok = Boolean(navigator.gpu); gpuState.dataset.state = ok ? 'ok' : 'missing'; gpuState.querySelector('b').textContent = ok ? 'WebGPU available' : 'WebGPU unavailable'; }
 const styleSelect = document.querySelector('#hud-style');
 const styleOptions = [...document.querySelectorAll('#hud-choice .option')];
 const showStyle = () => styleOptions.forEach(option => option.setAttribute('aria-pressed', String(option.dataset.style === styleSelect.value)));
@@ -76,7 +76,7 @@ function start(files,trusted=false) {
     if (started) return;
     if (!navigator.gpu || !canvas.transferControlToOffscreen) {
         status.hidden = false;
-        status.textContent = 'Este navegador precisa oferecer WebGPU e OffscreenCanvas. Use Chrome ou Edge atualizado em HTTPS ou localhost.';
+        status.textContent = 'This browser must support WebGPU and OffscreenCanvas. Use an up-to-date Chrome or Edge over HTTPS or localhost.';
         return;
     }
     started = true;
@@ -89,7 +89,7 @@ function start(files,trusted=false) {
     const surface = canvas.transferControlToOffscreen();
     let preferences = '';
     let settings = '{}';
-    try { preferences = localStorage.getItem('killer.hud') || ''; settings = localStorage.getItem('killer.settings') || '{}'; } catch {warn('Não foi possível ler as preferências salvas neste navegador.');}
+    try { preferences = localStorage.getItem('killer.hud') || ''; settings = localStorage.getItem('killer.settings') || '{}'; } catch {warn('Could not read the preferences saved in this browser.');}
     preferences = withStyle(preferences, document.querySelector('#hud-style').value);
     try { localStorage.setItem('killer.hud', preferences); } catch {}
     const chronicle = new URLSearchParams(location.search).get('chronicle') || config.chronicle || '';
@@ -108,7 +108,7 @@ function requestOpened(delay) {
 async function refreshStale({paths=[],all=false}) {
     if (!openedHandle) {
         if (all) worker.postMessage({type:'refreshAll',files:null});
-        warn('Arquivos do cliente mudaram no disco depois de abertos. Recarregue a página e escolha a pasta de novo.');
+        warn('Client files changed on disk after they were opened. Reload the page and choose the folder again.');
         return;
     }
     try {
@@ -119,7 +119,7 @@ async function refreshStale({paths=[],all=false}) {
         }
     } catch (error) {
         if (all) worker.postMessage({type:'refreshAll',files:null});
-        warn(`Não foi possível reler a pasta do cliente: ${error.message}`);
+        warn(`Could not reread the client folder: ${error.message}`);
     }
 }
 
@@ -147,13 +147,13 @@ worker.addEventListener('message', ({ data }) => {
         const top=Array.from({length:Math.max(0,Math.floor((innerHeight-height-128)/36)+1)},(_,i)=>112+i*36).find(y=>(data.panels||[]).every(([x,py,w,h])=>left+width<=x || left>=x+w || y+height<=py || y>=py+h));
         panel.hidden=top===undefined && !panel.open;
         panel.style.top=`${top??112}px`;
-        const names=['Mundo/mapas','Personagens','Carga/efeitos','Interface'];
-        panel.querySelector('pre').textContent=`CPU: ${data.cpu.toFixed(1)} ms · pico ${data.worst.toFixed(1)} ms\n${names.map((name,i)=>`${name}: ${data.stages[i].toFixed(1)} ms`).join('\n')}\nRender (CPU): ${data.render.toFixed(1)} ms\nHUD: ${data.hud.toFixed(1)} ms${data.loads&&data.loads.count?`\nCargas: ${data.loads.count} · ${data.loads.total.toFixed(0)} ms · pico ${data.loads.worst.toFixed(1)} ms`:''}\nEntidades: ${data.entities} · peças: ${data.pieces}\nSIMD: ${data.simd?'ativo':'inativo'}`;
-        if (remoteStats) panel.querySelector('pre').textContent+=`\nR2: ${remoteStats.requests} leituras · ${(remoteStats.bytes/1048576).toFixed(0)} MB · ${remoteStats.ms.toFixed(0)} ms${upgraded?` · ${upgraded.files}/${upgraded.total} locais`:''}`;
+        const names=['World/maps','Characters','Loading/effects','Interface'];
+        panel.querySelector('pre').textContent=`CPU: ${data.cpu.toFixed(1)} ms · peak ${data.worst.toFixed(1)} ms\n${names.map((name,i)=>`${name}: ${data.stages[i].toFixed(1)} ms`).join('\n')}\nRender (CPU): ${data.render.toFixed(1)} ms\nHUD: ${data.hud.toFixed(1)} ms${data.loads&&data.loads.count?`\nLoads: ${data.loads.count} · ${data.loads.total.toFixed(0)} ms · peak ${data.loads.worst.toFixed(1)} ms`:''}\nEntities: ${data.entities} · pieces: ${data.pieces}\nSIMD: ${data.simd?'on':'off'}`;
+        if (remoteStats) panel.querySelector('pre').textContent+=`\nR2: ${remoteStats.requests} reads · ${(remoteStats.bytes/1048576).toFixed(0)} MB · ${remoteStats.ms.toFixed(0)} ms${upgraded?` · ${upgraded.files}/${upgraded.total} local`:''}`;
         if (data.ground) {
             const ground=data.ground;
-            const floor=ground.floor===null?'não encontrado':ground.floor.toFixed(1);
-            panel.querySelector('pre').textContent+=`\nMapa: ${ground.tile} · ${ground.loaded?'carregado':'aguardando carga'}\nPosição: ${ground.position.map(value=>value.toFixed(1)).join(', ')}\nPés: ${ground.feet.toFixed(1)} · piso: ${floor}\nTriângulos de piso: ${ground.triangles}`;
+            const floor=ground.floor===null?'not found':ground.floor.toFixed(1);
+            panel.querySelector('pre').textContent+=`\nMap: ${ground.tile} · ${ground.loaded?'loaded':'waiting to load'}\nPosition: ${ground.position.map(value=>value.toFixed(1)).join(', ')}\nFeet: ${ground.feet.toFixed(1)} · floor: ${floor}\nFloor triangles: ${ground.triangles}`;
         }
     } else if (data.type === 'gameCursors') {
         canvas.style.cursor=cursors.load(data.resources);
@@ -163,11 +163,11 @@ worker.addEventListener('message', ({ data }) => {
         for (const [command,encoded] of data.commands) audio.command(command,encoded);
     } else if (data.type === 'preferences' || data.type === 'settings') {
         try { localStorage.setItem(data.type === 'settings' ? 'killer.settings' : 'killer.hud', data.text); }
-        catch {warn('Não foi possível salvar as preferências neste navegador.');}
+        catch {warn('Could not save preferences in this browser.');}
     } else if (data.type === 'preparationStats') {
-        console.info('Preparação',JSON.stringify(data));
+        console.info('Preparation',JSON.stringify(data));
     } else if (data.type === 'loadingStats') {
-        console.info('Carregamento',JSON.stringify(data));
+        console.info('Loading',JSON.stringify(data));
     } else if (data.type === 'stale') {
         void refreshStale(data);
     } else if (data.type === 'warning') {
@@ -221,7 +221,7 @@ worker.addEventListener('error', event => {
     worker.terminate();
     hideLoading(false);
     status.hidden = false;
-    status.textContent = `Falha no motor: ${event.message}`;
+    status.textContent = `Engine failure: ${event.message}`;
 });
 folder.addEventListener('change', () => start(Array.from(folder.files, file => [file.webkitRelativePath, file])));
 let remembered;
@@ -232,11 +232,11 @@ async function openHandle(handle) {
     open.disabled=true;reuse.disabled=true;
     status.hidden=true;
     showLoading(LOBBY_STAGES);
-    stageEvent('begin','folder','0 arquivos');
+    stageEvent('begin','folder','0 files');
     try {
-        const files=await folderFiles(handle,count=>stageEvent('begin','folder',`${count} arquivos`));
-        stageEvent('complete','folder',`${files.length} arquivos`);
-        try {await rememberFolder(handle);} catch {warn('A pasta foi aberta, mas não foi possível guardar sua referência.');}
+        const files=await folderFiles(handle,count=>stageEvent('begin','folder',`${count} files`));
+        stageEvent('complete','folder',`${files.length} files`);
+        try {await rememberFolder(handle);} catch {warn('The folder was opened, but it could not be remembered.');}
         openedHandle=handle;
         start(files);
     } catch (error) {
@@ -247,38 +247,38 @@ async function openHandle(handle) {
 function folderError(error) {
     hideLoading(false);
     if (error.name==='AbortError') {status.hidden=true;return;}
-    status.hidden=false;status.textContent=error.message || 'Não foi possível abrir a pasta.';
+    status.hidden=false;status.textContent=error.message || 'Could not open the folder.';
 }
 play.addEventListener('click', async () => {
     const open = document.querySelector('#open');
     play.disabled = true;open.disabled = true;reuse.disabled = true;
     status.hidden = true;
     showLoading(LOBBY_STAGES);
-    stageEvent('begin','folder','lendo a lista de arquivos');
+    stageEvent('begin','folder','reading the file list');
     try {
         const cacheReady = openCache();
         const [entries, cache, preload] = await Promise.all([loadRemoteClient(config.clientUrl), cacheReady, cacheReady.then(opened => opened ? preloadList() : null)]);
-        stageEvent('complete','folder',`${entries.length} arquivos`);
+        stageEvent('complete','folder',`${entries.length} files`);
         let files = entries;
         if (cache) {
             const wanted = wantedFiles(preload, localStorage);
-            stageEvent('begin','download','preparando');
-            const result = await prefetch(entries, wanted, {cache, limitBytes:(config.prefetchMB ?? 8)*1048576, progress: p => stageEvent('begin','download',`${p.files}/${p.total} arquivos · ${megabytes(p.bytes)}/${megabytes(p.totalBytes)} MB`)});
+            stageEvent('begin','download','preparing');
+            const result = await prefetch(entries, wanted, {cache, limitBytes:(config.prefetchMB ?? 8)*1048576, progress: p => stageEvent('begin','download',`${p.files}/${p.total} files · ${megabytes(p.bytes)}/${megabytes(p.totalBytes)} MB`)});
             files = result.files;
             stageEvent('complete','download',`${megabytes(result.bytes)} MB`);
-            if (result.failures.length) console.warn('Arquivos que seguem remotos',result.failures);
+            if (result.failures.length) console.warn('Files still remote',result.failures);
             discardStale(entries, cache).catch(() => {});
         }
         pendingUpgrade=()=>{
             if (!cache || !config.backgroundMB) return;
             upgrade(files,{cache,budgetBytes:config.backgroundMB*1048576,send:(name,file)=>worker.postMessage({type:'upgrade',name,file}),progress:p=>{upgraded=p;}})
-                .then(result=>console.info('Download em segundo plano',JSON.stringify(result)));
+                .then(result=>console.info('Background download',JSON.stringify(result)));
         };
         start(files,true);
     } catch (error) {
         hideLoading(false);
         status.hidden = false;
-        status.textContent = error.message || 'Não foi possível carregar o cliente.';
+        status.textContent = error.message || 'Could not load the client.';
     } finally {play.disabled = false;open.disabled = false;reuse.disabled = false;}
 });
 document.querySelector('#open').addEventListener('click', async () => {
@@ -288,14 +288,14 @@ document.querySelector('#open').addEventListener('click', async () => {
 });
 reuse.addEventListener('click',async()=>{
     try {
-        if (!await allowFolder(remembered)) throw new Error('Acesso à pasta não autorizado. Autorize a leitura ou escolha outra pasta.');
+        if (!await allowFolder(remembered)) throw new Error('Folder access not granted. Allow reading or choose another folder.');
         await openHandle(remembered);
     } catch (error) {folderError(error);}
 });
 if (window.showDirectoryPicker) savedFolder().then(handle=>{
     if (!handle || started) return;
-    remembered=handle;reuse.textContent=`Continuar com ${handle.name}`;reuse.hidden=false;
-}).catch(()=>warn('Não foi possível recuperar a pasta anterior. Selecione a pasta novamente.'));
+    remembered=handle;reuse.textContent=`Continue with ${handle.name}`;reuse.hidden=false;
+}).catch(()=>warn('Could not restore the previous folder. Select the folder again.'));
 addEventListener('resize', () => {
     if (started) worker.postMessage({ type: 'resize', width: Math.max(1, Math.round(innerWidth * devicePixelRatio)), height: Math.max(1, Math.round(innerHeight * devicePixelRatio)) });
 });

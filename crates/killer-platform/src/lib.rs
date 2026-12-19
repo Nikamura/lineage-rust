@@ -65,7 +65,7 @@ pub fn read_item_order(file: &str) -> Option<Vec<u8>> {
 
 #[cfg(not(target_arch = "wasm32"))]
 pub fn write_item_order(file: &str, bytes: &[u8]) -> Result<(), String> {
-    let root = ORDER_ROOT.lock().map_err(|e| e.to_string())?.clone().ok_or("sem pasta do cliente")?;
+    let root = ORDER_ROOT.lock().map_err(|e| e.to_string())?.clone().ok_or("no client folder")?;
     let dir = root.join("iwo");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     std::fs::write(dir.join(file), bytes).map_err(|e| e.to_string())

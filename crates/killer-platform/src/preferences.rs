@@ -9,7 +9,7 @@ fn name(value: &str) -> Result<String,&'static str> {
     let value=value.to_ascii_lowercase();
     let order_file=value.strip_prefix("iwo/").is_some_and(|file| !file.is_empty() && file.bytes().all(|b| b.is_ascii_digit()||matches!(b,b'_'|b'.')||b.is_ascii_lowercase()));
     if matches!(value.as_str(),"option.ini"|"chatfilter.ini") || order_file {Ok(value)}
-    else {Err("arquivo não permitido nas preferências web")}
+    else {Err("file not allowed in web preferences")}
 }
 
 impl Preferences {
@@ -18,7 +18,7 @@ impl Preferences {
     pub fn snapshot(&self) -> BTreeMap<String,String> {self.files.clone()}
     pub fn set(&mut self,key: &str,text: String) -> Result<(),&'static str> {
         let key=name(key)?;
-        if text.len()>LIMIT {return Err("preferência excedeu 256 KiB");}
+        if text.len()>LIMIT {return Err("preference exceeded 256 KiB");}
         if self.files.get(&key)!=Some(&text) {
             self.files.insert(key,text);
             self.revision=self.revision.wrapping_add(1);
@@ -29,7 +29,7 @@ impl Preferences {
         let mut next=Self::default();
         for (key,text) in files {
             let key=name(&key)?;
-            if next.files.contains_key(&key) {return Err("preferência duplicada");}
+            if next.files.contains_key(&key) {return Err("duplicate preference");}
             next.set(&key,text)?;
         }
         next.revision=if self.files==next.files {self.revision} else {self.revision.wrapping_add(1)};

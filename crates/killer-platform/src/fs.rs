@@ -194,7 +194,7 @@ pub fn dispatch() {
                         if from < to {
                             CHUNKS.with(|chunks| chunks.borrow_mut().insert(key, Rc::new(bytes[from..to].to_vec())));
                         } else {
-                            BROKEN.with(|broken| broken.borrow_mut().insert(key, "leitura além do fim do arquivo".into()));
+                            BROKEN.with(|broken| broken.borrow_mut().insert(key, "read past the end of the file".into()));
                         }
                     }
                     Err(reason) => {
@@ -210,7 +210,7 @@ pub fn dispatch() {
 }
 
 async fn fetch_async(origin: &Origin, start: u64, end: u64) -> Result<Vec<u8>, String> {
-    let describe = |value: wasm_bindgen::JsValue| value.as_string().unwrap_or_else(|| "falha na leitura assíncrona".into());
+    let describe = |value: wasm_bindgen::JsValue| value.as_string().unwrap_or_else(|| "asynchronous read failed".into());
     let expected = (end - start) as usize;
     let buffer = match origin {
         Origin::Blob(blob, _) => {
@@ -226,7 +226,7 @@ async fn fetch_async(origin: &Origin, start: u64, end: u64) -> Result<Vec<u8>, S
             let scope: web_sys::WorkerGlobalScope = js_sys::global().unchecked_into();
             let response: web_sys::Response = wasm_bindgen_futures::JsFuture::from(scope.fetch_with_str_and_init(&remote.url, &init)).await.map_err(describe)?.unchecked_into();
             if response.status() != 206 {
-                return Err(format!("falha ao baixar {} (HTTP {})", remote.url, response.status()));
+                return Err(format!("failed to download {} (HTTP {})", remote.url, response.status()));
             }
             let buffer = wasm_bindgen_futures::JsFuture::from(response.array_buffer().map_err(describe)?).await.map_err(describe)?;
             STATS.with(|stats| {
@@ -238,7 +238,7 @@ async fn fetch_async(origin: &Origin, start: u64, end: u64) -> Result<Vec<u8>, S
     };
     let bytes = js_sys::Uint8Array::new(&buffer).to_vec();
     if bytes.len() != expected {
-        return Err(format!("leitura incompleta: {} de {expected} bytes", bytes.len()));
+        return Err(format!("incomplete read: {} of {expected} bytes", bytes.len()));
     }
     Ok(bytes)
 }
@@ -255,16 +255,16 @@ pub fn mount(files: &js_sys::Array) -> Result<usize, wasm_bindgen::JsValue> {
     let mut mounted = BTreeMap::new();
     for entry in files.iter() {
         let entry = entry.dyn_into::<js_sys::Array>()?;
-        let relative = entry.get(0).as_string().ok_or_else(|| wasm_bindgen::JsValue::from_str("arquivo sem caminho relativo"))?;
+        let relative = entry.get(0).as_string().ok_or_else(|| wasm_bindgen::JsValue::from_str("file without a relative path"))?;
         let value = entry.get(1);
         let file = match value.dyn_into::<web_sys::File>() {
             Ok(file) => Entry::Local(file),
             Err(value) => Entry::Remote(remote(&value)?),
         };
-        let (_, relative) = relative.split_once('/').ok_or_else(|| wasm_bindgen::JsValue::from_str("selecione a pasta completa do cliente"))?;
+        let (_, relative) = relative.split_once('/').ok_or_else(|| wasm_bindgen::JsValue::from_str("select the complete client folder"))?;
         let path = key(format!("/client/{relative}")).map_err(|e| wasm_bindgen::JsValue::from_str(&e.to_string()))?;
         if mounted.insert(path, file).is_some() {
-            return Err(wasm_bindgen::JsValue::from_str("arquivos com o mesmo caminho sem distinção de maiúsculas"));
+            return Err(wasm_bindgen::JsValue::from_str("files with the same path ignoring case"));
         }
     }
     OPENED.with(|opened| opened.borrow_mut().clear());
@@ -274,8 +274,8 @@ pub fn mount(files: &js_sys::Array) -> Result<usize, wasm_bindgen::JsValue> {
 }
 
 fn remote(value: &wasm_bindgen::JsValue) -> Result<Remote, wasm_bindgen::JsValue> {
-    let url = js_sys::Reflect::get(value, &"url".into())?.as_string().ok_or_else(|| wasm_bindgen::JsValue::from_str("arquivo remoto sem endereço"))?;
-    let size = js_sys::Reflect::get(value, &"size".into())?.as_f64().filter(|size| *size >= 0.0 && size.fract() == 0.0).ok_or_else(|| wasm_bindgen::JsValue::from_str("arquivo remoto sem tamanho"))?;
+    let url = js_sys::Reflect::get(value, &"url".into())?.as_string().ok_or_else(|| wasm_bindgen::JsValue::from_str("remote file without an address"))?;
+    let size = js_sys::Reflect::get(value, &"size".into())?.as_f64().filter(|size| *size >= 0.0 && size.fract() == 0.0).ok_or_else(|| wasm_bindgen::JsValue::from_str("remote file without a size"))?;
     Ok(Remote { url: url.into(), size: size as u64 })
 }
 
@@ -304,7 +304,7 @@ fn fetch_range(remote: &Remote, start: u64, end: u64) -> io::Result<Vec<u8>> {
         206 if bytes.len() == expected => Ok(bytes),
         200 if bytes.len() as u64 == remote.size => Ok(bytes[start as usize..=end as usize].to_vec()),
         404 | 403 => Err(io::ErrorKind::NotFound.into()),
-        _ => Err(io::Error::other(format!("falha ao baixar {} (HTTP {status}, {} bytes)", remote.url, bytes.len()))),
+        _ => Err(io::Error::other(format!("failed to download {} (HTTP {status}, {} bytes)", remote.url, bytes.len()))),
     }
 }
 
@@ -490,11 +490,11 @@ pub fn read(path: impl AsRef<Path>) -> io::Result<Vec<u8>> {
 }
 
 pub fn write(_path: impl AsRef<Path>, _bytes: impl AsRef<[u8]>) -> io::Result<()> {
-    Err(io::Error::new(io::ErrorKind::PermissionDenied, "pasta do cliente somente para leitura no navegador"))
+    Err(io::Error::new(io::ErrorKind::PermissionDenied, "the client folder is read-only in the browser"))
 }
 
 fn js_error(value: wasm_bindgen::JsValue) -> io::Error {
-    io::Error::other(value.as_string().unwrap_or_else(|| "falha ao ler arquivo local".into()))
+    io::Error::other(value.as_string().unwrap_or_else(|| "failed to read a local file".into()))
 }
 
 pub fn take_stale_paths() -> Vec<String> {

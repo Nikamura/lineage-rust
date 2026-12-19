@@ -1,24 +1,24 @@
 export const LOBBY_STAGES=[
-    {key:'folder',label:'Lendo a pasta do cliente'},
-    {key:'download',label:'Baixando os arquivos do jogo'},
-    {key:'engine',label:'Iniciando o motor'},
-    {key:'mount',label:'Registrando os arquivos'},
-    {key:'prepare',label:'Preparando o lobby'},
-    {key:'open',label:'Abrindo o cliente'},
-    {key:'level',label:'Lendo o mapa do lobby'},
-    {key:'config',label:'Lendo as configurações'},
-    {key:'tables',label:'Lendo as tabelas do jogo'},
-    {key:'scene',label:'Montando a cena'},
-    {key:'ground',label:'Montando o chão'},
-    {key:'upload',label:'Enviando para a placa de vídeo'},
+    {key:'folder',label:'Reading the client folder'},
+    {key:'download',label:'Downloading the game files'},
+    {key:'engine',label:'Starting the engine'},
+    {key:'mount',label:'Registering the files'},
+    {key:'prepare',label:'Preparing the lobby'},
+    {key:'open',label:'Opening the client'},
+    {key:'level',label:'Reading the lobby map'},
+    {key:'config',label:'Reading the settings'},
+    {key:'tables',label:'Reading the game tables'},
+    {key:'scene',label:'Building the scene'},
+    {key:'ground',label:'Building the ground'},
+    {key:'upload',label:'Uploading to the graphics card'},
 ];
 
 export const WORLD_STAGES=[
-    {key:'world-prepare',label:'Preparando o mapa'},
-    {key:'world-read',label:'Lendo o mapa'},
-    {key:'world-scene',label:'Montando a cena'},
-    {key:'world-upload',label:'Enviando para a placa de vídeo'},
-    {key:'world-runtime',label:'Montando o mundo e a interface'},
+    {key:'world-prepare',label:'Preparing the map'},
+    {key:'world-read',label:'Reading the map'},
+    {key:'world-scene',label:'Building the scene'},
+    {key:'world-upload',label:'Uploading to the graphics card'},
+    {key:'world-runtime',label:'Building the world and interface'},
 ];
 
 export class LoadingModel {
@@ -79,15 +79,15 @@ export class LoadingModel {
     get elapsed() {return (this.finishedAt??this.now())-this.startedAt;}
 
     summary() {
-        const seconds=value=>`${(value/1000).toFixed(2).replace('.',',')} s`;
+        const seconds=value=>`${(value/1000).toFixed(2)} s`;
         const parts=this.stages.filter(stage=>stage.ms!==null).map(stage=>`${stage.label.toLowerCase()} ${seconds(stage.ms)}${stage.detail?` (${stage.detail})`:''}`);
-        return `Abertura em ${seconds(this.elapsed)}: ${parts.join(' · ')}`;
+        return `Loaded in ${seconds(this.elapsed)}: ${parts.join(' · ')}`;
     }
 }
 
 const PREPARATION_DETAIL=stats=>{
     if (!stats) return '';
-    return stats.hit?'cache quente':'cache frio';
+    return stats.hit?'warm cache':'cold cache';
 };
 export {PREPARATION_DETAIL as preparationDetail};
 
@@ -125,13 +125,13 @@ export class LoadingView {
         const model=this.model;
         if (!model || this.root.hidden) return;
         const active=model.active;
-        this.stage.textContent=active?`${active.label}…`:'Concluindo…';
+        this.stage.textContent=active?`${active.label}…`:'Finishing…';
         this.detail.textContent=this.noteText||active?.detail||'';
         this.bar.style.width=`${Math.round(model.fraction*100)}%`;
         this.steps.replaceChildren(...model.stages.map(stage=>{
             const item=document.createElement('li');
             item.dataset.state=stage.state;
-            const ms=stage.ms===null?'':` ${(stage.ms/1000).toFixed(2).replace('.',',')} s`;
+            const ms=stage.ms===null?'':` ${(stage.ms/1000).toFixed(2)} s`;
             item.textContent=`${stage.label}${stage.detail&&stage.state==='done'?` · ${stage.detail}`:''}${ms}`;
             return item;
         }));

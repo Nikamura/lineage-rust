@@ -72,7 +72,7 @@ impl HudPreferences {
 
     #[cfg(not(target_arch = "wasm32"))]
     fn save(self) -> std::io::Result<()> {
-        let path = Self::path().ok_or_else(|| std::io::Error::other("pasta de configuração indisponível"))?;
+        let path = Self::path().ok_or_else(|| std::io::Error::other("configuration folder unavailable"))?;
         if let Some(parent) = path.parent() { std::fs::create_dir_all(parent)?; }
         let temporary = path.with_extension("ini.tmp");
         std::fs::write(&temporary, self.text())?;
@@ -249,27 +249,27 @@ impl ModernHud {
             let panel=Rect::from_min_max(bounds.min,Pos2::new(bounds.right(),button.top()-4.0*scale));
             theme::plate(p,panel,scale,false);
             let icons=Self::menu_icons();
-            let mut rows:Vec<_>=[("Personagem","Alt+T"),("Skills","Alt+K"),("Inventário","Alt+V"),("Mapa","Alt+M"),("Minimapa",""),("Sistema","")].into_iter().enumerate().map(|(index,(name,key))|(name,key,icons[index].clone(),4.0+index as f32*32.0,32.0,false)).collect();
+            let mut rows:Vec<_>=[("Character","Alt+T"),("Skills","Alt+K"),("Inventory","Alt+V"),("Map","Alt+M"),("Minimap",""),("System","")].into_iter().enumerate().map(|(index,(name,key))|(name,key,icons[index].clone(),4.0+index as f32*32.0,32.0,false)).collect();
             if system {
-                for (index,name) in ["Comunidade","Macros","Ajuda","Petição","Opções","Trocar personagem"].into_iter().enumerate() {
+                for (index,name) in ["Community","Macros","Help","Petition","Options","Restart"].into_iter().enumerate() {
                     rows.push((name,"",killer_ui::sysmenu::SysMenuButton::ALL[index].textures().0,196.0+index as f32*28.0,28.0,true));
                 }
             }
-            rows.push(("Sair do jogo","",killer_ui::sysmenu::SysMenuButton::ExitGame.textures().0,196.0+if system {168.0}else{0.0},32.0,false));
+            rows.push(("Exit Game","",killer_ui::sysmenu::SysMenuButton::ExitGame.textures().0,196.0+if system {168.0}else{0.0},32.0,false));
             for (name,key,icon,y,height,nested) in rows {
                 let row=Rect::from_min_size(bounds.min+Vec2::new(4.0,y)*scale,Vec2::new(216.0,height)*scale);
                 if nested {p.rect_filled(row,0.0,Color32::from_rgba_unmultiplied(15,10,7,150));}
-                if name=="Sair do jogo" {p.line_segment([row.left_top()+Vec2::new(8.0,0.0)*scale,row.right_top()-Vec2::new(8.0,0.0)*scale],Stroke::new(scale,theme::BRONZE_DIM));}
+                if name=="Exit Game" {p.line_segment([row.left_top()+Vec2::new(8.0,0.0)*scale,row.right_top()-Vec2::new(8.0,0.0)*scale],Stroke::new(scale,theme::BRONZE_DIM));}
                 if p.ctx().pointer_hover_pos().is_some_and(|point|row.contains(point)) {p.rect_filled(row,4.0*scale,Color32::from_rgba_unmultiplied(226,188,108,34));p.rect_stroke(row,4.0*scale,Stroke::new(scale,theme::BRONZE),StrokeKind::Inside);}
                 let indent=if nested {18.0}else{8.0};
                 let image=Rect::from_center_size(row.left_center()+Vec2::new(indent+10.0,0.0)*scale,Vec2::splat(20.0*scale));
                 if let Some(Some(texture))=self.icons.get(&icon) {
                     let size=texture.size();
-                    let texels=if nested || name=="Sair do jogo" {killer_ui::sysmenu::BUTTON_SIZE}else{killer_ui::menu::BUTTON_SIZE} as f32;
+                    let texels=if nested || name=="Exit Game" {killer_ui::sysmenu::BUTTON_SIZE}else{killer_ui::menu::BUTTON_SIZE} as f32;
                     let uv=Pos2::new((texels/size[0] as f32).min(1.0),(texels/size[1] as f32).min(1.0));
                     p.image(texture.id(),image,Rect::from_min_max(Pos2::ZERO,uv),Color32::WHITE);
                 }
-                if name=="Sistema" {menu_chevron(p,row.right_center()-Vec2::new(12.0,0.0)*scale,system,scale);}
+                if name=="System" {menu_chevron(p,row.right_center()-Vec2::new(12.0,0.0)*scale,system,scale);}
                 p.text(row.left_center()+Vec2::new(indent+28.0,0.0)*scale,Align2::LEFT_CENTER,name,FontId::proportional(12.0*scale),TEXT);
                 p.text(row.right_center()-Vec2::new(8.0,0.0)*scale,Align2::RIGHT_CENTER,key,FontId::proportional(10.0*scale),MUTED);
             }
@@ -442,7 +442,7 @@ impl ModernHud {
             if *stack>=5 {continue;}
             let incoming=event.hit.target_id==me.object_id;
             let critical=event.hit.critical();
-            let text=if event.hit.miss() {"ERROU".to_owned()} else if critical {format!("{} !",event.hit.damage)} else {event.hit.damage.to_string()};
+            let text=if event.hit.miss() {"MISS".to_owned()} else if critical {format!("{} !",event.hit.damage)} else {event.hit.damage.to_string()};
             let color=if incoming {Color32::from_rgb(255,112,116)} else if critical {Color32::from_rgb(255,210,110)} else {Color32::from_rgb(240,245,255)};
             let alpha=((1.4-age)/0.45).clamp(0.0,1.0);
             let position=base+Vec2::new(if incoming {-116.0} else {48.0},-35.0-age*35.0-*stack as f32*25.0)*scale;
@@ -510,11 +510,11 @@ impl ModernHud {
             let hit=ui.window_under((position.x/scale) as i32,(position.y/scale) as i32);
             if let Some((WindowId::SHORTCUT,x,y))=hit && let Some(bars)=ui.shortcut.modern {
                 let name=bars.button_at(x,y).map(|button| match button {
-                    ModernBarButton::Expand => "Adicionar barra (até 5)",
-                    ModernBarButton::Collapse => "Recolher barra",
-                    ModernBarButton::Lock => if bars.locked {"Destravar atalhos"}else{"Travar atalhos"},
-                    ModernBarButton::Next(_) => "Próxima página",
-                    ModernBarButton::Prev(_) => "Página anterior",
+                    ModernBarButton::Expand => "Add bar (up to 5)",
+                    ModernBarButton::Collapse => "Collapse bar",
+                    ModernBarButton::Lock => if bars.locked {"Unlock shortcuts"}else{"Lock shortcuts"},
+                    ModernBarButton::Next(_) => "Next page",
+                    ModernBarButton::Prev(_) => "Previous page",
                 }).or_else(||ui.keys.tooltip.as_ref().map(|tooltip|tooltip.name.as_str()));
                 if let Some(name)=name.filter(|name|!name.is_empty()) {
                     let galley=painter.layout_no_wrap(name.to_owned(),FontId::proportional(13.0*scale),TEXT);
@@ -570,12 +570,12 @@ impl ModernHud {
 
     fn system_chat(&self,painter:&Painter,bounds:Rect,ui:&GameUi,_lines:&[ChatEntry],scale:f32) {
         chat_panel(painter,Rect::from_min_max(bounds.min,bounds.max-Vec2::new(0.0,4.0)*scale),scale);
-        text(painter,bounds.min+Vec2::new(14.0,8.0)*scale,Align2::LEFT_TOP,"Sistema",12.0*scale,MUTED);
+        text(painter,bounds.min+Vec2::new(14.0,8.0)*scale,Align2::LEFT_TOP,"System",12.0*scale,MUTED);
         let rows=modern_message_rows(painter,ui.system_msg.list.iter(),bounds.width()-28.0*scale,scale);
         let mut counts=ui.modern_chat_rows.get();counts[1]=rows.len();ui.modern_chat_rows.set(counts);
         let range=chat_range(rows.len(),ui.system_msg.scroll,killer_ui::sysmsg::SYSTEM_MSG_SIZE.1,true);
         if rows.is_empty() {
-            text(painter,bounds.min+Vec2::new(12.0,32.0)*scale,Align2::LEFT_TOP,"Mensagens do sistema aparecerão aqui.",12.0*scale,MUTED);
+            text(painter,bounds.min+Vec2::new(12.0,32.0)*scale,Align2::LEFT_TOP,"System messages will appear here.",12.0*scale,MUTED);
         }
         let messages=painter.with_clip_rect(painter.clip_rect().intersect(bounds.shrink(8.0*scale)));
         for (index,(indent,line,color)) in rows[range].iter().enumerate() {
@@ -587,13 +587,13 @@ impl ModernHud {
     fn chat(&self, painter: &Painter, bounds: Rect, ui: &GameUi, _lines: &[ChatEntry], scale: f32) {
         chat_panel(painter,bounds,scale);
         let origin = bounds.min;
-        painter.text(origin+Vec2::new(14.0,9.0)*scale,Align2::LEFT_TOP,"Conversas",FontId::proportional(13.0*scale),theme::GOLD_HI);
+        painter.text(origin+Vec2::new(14.0,9.0)*scale,Align2::LEFT_TOP,"Chat",FontId::proportional(13.0*scale),theme::GOLD_HI);
         for dot in [-6.0,0.0,6.0] {painter.circle_filled(origin+Vec2::new(bounds.width()/scale*0.5+dot,4.0)*scale,1.2*scale,Color32::from_white_alpha(90));}
         let rows=modern_message_rows(painter,ui.chat.active_list().iter(),bounds.width()-28.0*scale,scale);
         let mut counts=ui.modern_chat_rows.get();counts[0]=rows.len();ui.modern_chat_rows.set(counts);
         let range=chat_range(rows.len(),ui.chat.scroll,ui.chat.height,false);
         if rows.is_empty() {
-            text(painter,origin+Vec2::new(14.0,75.0)*scale,Align2::LEFT_TOP,"Nenhuma mensagem por aqui.",12.0*scale,MUTED);
+            text(painter,origin+Vec2::new(14.0,75.0)*scale,Align2::LEFT_TOP,"No messages yet.",12.0*scale,MUTED);
         }
         let clip = Rect::from_min_max(origin+Vec2::new(14.0,68.0)*scale,Pos2::new(bounds.right()-14.0*scale,bounds.bottom()-48.0*scale));
         let messages = painter.with_clip_rect(painter.clip_rect().intersect(clip));
@@ -605,7 +605,7 @@ impl ModernHud {
         painter.rect_filled(strip,6.0*scale,Color32::from_black_alpha(90));
         painter.rect_stroke(strip,6.0*scale,Stroke::new(scale,Color32::from_white_alpha(22)),StrokeKind::Inside);
         let tab_width=strip.width()/5.0;
-        for (index,label) in ["Geral","Comércio","Grupo","Clã","Aliança"].into_iter().enumerate() {
+        for (index,label) in ["General","Trade","Party","Clan","Alliance"].into_iter().enumerate() {
             let selected=index==ui.chat.active_tab;
             let tab=Rect::from_min_size(strip.min+Vec2::new(index as f32*tab_width,0.0),Vec2::new(tab_width,strip.height()));
             let hovered=painter.ctx().pointer_hover_pos().is_some_and(|position|tab.contains(position));
@@ -624,7 +624,7 @@ impl ModernHud {
         if ui.chat.focused {
             painter.line_segment([input.left_top()+Vec2::new(1.0,8.0)*scale,input.left_bottom()+Vec2::new(1.0,-8.0)*scale],Stroke::new(2.0*scale,GOLD));
         }
-        let value = if ui.chat.input.text.is_empty() && !ui.chat.focused {"Enter para escrever…"}else{&ui.chat.input.text};
+        let value = if ui.chat.input.text.is_empty() && !ui.chat.focused {"Press Enter to chat…"}else{&ui.chat.input.text};
         let content=Rect::from_min_max(input.min+Vec2::new(34.0,4.0)*scale,input.max-Vec2::new(10.0,4.0)*scale);
         let input_painter = painter.with_clip_rect(painter.clip_rect().intersect(content));
         let before = painter.layout_no_wrap(ui.chat.input.before_cursor().to_owned(),FontId::proportional(12.0*scale),TEXT);
@@ -699,11 +699,11 @@ impl ModernHud {
             cell(icon,&potion.icon,potion.count,potion.item_id,potion.on,(carried != 0).then_some(true),potion.flash);
             if potion.item_id == 0 {
                 text(painter,icon.center(),Align2::CENTER_CENTER,vital.label(),9.0*scale,MUTED);
-                tip(icon,format!("Arraste do inventário a poção de {} · botão direito esvazia",vital.label()));
+                tip(icon,format!("Drag a {} potion here from the inventory · right-click clears",vital.label()));
             } else if potion.count < 1 {
-                tip(icon,format!("Auto {}: {} · acabou o estoque",vital.label(),potion.name));
+                tip(icon,format!("Auto {}: {} · out of stock",vital.label(),potion.name));
             } else {
-                tip(icon,format!("Auto {}: {} · {} · clique liga/desliga · botão direito esvazia",vital.label(),potion.name,if potion.on {"ligada"}else{"desligada"}));
+                tip(icon,format!("Auto {}: {} · {} · click toggles · right-click clears",vital.label(),potion.name,if potion.on {"on"}else{"off"}));
             }
             let level = at(AutoHit::Level(vital));
             painter.rect_filled(level,3.0*scale,Color32::from_rgba_unmultiplied(8,6,5,200));
@@ -719,9 +719,9 @@ impl ModernHud {
             painter.rect_stroke(level,3.0*scale,Stroke::new(scale,theme::BRONZE_DIM),StrokeKind::Inside);
             let color = if potion.on {Color32::WHITE}else{MUTED};
             text(painter,level.center()-Vec2::new(0.0,5.0)*scale,Align2::CENTER_CENTER,&format!("{} {}%",vital.label(),potion.percent),10.0*scale,color);
-            let (line,line_color) = if potion.item_id == 0 {("sem poção".to_string(),MUTED)} else if potion.count < 1 {("acabou".to_string(),Color32::from_rgb(230,110,100))} else {(short(&potion.name),color)};
+            let (line,line_color) = if potion.item_id == 0 {("no potion".to_string(),MUTED)} else if potion.count < 1 {("empty".to_string(),Color32::from_rgb(230,110,100))} else {(short(&potion.name),color)};
             text(painter,level.center()+Vec2::new(0.0,6.5)*scale,Align2::CENTER_CENTER,&line,7.5*scale,line_color);
-            tip(level,format!("Usa {} quando o {} estiver abaixo de {}% · arraste a barra, clique ou use a roda (1% a 99%)",if potion.name.is_empty() {"a poção"}else{&potion.name},vital.label(),potion.percent));
+            tip(level,format!("Uses {} when {} is below {}% · drag the bar, click or use the wheel (1% to 99%)",if potion.name.is_empty() {"the potion"}else{&potion.name},vital.label(),potion.percent));
             if auto_dragging(ui) == Some(vital) {
                 let galley = painter.layout_no_wrap(format!("{} < {}%",vital.label(),potion.percent),FontId::proportional(15.0*scale),Color32::WHITE);
                 let bubble = Rect::from_center_size(level.center_top()-Vec2::new(0.0,22.0)*scale,galley.size()+Vec2::new(18.0,8.0)*scale);
@@ -734,7 +734,7 @@ impl ModernHud {
             let shot = &auto.shots[kind.index()];
             let area = at(AutoHit::Shot(kind));
             cell(area,&shot.icon,shot.count,shot.item_id,shot.on,(carried != 0).then(|| kind.accepts(carried)),0);
-            tip(area,format!("{}: {} · {}",kind.label(),shot.name,if shot.on {"ligado"}else{"desligado"}));
+            tip(area,format!("{}: {} · {}",kind.label(),shot.name,if shot.on {"on"}else{"off"}));
         }
     }
 

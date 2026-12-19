@@ -62,10 +62,10 @@ function disconnected(error) {
 }
 
 function send(bytes) {
-    if (!socket || socket.readyState !== WebSocket.OPEN) throw new Error('Conexão indisponível');
+    if (!socket || socket.readyState !== WebSocket.OPEN) throw new Error('Connection unavailable');
     if (socket.bufferedAmount + bytes.length > 1024 * 1024) {
         socket.close();
-        throw new Error('Conexão lenta: fila de envio excedida');
+        throw new Error('Slow connection: send queue exceeded');
     }
     socket.send(new Uint8Array(bytes));
 }
@@ -84,14 +84,14 @@ function connect(game) {
         if (current !== socket || !game) return;
         try { send(client.game_start()); } catch (error) { disconnected(error); }
     });
-    current.onerror = () => idle(() => { if (current === socket) disconnected(new Error('Não foi possível conectar ao gateway')); });
-    current.onclose = () => idle(() => { if (current === socket) disconnected(new Error('Conexão encerrada')); });
+    current.onerror = () => idle(() => { if (current === socket) disconnected(new Error('Could not connect to the gateway')); });
+    current.onclose = () => idle(() => { if (current === socket) disconnected(new Error('Connection closed')); });
     current.onmessage = ({data}) => idle(() => {
         if (current !== socket) return;
         try {
-            if (!(data instanceof ArrayBuffer)) throw new Error('Gateway enviou mensagem não binária');
+            if (!(data instanceof ArrayBuffer)) throw new Error('Gateway sent a non-binary message');
             if (game && loading) {
-                if (pendingBytes+data.byteLength>8*1024*1024) throw new Error('Fila de entrada excedida durante carregamento');
+                if (pendingBytes+data.byteLength>8*1024*1024) throw new Error('Incoming queue exceeded while loading');
                 pendingPackets.push(data);pendingBytes+=data.byteLength;
                 return;
             }
@@ -162,14 +162,14 @@ async function loadWorld(tile) {
             if (epoch!==loadEpoch || failed) return;
             if (staleError(error) && await refreshAll()) {
                 try {prepared=await preparation.run(tile,client.settings());}
-                catch (retry) {postMessage({type:'warning',text:`Preparação em segundo plano indisponível: ${retry.message}. Carregando pelos arquivos originais.`});}
+                catch (retry) {postMessage({type:'warning',text:`Background preparation unavailable: ${retry.message}. Loading from the original files.`});}
             }
-            else postMessage({type:'warning',text:`Preparação em segundo plano indisponível: ${error.message}. Carregando pelos arquivos originais.`});
+            else postMessage({type:'warning',text:`Background preparation unavailable: ${error.message}. Loading from the original files.`});
         }
         await settled();
         if (epoch!==loadEpoch || failed) return;
-        stage('complete','world-prepare',prepared?(prepared.hit?'cache quente':'cache frio'):'sem cache');
-        status(prepared?.hit?'Instalando mapa do cache…':'Instalando mapa e interface…');
+        stage('complete','world-prepare',prepared?(prepared.hit?'warm cache':'cold cache'):'no cache');
+        status(prepared?.hit?'Installing map from cache…':'Installing map and interface…');
         applyResult(JSON.parse(client.finish_world(prepared?.scene,prepared?.trace)));
         postMessage({type:'loadingStats',...JSON.parse(client.loading_stats()),cacheHit:prepared?.hit || false,prepareMs:prepared?.prepareMs || 0});
         loading=false;
@@ -186,38 +186,38 @@ async function response(path) {
 }
 
 async function start(data) {
-    status('Carregando o motor WebAssembly…');
+    status('Loading the WebAssembly engine…');
     const version=new URL(import.meta.url).searchParams.get('v') || 'lobby-1';
     const {default:init,WebClient,set_chronicle}=await import(`./pkg/killer_web.js?v=${encodeURIComponent(version)}`);
     const wasmUrl=new URL('./pkg/killer_web_bg.wasm',import.meta.url);
     wasmUrl.searchParams.set('v',version);
     await init({module_or_path:fetch(wasmUrl)});
-    if (data.chronicle && !set_chronicle(data.chronicle)) throw new Error(`Crônica desconhecida: ${data.chronicle}`);
-    status('Inicializando WebGPU…');
+    if (data.chronicle && !set_chronicle(data.chronicle)) throw new Error(`Unknown chronicle: ${data.chronicle}`);
+    status('Initializing WebGPU…');
     canvas = data.canvas;
     client = guarded(await WebClient.create(canvas, data.scale));
     client.set_progress((name)=>stage('complete',name));
     const url=new URL(data.gateway);
-    if (!['ws:','wss:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) throw new Error('Endereço do gateway inválido');
+    if (!['ws:','wss:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) throw new Error('Invalid gateway address');
     gateway=url.href.replace(/\/$/,'');
     beginFrames(data.preferences);
     postMessage({type:'engineReady'});
     stage('complete','engine');
-    status('Restaurando preferências…');
+    status('Restoring preferences…');
     client.restore_preferences(data.preferences);
     try {client.restore_settings(data.settings || '{}');}
-    catch {postMessage({type:'warning',text:'As configurações salvas estão inválidas. Usando os arquivos originais nesta sessão.'});}
+    catch {postMessage({type:'warning',text:'The saved settings are invalid. Using the original files for this session.'});}
     if (data.files) {
-        status('Lendo os arquivos locais do cliente…');
+        status('Reading the local client files…');
         stage('begin','mount');
         const mounted=client.mount_files(data.files);
-        stage('complete','mount',`${mounted} arquivos`);
+        stage('complete','mount',`${mounted} files`);
         try {
             const bytes=client.loading_image();
             const header=new DataView(bytes.buffer,bytes.byteOffset,8);
             const rgba=bytes.slice(8);
             postMessage({type:'loadingImage',width:header.getUint32(0,true),height:header.getUint32(4,true),rgba},[rgba.buffer]);
-        } catch (error) {postMessage({type:'warning',text:`Imagem de loading: ${error.message || error}`});}
+        } catch (error) {postMessage({type:'warning',text:`Loading image: ${error.message || error}`});}
         try {postMessage({type:'gameCursors',resources:client.game_cursors()});}
         catch (error) {postMessage({type:'warning',text:`Cursor: ${error.message || error}`});}
         mountedFiles=data.files;
@@ -226,24 +226,24 @@ async function start(data) {
         setInterval(reportStale,1000);
         client.enable_background_loading();
         if (data.mode==='demo') {
-            status('Carregando prévia de Giran…');
+            status('Loading Giran preview…');
             if (data.crowd) client.set_demo_crowd(data.crowd,Boolean(data.varied));
             let prepared;
             try {prepared=await preparation.run('22_22',client.settings());}
-            catch (error) {postMessage({type:'warning',text:`Cache indisponível: ${error.message}`});}
+            catch (error) {postMessage({type:'warning',text:`Cache unavailable: ${error.message}`});}
             await settled();
             if (prepared) client.load_prepared_tile('22_22',prepared.scene,prepared.trace);
             else client.load_tile('22_22');
         }
         else {
-            status('Preparando lobby…');
+            status('Preparing lobby…');
             stage('begin','prepare');
             let prepared;
             try {prepared=await preparation.run('lobby',client.settings());}
-            catch (error) {postMessage({type:'warning',text:`Cache do lobby indisponível: ${error.message}`});}
+            catch (error) {postMessage({type:'warning',text:`Lobby cache unavailable: ${error.message}`});}
             await settled();
-            stage('complete','prepare',prepared?(prepared.hit?'cache quente':'cache frio'):'sem cache');
-            status('Instalando lobby…');
+            stage('complete','prepare',prepared?(prepared.hit?'warm cache':'cold cache'):'no cache');
+            status('Installing lobby…');
             if (prepared) client.load_prepared_lobby(prepared.scene);
             else client.load_lobby();
             postMessage({type:'loadingStats',cacheHit:prepared?.hit || false,prepareMs:prepared?.prepareMs,stages:JSON.parse(client.loading_stats())});
@@ -252,7 +252,7 @@ async function start(data) {
         client.set_environment(await (await response('./data/timeenv.txt')).text(), 12);
         const files = await (await response('./data/manifest.json')).json();
         for (const [index, name] of files.entries()) {
-            status(`Carregando Giran… ${index + 1}/${files.length}`);
+            status(`Loading Giran… ${index + 1}/${files.length}`);
             const bytes = await (await response(`./data/${name}`)).arrayBuffer();
             const header = new DataView(bytes);
             client.load_scene(name, new Uint8Array(bytes), header.getBigUint64(12, true), header.getBigUint64(20, true));
@@ -366,14 +366,14 @@ function handle(data) {
         else if (data.type === 'focus') client.focus(data.focused);
         else if (data.type === 'login') {
             const url = new URL(data.gateway);
-            if (!['ws:','wss:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) throw new Error('Endereço do gateway inválido');
+            if (!['ws:','wss:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) throw new Error('Invalid gateway address');
             gateway = url.href.replace(/\/$/, '');
             client.login_start(data.account,data.password);
             data.password = '';
-            status('Conectando ao servidor…');
+            status('Connecting to the server…');
             connect(false);
         } else if (data.type === 'previewCharacter') client.preview_character(data.slot);
         else if (data.type === 'server') send(client.choose_server(data.id));
-        else if (data.type === 'character') {client.choose_character(data.slot);flush();status('Entrando no mundo…');}
+        else if (data.type === 'character') {client.choose_character(data.slot);flush();status('Entering the world…');}
     } catch (error) { failure(error); }
 }

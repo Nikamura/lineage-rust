@@ -136,7 +136,7 @@ pub enum SessionState {
     InWorld,
 }
 
-pub const PROTOCOL_MISMATCH: &str = "versão do protocolo diferente";
+pub const PROTOCOL_MISMATCH: &str = "protocol version mismatch";
 
 pub struct Session {
     account: String,

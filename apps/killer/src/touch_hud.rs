@@ -23,9 +23,9 @@ impl Button {
 
     pub fn label(self) -> &'static str {
         match self {
-            Button::Attack => "ATACAR",
-            Button::Target => "ALVO",
-            Button::Pickup => "PEGAR",
+            Button::Attack => "ATTACK",
+            Button::Target => "TARGET",
+            Button::Pickup => "PICK UP",
         }
     }
 

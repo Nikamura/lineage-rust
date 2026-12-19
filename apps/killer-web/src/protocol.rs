@@ -9,14 +9,14 @@ pub struct Frames { bytes: Vec<u8> }
 impl Frames {
     pub fn feed(&mut self, bytes: &[u8]) -> Result<Vec<Vec<u8>>, String> {
         if self.bytes.len().saturating_add(bytes.len()) > 1024 * 1024 {
-            return Err("fila de rede excedeu 1 MiB".into());
+            return Err("network queue exceeded 1 MiB".into());
         }
         self.bytes.extend_from_slice(bytes);
         let mut offset = 0;
         let mut output = Vec::new();
         while self.bytes.len() - offset >= 2 {
             let length = u16::from_le_bytes([self.bytes[offset],self.bytes[offset+1]]) as usize;
-            if length < 2 {return Err("quadro C4 menor que o cabeçalho".into());}
+            if length < 2 {return Err("C4 frame shorter than its header".into());}
             if self.bytes.len() - offset < length {break;}
             output.push(self.bytes[offset+2..offset+length].to_vec());
             offset += length;

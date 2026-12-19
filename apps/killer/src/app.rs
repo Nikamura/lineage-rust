@@ -386,7 +386,7 @@ fn min_frame_rate_sysstring(was_enabled: bool) -> u32 {
 }
 
 pub fn version() -> &'static str {
-    option_env!("KILLER_GIT_HASH").filter(|hash| !hash.is_empty()).unwrap_or("sem git")
+    option_env!("KILLER_GIT_HASH").filter(|hash| !hash.is_empty()).unwrap_or("no git")
 }
 
 pub fn capture_path(home: Option<PathBuf>, now: SystemTime) -> PathBuf {
@@ -582,7 +582,7 @@ impl App {
         self.server_transfer = Some(ServerTransfer { server, slot: self.last_slot, position });
         self.net = None;
         self.drop_world();
-        self.lobby.back_to_login("troca de servidor".to_string());
+        self.lobby.back_to_login("changing server".to_string());
         self.screen = Screen::Login;
         self.connect(config, account, password);
     }
@@ -832,7 +832,7 @@ impl App {
             self.world.dialogs.push(killer_world::Dialog::Disconnected { reason: 2 });
             return;
         }
-        let status = self.system_message_status(ui2d::DISCONNECTED_RETRY_SYSMSG, "servidor encerrando");
+        let status = self.system_message_status(ui2d::DISCONNECTED_RETRY_SYSMSG, "server shutting down");
         self.back_to_login(status);
     }
 
@@ -1024,7 +1024,7 @@ impl App {
             }
             let screen = next_screen(self.screen, &event);
             match event {
-                NetEvent::Connecting => self.lobby.login.status = "conectando…".to_string(),
+                NetEvent::Connecting => self.lobby.login.status = "connecting…".to_string(),
                 NetEvent::Notice(notice) => {
                     if self.lobby_c4_active() {
                         self.lobby.show_notice(notice);
@@ -1042,7 +1042,7 @@ impl App {
                     self.lobby.login.connecting = false;
                     self.lobby.set_servers(&servers);
                 }
-                NetEvent::LoginOk(server) => self.lobby.status = format!("servidor {} em {}: entrando…", server.id, server.address()),
+                NetEvent::LoginOk(server) => self.lobby.status = format!("server {} at {}: entering…", server.id, server.address()),
                 NetEvent::Session(SessionEvent::Characters(list)) => {
                     self.drop_world();
                     self.lobby.set_characters(list);
@@ -1055,9 +1055,9 @@ impl App {
                 }
                 NetEvent::Session(SessionEvent::RestartResponse(_)) => {
                     self.drop_world();
-                    self.lobby.status = "reinício confirmado; aguardando personagens…".to_string();
+                    self.lobby.status = "restart confirmed; waiting for characters…".to_string();
                 }
-                NetEvent::Session(SessionEvent::Selected) => self.lobby.status = "entrando…".to_string(),
+                NetEvent::Session(SessionEvent::Selected) => self.lobby.status = "entering…".to_string(),
                 NetEvent::Session(event @ SessionEvent::Time(_)) => self.world.apply(&event),
                 NetEvent::Session(event @ (SessionEvent::UserInfo(_) | SessionEvent::UserInfoHighFive { .. })) => {
                     self.world.apply(&event);
@@ -1073,7 +1073,7 @@ impl App {
                 NetEvent::Session(SessionEvent::CharDeleteFailed(reason)) => self.lobby.delete_failed(reason),
                 NetEvent::Session(SessionEvent::ServerClosed) => self.server_closed(),
                 NetEvent::Session(SessionEvent::CharCreated) => self.lobby.character_created(),
-                NetEvent::Session(SessionEvent::CharDeleted) => self.lobby.status = "personagem excluído".to_string(),
+                NetEvent::Session(SessionEvent::CharDeleted) => self.lobby.status = "character deleted".to_string(),
                 NetEvent::Session(SessionEvent::CharTemplates(templates)) => {
                     self.lobby.set_templates(&templates);
                     self.lobby.new_character_result(true);
@@ -1198,7 +1198,7 @@ impl App {
                     self.back_to_login(status);
                 }
                 NetEvent::Closed => {
-                    let status = self.system_message_status(CONNECTION_LOST_SYSMSG, "conexão encerrada pelo servidor");
+                    let status = self.system_message_status(CONNECTION_LOST_SYSMSG, "connection closed by the server");
                     self.back_to_login(status);
                 }
             }
@@ -1622,7 +1622,7 @@ impl App {
             let l2 = parse_ini(&client.read_system_text(L2_INI).map_err(|e| e.to_string())?);
             self.video_env = parse_ini(&client.read_system_text("env.int").map_err(|e| e.to_string())?);
             let display = crate::ui_video::VideoDisplay::capture(&stage.window, &stage.gpu.config)
-                .ok_or("monitor não forneceu resolução/frequência para Settings")?;
+                .ok_or("the monitor reported no resolution/refresh rate for Settings")?;
             let caps = crate::ui_video::RendererVideoCapabilities::query(&stage.renderer);
             let mut runtime = crate::ui_video::VideoOptionRuntime::from_ini(&option, &l2, options, display, caps)?;
             runtime.state.screenshot_quality = option.int("Game", "ScreenShotQuality").unwrap_or(0);
@@ -1657,12 +1657,12 @@ impl App {
             return;
         }
         let Some(stage) = self.stage.as_ref() else {
-            self.settings_error("janela de vídeo indisponível");
+            self.settings_error("video window unavailable");
             return;
         };
         let multisample = killer_render::video::multisample_capability(&stage.gpu.adapter, stage.renderer.device());
         let (Some(runtime), Some(ui)) = (&mut self.video_options, &mut self.game_ui) else {
-            self.settings_error("estado de vídeo indisponível");
+            self.settings_error("video state unavailable");
             return;
         };
         let was_enabled = runtime.state.settings.keep_min_frame_rate != 0;
@@ -1683,7 +1683,7 @@ impl App {
             return;
         }
         let (Some(runtime), Some(stage), Some(ui)) = (&self.video_options, &self.stage, &self.game_ui) else {
-            self.settings_error("estado de vídeo indisponível");
+            self.settings_error("video state unavailable");
             return;
         };
         let page = &ui.keys.option.video_page;
@@ -1706,7 +1706,7 @@ impl App {
         let Some(mut pending) = self.video_apply.take() else { return };
         if let Some(ui) = &mut self.game_ui { ui.keys.set_option_applying(false); }
         let (Some(runtime), Some(stage)) = (&mut self.video_options, &mut self.stage) else {
-            self.settings_error("estado de vídeo removido durante a aplicação");
+            self.settings_error("video state removed while applying");
             return;
         };
         let client = match open_uploader(&mut self.uploader, &self.client_root) {
@@ -1943,7 +1943,7 @@ impl App {
             Err(TryRecvError::Empty) => {}
             Err(TryRecvError::Disconnected) => {
                 self.pending = None;
-                let e = "carga do tile terminou sem resposta".to_string();
+                let e = "tile load ended without a response".to_string();
                 log::error!("{e}");
                 self.load_error = Some(e);
             }
@@ -2135,7 +2135,7 @@ impl App {
         let result = match rx.try_recv() {
             Ok(result) => result,
             Err(TryRecvError::Empty) => return,
-            Err(TryRecvError::Disconnected) => Err("carga do vizinho terminou sem resposta".to_string()),
+            Err(TryRecvError::Disconnected) => Err("neighbour tile load ended without a response".to_string()),
         };
         self.neighbour_pending = None;
         let Some(view) = self.world_view.as_mut() else { return };
@@ -2786,7 +2786,7 @@ impl App {
     fn answer_dialog(&mut self, answer: DialogAnswer, accept: bool) {
         if answer == DialogAnswer::Disconnected {
             if accept {
-                let status = self.system_message_status(CONNECTION_LOST_SYSMSG, "conexão encerrada pelo servidor");
+                let status = self.system_message_status(CONNECTION_LOST_SYSMSG, "connection closed by the server");
                 self.back_to_login(status);
             }
             return;
@@ -4245,11 +4245,11 @@ impl ApplicationHandler for App {
         self.splash = crate::splash::Splash::open(event_loop, &self.client_root);
         log::info!("splash: {} em {:?} depois do início", if self.splash.is_some() { "aberta" } else { "não aberta" }, self.started.elapsed());
         let attributes = if cfg!(any(target_os = "ios", target_os = "android")) {
-            Window::default_attributes().with_title("Killer").with_fullscreen(Some(winit::window::Fullscreen::Borderless(None)))
+            Window::default_attributes().with_title("Lineage II").with_fullscreen(Some(winit::window::Fullscreen::Borderless(None)))
         } else {
             // Maximizing a hidden window would show it over the splash, so that waits for the splash to close.
             Window::default_attributes()
-                .with_title("Killer")
+                .with_title("Lineage II")
                 .with_inner_size(size)
                 .with_visible(self.splash.is_none())
                 .with_maximized(self.start_maximized && self.splash.is_none())
@@ -4418,7 +4418,7 @@ fn download_panel(ctx: &egui::Context, snapshot: &crate::download::Snapshot) -> 
     use crate::download::Phase;
     let gigabytes = |bytes: u64| bytes as f64 / (1024.0 * 1024.0 * 1024.0);
     let mut retry = false;
-    egui::Window::new("Arquivos do cliente")
+    egui::Window::new("Client files")
         .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
         .collapsible(false)
         .resizable(false)
@@ -4426,13 +4426,13 @@ fn download_panel(ctx: &egui::Context, snapshot: &crate::download::Snapshot) -> 
             ui.set_min_width(320.0);
             match &snapshot.phase {
                 Phase::Starting => {
-                    ui.label("Conectando ao servidor de arquivos...");
+                    ui.label("Connecting to the file server...");
                 }
                 Phase::Running | Phase::Done => {
                     let fraction = if snapshot.total_bytes == 0 { 0.0 } else { snapshot.done_bytes as f32 / snapshot.total_bytes as f32 };
                     ui.add(egui::ProgressBar::new(fraction.clamp(0.0, 1.0)).show_percentage());
                     ui.label(format!(
-                        "{:.2} GB de {:.2} GB ({} de {} arquivos)",
+                        "{:.2} GB of {:.2} GB ({} of {} files)",
                         gigabytes(snapshot.done_bytes),
                         gigabytes(snapshot.total_bytes),
                         snapshot.done_files,
@@ -4441,7 +4441,7 @@ fn download_panel(ctx: &egui::Context, snapshot: &crate::download::Snapshot) -> 
                 }
                 Phase::Failed(message) => {
                     ui.colored_label(egui::Color32::LIGHT_RED, message);
-                    retry = ui.button("Tentar novamente").clicked();
+                    retry = ui.button("Try again").clicked();
                 }
             }
         });
@@ -5506,8 +5506,8 @@ mod tests {
     fn an_ignored_npc_answer_becomes_a_system_line_so_the_click_is_not_silent() {
         let notice = input::npc_window_notice(0x11, 779).unwrap();
         assert_eq!(notice.kind, CHAT_SYSTEM);
-        assert_eq!(notice.text, "o NPC respondeu com BuyList (0x11) (779 bytes): janela ainda não implementada");
-        assert!(input::npc_window_notice(0x10, 5).unwrap().text.starts_with("o NPC respondeu com SellList (0x10)"));
+        assert_eq!(notice.text, "the NPC replied with BuyList (0x11) (779 bytes): window not implemented yet");
+        assert!(input::npc_window_notice(0x10, 5).unwrap().text.starts_with("the NPC replied with SellList (0x10)"));
         assert!(input::npc_window_notice(0xd0, 5).unwrap().text.contains("MultiSellList"));
         assert_eq!(input::npc_window_notice(0x2c, 5), None);
         assert_eq!(input::npc_window_notice(0xf3, 21), None);

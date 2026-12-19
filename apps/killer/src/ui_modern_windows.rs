@@ -127,7 +127,7 @@ pub fn paint_content(p:&Painter,list:&DrawList,icons:&HashMap<String,Option<Text
             Surface::MainTab(tab,selected) => {
                 let r=r.shrink2(Vec2::new(scale,4.0*scale));
                 tab_surface(p,r,selected,scale);
-                if let Some(label)=["Status","Skills","Ações","Clã","Quests"].get(tab) {
+                if let Some(label)=["Status","Skills","Actions","Clan","Quests"].get(tab) {
                     p.text(r.center(),Align2::CENTER_CENTER,label,FontId::proportional(10.0*scale),if selected {TEXT}else{MUTED});
                 }
             },

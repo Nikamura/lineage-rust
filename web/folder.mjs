@@ -13,7 +13,7 @@ async function storage(mode,operation) {
             const request=operation(transaction.objectStore('folders'));
             transaction.oncomplete=()=>resolve(request.result);
             transaction.onerror=()=>reject(transaction.error);
-            transaction.onabort=()=>reject(transaction.error || new Error('Armazenamento interrompido'));
+            transaction.onabort=()=>reject(transaction.error || new Error('Storage interrupted'));
         });
     } finally {db.close();}
 }
@@ -51,7 +51,7 @@ export async function folderFiles(handle,progress=()=>{}) {
     const root=`${handle.name}/`.toLowerCase();
     if (!files.some(([name])=>name.toLowerCase().startsWith(`${root}system/`)) ||
         !files.some(([name])=>name.toLowerCase()===`${root}maps/lobby.unr`)) {
-        throw new Error('Escolha a pasta completa do cliente C4, que contém system e maps/lobby.unr.');
+        throw new Error('Choose the complete C4 client folder, the one that contains system and maps/lobby.unr.');
     }
     return files;
 }

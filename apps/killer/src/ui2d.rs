@@ -926,7 +926,7 @@ pub fn shortcut_rows_edits(rows: usize) -> Vec<crate::ui_option_config::ConfigEd
 #[cfg(target_arch = "wasm32")]
 pub fn load_lobby_font(client: &mut Client) -> Result<BitmapFont, Box<dyn std::error::Error + Send + Sync>> {
     let localization = parse_ini(&client.read_system_text(LOCALIZATION_INI)?);
-    let fonts = FontSet::from_localization(&localization).ok_or_else(|| AssetError::NotFound(format!("{LOCALIZATION_INI}: fontes da língua")))?;
+    let fonts = FontSet::from_localization(&localization).ok_or_else(|| AssetError::NotFound(format!("{LOCALIZATION_INI}: language fonts")))?;
     Ok(load_font(client, &fonts.small)?)
 }
 
@@ -988,7 +988,7 @@ impl GameUi {
     pub fn load(client: &mut Client, size: (i32, i32)) -> Result<GameUi, Box<dyn std::error::Error + Send + Sync>> {
         let localization = parse_ini(&client.read_system_text(LOCALIZATION_INI)?);
         let fonts = FontSet::from_localization(&localization)
-            .ok_or_else(|| AssetError::NotFound(format!("{LOCALIZATION_INI}: fontes da língua")))?;
+            .ok_or_else(|| AssetError::NotFound(format!("{LOCALIZATION_INI}: language fonts")))?;
         let (small, large, gfx_atlases) = if client.chronicle() == l2_dat::Chronicle::HighFive {
             load_gfx_fonts(client, &localization)?
         } else {
@@ -4913,7 +4913,7 @@ fn rgb(color: [u8; 3]) -> Argb {
 }
 
 pub fn load_gfx_fonts(client: &mut Client, localization: &IniFile) -> Result<(BitmapFont, BitmapFont, Vec<killer_ui::gfx_font::GfxAtlas>), Box<dyn std::error::Error + Send + Sync>> {
-    let set = killer_ui::gfx_font::GfxFontSet::from_localization(localization).ok_or_else(|| AssetError::NotFound(format!("{LOCALIZATION_INI}: FontLib e FontMap da língua")))?;
+    let set = killer_ui::gfx_font::GfxFontSet::from_localization(localization).ok_or_else(|| AssetError::NotFound(format!("{LOCALIZATION_INI}: language FontLib and FontMap")))?;
     let bytes = killer_assets::gfx_lib::read_export(&client.root().join("SysTextures").join("ui.ugx"), set.export_name())?;
     let swf = l2_dat::swf::Swf::parse(&bytes).map_err(|e| AssetError::Package(format!("{}: {e}", set.library)))?;
     let fonts = swf.fonts().map_err(|e| AssetError::Package(format!("{}: {e}", set.library)))?;

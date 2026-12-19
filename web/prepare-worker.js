@@ -31,7 +31,7 @@ async function writer(directory,name) {
             let written=0;
             while (written<bytes.length) {
                 const count=handle.write(bytes.subarray(written),{at:offset});
-                if (!count) throw new Error('Gravação incompleta do cache');
+                if (!count) throw new Error('Incomplete cache write');
                 written+=count;offset+=count;
             }
         },
@@ -41,7 +41,7 @@ async function writer(directory,name) {
 
 async function prepare({files,settings,tile,trusted},exclusive=false) {
     const started=performance.now();
-    if (!navigator.storage?.getDirectory) throw new Error('Cache local OPFS indisponível');
+    if (!navigator.storage?.getDirectory) throw new Error('Local OPFS cache unavailable');
     const root=await (await navigator.storage.getDirectory()).getDirectoryHandle('killer-prepared-v1',{create:true});
     await discardUnpublished(root,exclusive);
     const stable=Boolean(config.build);
@@ -50,7 +50,7 @@ async function prepare({files,settings,tile,trusted},exclusive=false) {
     const key=await cacheKey(files,settings,tile,build);
     const directory=await root.getDirectoryHandle(key,{create:true});
     try {
-        status('Verificando o cache do mapa…');
+        status('Checking the map cache…');
         const metadata=JSON.parse(await (await read(directory,'metadata.json')).text());
         const scene=await read(directory,'scene');
         const trace=await read(directory,'trace');
@@ -65,12 +65,12 @@ async function prepare({files,settings,tile,trusted},exclusive=false) {
     } catch {}
     await directory.removeEntry('metadata.json').catch(()=>{});
     const {prepare_world,fingerprint_files,memory}=await engine(bytes);
-    status('Preparando mapa e colisão em segundo plano…');
+    status('Preparing map and collision in the background…');
     let sceneWriter,traceWriter;
     try {
         sceneWriter=await writer(directory,'scene');
         traceWriter=await writer(directory,'trace');
-        const labels={read:'Lendo o mapa…',scene:'Preparando o cenário…',encode:'Salvando o cenário para as próximas entradas…',trace:'Preparando a movimentação no mapa…',trace_write:'Salvando os dados de movimentação…',done:'Conferindo os arquivos preparados…'};
+        const labels={read:'Reading the map…',scene:'Preparing the scenery…',encode:'Saving the scenery for next time…',trace:'Preparing map movement…',trace_write:'Saving movement data…',done:'Checking the prepared files…'};
         const progress=phase=>{
             status(labels[phase] || 'Preparando mapa…');
             postMessage({type:'profile',tile,phase,elapsedMs:performance.now()-started,wasmCapacityMiB:memory.buffer.byteLength/1048576});

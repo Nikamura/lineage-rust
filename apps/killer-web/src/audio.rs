@@ -167,7 +167,7 @@ impl Audio {
 
     pub fn configure_spatial(&mut self,config: spatial_state::Config) -> Result<(),AudioError> {
         if !config.doppler.is_finite() || config.doppler<0.0 || !config.rolloff.is_finite() {
-            return Err(std::io::Error::other("configuração espacial inválida").into());
+            return Err(std::io::Error::other("invalid spatial configuration").into());
         }
         self.spatial_config=Some(config);
         Ok(())
@@ -195,7 +195,7 @@ impl Audio {
         let candidate=state::source_slot(self.config,self.sources.iter().map(|source|source.as_ref().map(|source|(source.identity.flags,source.priority))),priority);
         let Some(index)=candidate else{return Ok(0);};
         if let Some(previous)=self.sources[index].take() {self.commands.push(Command::Stop(previous.id));}
-        let config=self.spatial_config.ok_or_else(||std::io::Error::other("backend espacial indisponível"))?;
+        let config=self.spatial_config.ok_or_else(||std::io::Error::other("spatial backend unavailable"))?;
         let scaled=radius*frame.max_radius_multiplier;
         let distance=Vec3::from(frame.view_actor_location).distance(position);
         let initial=native_clamp((scaled-distance)*gain/scaled,0.0,1.0);

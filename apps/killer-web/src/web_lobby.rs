@@ -41,7 +41,7 @@ impl WebLobby {
         let level_ms=started.elapsed().as_secs_f64()*1000.0;
         report("level",level_ms);
         let book=SceneBook::from_level(&loaded.level);
-        if book.warp_placement(crate::lobby::scene::TAG_LOGON).is_none() {return Err("lobby sem cena LogOn_Warp".into());}
+        if book.warp_placement(crate::lobby::scene::TAG_LOGON).is_none() {return Err("lobby has no LogOn_Warp scene".into());}
         let logongrp=client.logongrp().map_err(|e|e.to_string())?;
         let idc_names=client.idc_names().map(|rows|rows.into_iter().map(|row|(row.id,row.name)).collect()).unwrap_or_default();
         let server_names=client.server_names().map_err(|e|e.to_string())?.into_iter().map(|row|(row.id,row.name)).collect();
@@ -58,7 +58,7 @@ impl WebLobby {
         renderer.set_pawn_shadow(options.pawn_shadow,options.keep_min_frame_rate);
         let scene=Arc::new(if let Some(file)=prepared {
             let reader=std::io::BufReader::with_capacity(1 << 20,killer_platform::fs::File::from_blob(file));
-            let mut scene=killer_assets::cache::decode(lz4_flex::frame::FrameDecoder::new(reader),&crate::preparation::STAMP).map_err(|e|format!("cache do lobby: {e:?}"))?.scene;
+            let mut scene=killer_assets::cache::decode(lz4_flex::frame::FrameDecoder::new(reader),&crate::preparation::STAMP).map_err(|e|format!("lobby cache: {e:?}"))?.scene;
             scene.emitters=killer_assets::scene::emitters::build(&mut client,&loaded.level,&options);
             scene
         } else {killer_assets::scene::build_scene_with(&mut client,&loaded.level,&killer_assets::options::ClientOptions {shared_sky:false,..options.clone()},Default::default())});

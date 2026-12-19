@@ -111,13 +111,13 @@ fn serve(root: &Path, inbox: &Receiver<LoadRequest>, outbox: &SyncSender<LoadRes
             None => match Client::open(root) {
                 Ok(opened) => handle(client.insert(opened), &mut shared, request),
                 Err(e) => match request {
-                    LoadRequest::Pick { ticket, .. } => LoadResult::Pick { ticket,selection:Err(format!("cliente: {e}")) },
-                    LoadRequest::Hover { ticket, .. } => LoadResult::Hover { ticket,selection:Err(format!("cliente: {e}")) },
-                    LoadRequest::Item { item_id, .. } => LoadResult::Item { item_id, asset:Err(format!("cliente: {e}")) },
-                    LoadRequest::PlaceItem { ticket, .. } => LoadResult::PlaceItem { ticket, pieces:Err(format!("cliente: {e}")) },
+                    LoadRequest::Pick { ticket, .. } => LoadResult::Pick { ticket,selection:Err(format!("client: {e}")) },
+                    LoadRequest::Hover { ticket, .. } => LoadResult::Hover { ticket,selection:Err(format!("client: {e}")) },
+                    LoadRequest::Item { item_id, .. } => LoadResult::Item { item_id, asset:Err(format!("client: {e}")) },
+                    LoadRequest::PlaceItem { ticket, .. } => LoadResult::PlaceItem { ticket, pieces:Err(format!("client: {e}")) },
                     LoadRequest::Fence { request } => LoadResult::Fence { batch: crate::server_objects::Batch {
-                        pieces: request.pieces.iter().map(|piece| (piece.key, Err(format!("cliente: {e}")))).collect(), bank: TextureBank::new() } },
-                    LoadRequest::Character { key, .. } => LoadResult::Failed { key, reason: format!("cliente: {e}") },
+                        pieces: request.pieces.iter().map(|piece| (piece.key, Err(format!("client: {e}")))).collect(), bank: TextureBank::new() } },
+                    LoadRequest::Character { key, .. } => LoadResult::Failed { key, reason: format!("client: {e}") },
                 },
             },
         };

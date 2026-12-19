@@ -9,7 +9,7 @@ test('pasta preserva caminhos, não lê bytes e rejeita raiz incompleta',async()
     const entries=await folderFiles(root);
     assert.deepEqual(entries.map(([path])=>path),['Cliente/System/L2.ini','Cliente/Maps/Lobby.unr']);
     assert.equal(entries[1][1].name,'Lobby.unr');
-    await assert.rejects(folderFiles(directory('System',[file('L2.ini')])),/pasta completa/);
+    await assert.rejects(folderFiles(directory('System',[file('L2.ini')])),/complete C4 client folder/);
 });
 
 test('permissão existente é reutilizada e recusa não é contornada',async()=>{

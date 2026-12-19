@@ -26,7 +26,7 @@ impl Network {
     }
 
     pub fn login_receive(&mut self,bytes: &[u8]) -> Result<Value,String> {
-        let updates=self.login.as_mut().ok_or("login não iniciado")?.receive(bytes)?;
+        let updates=self.login.as_mut().ok_or("login not started")?.receive(bytes)?;
         let mut result=json!({"outgoing":[],"servers":null,"connectGame":false,"notice":false});
         for update in updates {
             match update {
@@ -46,23 +46,23 @@ impl Network {
     }
 
     pub fn accept_notice(&mut self) -> Result<Vec<u8>,String> {
-        self.login.as_mut().ok_or("login não iniciado")?.accept_notice()
+        self.login.as_mut().ok_or("login not started")?.accept_notice()
     }
 
     pub fn card_answer(&mut self,card_id: i32,value: i32) -> Result<Vec<u8>,String> {
-        self.login.as_mut().ok_or("login não iniciado")?.card_answer(card_id,value)
+        self.login.as_mut().ok_or("login not started")?.card_answer(card_id,value)
     }
 
     pub fn choose_server(&mut self,id: u8) -> Result<Vec<u8>,String> {
-        self.login.as_mut().ok_or("login não iniciado")?.choose(id)
+        self.login.as_mut().ok_or("login not started")?.choose(id)
     }
 
     pub fn start_game(&mut self) -> Result<Vec<u8>,String> {
-        self.game.as_mut().ok_or("jogo não autorizado")?.start()
+        self.game.as_mut().ok_or("game not authorized")?.start()
     }
 
     pub fn receive_game(&mut self,bytes: &[u8]) -> Result<Value,String> {
-        let update=self.game.as_mut().ok_or("jogo não autorizado")?.receive(bytes)?;
+        let update=self.game.as_mut().ok_or("game not authorized")?.receive(bytes)?;
         self.outgoing.extend(update.outgoing);
         let mut result=json!({"characters":null,"entered":false});
         for event in update.events {
@@ -71,7 +71,7 @@ impl Network {
                 SessionEvent::UserInfo(_)=>{self.entered=true;result["entered"]=json!(true)},
                 SessionEvent::Refused(reason)=>return Err(reason.clone()),
                 SessionEvent::ServerClosed if self.entered=>self.disconnect_pending=true,
-                SessionEvent::ServerClosed | SessionEvent::LeftWorld=>return Err("conexão encerrada pelo servidor".into()),
+                SessionEvent::ServerClosed | SessionEvent::LeftWorld=>return Err("connection closed by the server".into()),
                 _=>{},
             }
             self.events.push(event);

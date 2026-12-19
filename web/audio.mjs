@@ -27,7 +27,7 @@ export class BrowserAudio {
             }
             await this.context.resume();
             this.available(this.context.state==='running');
-        } catch {this.available(false);this.warning('Não foi possível iniciar o áudio neste navegador.');}
+        } catch {this.available(false);this.warning('Could not start audio in this browser.');}
     }
     finish(id,voice) {
         if (this.voices.get(id)!==voice) return;
@@ -105,7 +105,7 @@ export class BrowserAudio {
                 voice.media.onerror=()=>{
                     if (this.voices.get(command.id)!==voice) return;
                     this.finish(command.id,voice);
-                    this.warning('Não foi possível reproduzir a música do cliente.');
+                    this.warning('Could not play the client music.');
                 };
                 await voice.media.play();
                 return;
@@ -118,7 +118,7 @@ export class BrowserAudio {
             voice.source.buffer=buffer;
             voice.source.loop=Boolean(command.looping);
             if (voice.spatial) {
-                if (buffer.numberOfChannels>2) throw new Error('USound requer um ou dois canais');
+                if (buffer.numberOfChannels>2) throw new Error('USound requires one or two channels');
                 if (buffer.numberOfChannels===1) {
                     voice.panner=context.createPanner();
                     voice.panner.panningModel='equalpower';
@@ -137,7 +137,7 @@ export class BrowserAudio {
         } catch {
             if (this.voices.get(command.id)===voice) {
                 this.finish(command.id,voice);
-                this.warning('Não foi possível reproduzir um som do cliente.');
+                this.warning('Could not play a client sound.');
             }
         }
     }

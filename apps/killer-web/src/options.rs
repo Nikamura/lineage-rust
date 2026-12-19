@@ -48,7 +48,7 @@ impl Video {
         self.runtime.show(page,self.antialiasing,lookup);
         page.combos[0].enabled=false;
         page.combos[1].enabled=false;
-        page.combos[1].entries=vec!["Pelo navegador".into()];
+        page.combos[1].entries=vec!["Set by browser".into()];
         page.combos[1].selected=0;
     }
     pub fn reset(&mut self) {self.shown=false;}
@@ -86,7 +86,7 @@ impl VideoApplyBackend for VideoBackend<'_> {
     fn set_resolution(&mut self,request: ResolutionRequest,settings: &mut VideoSettings) -> bool {
         let actual=self.display.params;
         if request.refresh_rate.is_some() || request.width!=actual.width || request.height!=actual.height || request.bytes_per_pixel!=4 {
-            self.error=Some("A resolução física é controlada pelo navegador.".into());
+            self.error=Some("The physical resolution is controlled by the browser.".into());
             return false;
         }
         let post=killer_render::postprocess::PostProcessSettings::read(settings.post_process_type,settings.keep_min_frame_rate!=0,self.env);
@@ -159,7 +159,7 @@ impl Runtime {
     }
 
     fn apply_video(&mut self,renderer: &mut Renderer,adapter: &wgpu::Adapter) -> Result<Vec<ConfigEdit>,String> {
-        let video=self.video.as_mut().ok_or("estado de vídeo indisponível")?;
+        let video=self.video.as_mut().ok_or("video state unavailable")?;
         let previous=video.runtime.state.clone();
         let mut next=previous.clone();
         next.settings.reduce_pawn_lod=i32::from(self.ui.keys.option.video_page.combos[4].selected!=0);
@@ -251,7 +251,7 @@ impl Runtime {
     }
 
     pub fn toggle_min_frame(&mut self,renderer: &mut Renderer,adapter: &wgpu::Adapter) -> Result<(),String> {
-        let video=self.video.as_mut().ok_or("estado de vídeo indisponível")?;
+        let video=self.video.as_mut().ok_or("video state unavailable")?;
         let enabled=video.runtime.state.settings.keep_min_frame_rate!=0;
         video.show(&mut self.ui.keys.option.video_page,|id|self.ui.keys.sysstrings.get(&id).cloned());
         self.ui.keys.option.video_page.checks[0].checked = !enabled;
@@ -368,7 +368,7 @@ impl LobbyOptions {
     }
 
     fn apply_video(&mut self,client: &mut killer_assets::client::Client,renderer: &mut Renderer,adapter: &wgpu::Adapter) -> Result<Vec<ConfigEdit>,String> {
-        let video=self.video.as_mut().ok_or("estado de vídeo indisponível")?;
+        let video=self.video.as_mut().ok_or("video state unavailable")?;
         let previous=video.runtime.state.clone();
         let mut next=previous.clone();
         next.settings.reduce_pawn_lod=i32::from(self.ui.keys.option.video_page.combos[4].selected!=0);

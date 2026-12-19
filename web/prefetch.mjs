@@ -15,7 +15,7 @@ export async function fetchBlob(entry,cache,fetcher) {
     const blob=await response.blob();
     if (blob.size!==entry.size) {
         await cache.delete(key);
-        throw new Error('tamanho inesperado');
+        throw new Error('unexpected size');
     }
     return blob;
 }

@@ -91,9 +91,9 @@ fn gpu_failure() -> Option<String> {
     let lost=GPU_LOST.lock().ok().and_then(|slot|slot.clone());
     let memory=GPU_MEMORY.lock().ok().and_then(|slot|slot.clone());
     match (lost,memory) {
-        (Some(lost),Some(memory))=>Some(format!("A placa de vídeo encerrou o jogo por falta de memória ({memory}; {lost}).")),
-        (Some(lost),None)=>Some(format!("A placa de vídeo deste aparelho encerrou o jogo ({lost}).")),
-        (None,Some(memory))=>Some(format!("Memória de vídeo insuficiente neste aparelho ({memory}).")),
+        (Some(lost),Some(memory))=>Some(format!("The graphics card stopped the game because it ran out of memory ({memory}; {lost}).")),
+        (Some(lost),None)=>Some(format!("This device's graphics card stopped the game ({lost}).")),
+        (None,Some(memory))=>Some(format!("Not enough video memory on this device ({memory}).")),
         (None,None)=>None,
     }
 }
@@ -304,7 +304,7 @@ impl WebClient {
                 killer_world::session::SessionEvent::CharCreated | killer_world::session::SessionEvent::CharDeleted => {
                     let lobby=self.lobby_state();
                     lobby.enter(crate::lobby::LobbyScreen::Characters);
-                    lobby.status=if matches!(event,killer_world::session::SessionEvent::CharCreated) {"personagem criado"} else {"personagem excluído"}.into();
+                    lobby.status=if matches!(event,killer_world::session::SessionEvent::CharCreated) {"character created"} else {"character deleted"}.into();
                 }
                 _ => {}
             }
@@ -415,7 +415,7 @@ impl WebClient {
             }
             LobbyCommand::Select(slot) => {
                 if self.lobby.is_some() { self.choose_character(slot as i32)?; }
-                else { self.boot_lobby.busy=false; self.boot_lobby.status="aguardando carregamento…".into(); }
+                else { self.boot_lobby.busy=false; self.boot_lobby.status="waiting for loading…".into(); }
             }
             LobbyCommand::NewCharacter => self.network.command(killer_world::NetCommand::NewCharacter).map_err(error)?,
             LobbyCommand::Create(character) => self.network.command(killer_world::NetCommand::CharacterCreate(character)).map_err(error)?,
@@ -444,7 +444,7 @@ impl WebClient {
             required_features, ..Default::default()
         }).await.map_err(error)?;
         let mut config = surface.get_default_config(&adapter, canvas.width().max(1), canvas.height().max(1))
-            .ok_or_else(|| error("WebGPU não oferece formato para o canvas"))?;
+            .ok_or_else(|| error("WebGPU offers no format for the canvas"))?;
         config.format = surface.get_capabilities(&adapter).formats.into_iter()
             .find(|format| format.is_srgb()).unwrap_or(config.format);
         if let Ok(mut slot)=GPU_LOST.lock() {*slot=None;}
@@ -474,7 +474,7 @@ impl WebClient {
     }
 
     pub fn load_scene(&mut self, name: &str, bytes: &[u8], size: u64, hash: u64) -> Result<(), JsValue> {
-        let cached = decode(bytes, &SourceStamp { size, hash }).map_err(|e| error(format!("cena: {e:?}")))?;
+        let cached = decode(bytes, &SourceStamp { size, hash }).map_err(|e| error(format!("scene: {e:?}")))?;
         let mut textures = PackedTextures { textures: cached.textures.into_iter().collect(), alpha_maps: cached.alpha_maps.into_iter().collect() };
         self.renderer.add_tile(name, &cached.scene, &mut textures);
         Ok(())
@@ -483,7 +483,7 @@ impl WebClient {
     pub fn game_cursors(&self) -> Result<js_sys::Array, JsValue> {
         let mut client = killer_assets::client::Client::open(std::path::Path::new("/client")).map_err(error)?;
         let bytes = client.read_system_file("nwindow.dll").map_err(error)?;
-        let cursors = killer_assets::cursor::load(&bytes).ok_or_else(|| error("Cursores originais indisponíveis"))?;
+        let cursors = killer_assets::cursor::load(&bytes).ok_or_else(|| error("Original cursors unavailable"))?;
         Ok(cursors.into_iter().map(|cursor| js_sys::Uint8Array::from(cursor.encode().as_slice())).collect())
     }
 
@@ -492,9 +492,9 @@ impl WebClient {
     }
 
     pub fn game_cursor_texture(&mut self, path: &str) -> Result<Vec<u8>, JsValue> {
-        let runtime = self.runtime.as_mut().ok_or_else(|| error("Mundo indisponível"))?;
+        let runtime = self.runtime.as_mut().ok_or_else(|| error("World unavailable"))?;
         runtime.client.catalog().texture_raw(path).and_then(|raw| killer_assets::cursor::from_texture(&raw))
-            .map(|cursor| cursor.encode()).ok_or_else(|| error("Textura de cursor indisponível"))
+            .map(|cursor| cursor.encode()).ok_or_else(|| error("Cursor texture unavailable"))
     }
 
     pub fn mount_files(&mut self, files: js_sys::Array) -> Result<usize, JsValue> {
@@ -508,9 +508,9 @@ impl WebClient {
     pub fn loading_image(&self) -> Result<Vec<u8>, JsValue> {
         let mut client = killer_assets::client::Client::open(std::path::Path::new("/client")).map_err(error)?;
         let localization = killer_ui::ini::parse_ini(&client.read_system_text("localization.ini").map_err(error)?);
-        let texture = killer_ui::loading::loading_texture(&localization).ok_or_else(|| error("textura de loading não definida no localization.ini"))?;
-        let raw = client.catalog().texture_raw(&texture).ok_or_else(|| error(format!("textura de loading ausente: {texture}")))?;
-        killer_assets::loading_image::from_texture(&raw).map(|image| image.encode()).ok_or_else(|| error("textura de loading inválida"))
+        let texture = killer_ui::loading::loading_texture(&localization).ok_or_else(|| error("loading texture not defined in localization.ini"))?;
+        let raw = client.catalog().texture_raw(&texture).ok_or_else(|| error(format!("loading texture missing: {texture}")))?;
+        killer_assets::loading_image::from_texture(&raw).map(|image| image.encode()).ok_or_else(|| error("invalid loading texture"))
     }
 
     pub fn load_lobby(&mut self) -> Result<(),JsValue> { self.install_lobby(None) }
@@ -549,7 +549,7 @@ impl WebClient {
     pub fn set_demo_crowd(&mut self, crowd: u32, varied: bool) { self.demo_crowd = (crowd as usize,varied); }
 
     pub fn finish_world(&mut self, scene: Option<web_sys::Blob>, trace: Option<web_sys::Blob>) -> Result<String,JsValue> {
-        let (tile,spawn,heading) = self.pending_world.clone().ok_or_else(|| error("nenhum carregamento pendente"))?;
+        let (tile,spawn,heading) = self.pending_world.clone().ok_or_else(|| error("no pending load"))?;
         self.load_world(&tile,Some((spawn,heading)),scene,trace)?;
         self.pending_world = None;
         self.loading_art=false;
@@ -590,7 +590,7 @@ impl WebClient {
         report("read", read_ms);
         let mut scene = if let Some(file) = prepared {
             let reader = std::io::BufReader::with_capacity(1 << 20, killer_platform::fs::File::from_blob(file));
-            let mut scene = decode(lz4_flex::frame::FrameDecoder::new(reader), &crate::preparation::STAMP).map_err(|e| error(format!("cache de cena: {e:?}")))?.scene;
+            let mut scene = decode(lz4_flex::frame::FrameDecoder::new(reader), &crate::preparation::STAMP).map_err(|e| error(format!("scene cache: {e:?}")))?.scene;
             scene.emitters = killer_assets::scene::emitters::build(&mut client,&loaded.level,&options);
             scene
         } else { build_scene_with(&mut client, &loaded.level, &options, Neighbours::default()) };
@@ -800,7 +800,7 @@ impl WebClient {
                 return Ok(());
             }
             wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => return Ok(()),
-            wgpu::CurrentSurfaceTexture::Validation => return Err(error("superfície WebGPU inválida")),
+            wgpu::CurrentSurfaceTexture::Validation => return Err(error("invalid WebGPU surface")),
         };
         let view = output.texture.create_view(&Default::default());
         let depth = self.depth.create_view(&Default::default());
@@ -834,17 +834,17 @@ impl WebClient {
             let exit=std::mem::take(&mut runtime.exit_requested);
             if (std::mem::take(&mut runtime.leave_requested) || exit)
                 && let Err(reason)=self.lobby_command(if exit {crate::lobby::LobbyCommand::Exit} else {crate::lobby::LobbyCommand::Back}) {
-                self.lobby_error(reason.as_string().unwrap_or_else(||"Falha na conexão".into()));
+                self.lobby_error(reason.as_string().unwrap_or_else(||"Connection failed".into()));
             }
         }
         if self.runtime.as_ref().is_some_and(|runtime|runtime.disconnect_accepted) {
             let text=self.runtime.as_ref().and_then(|runtime|runtime.connection_lost_text());
             self.network.disconnect_pending=false;
-            self.lobby_error(text.unwrap_or_else(||"conexão encerrada pelo servidor".into()));
+            self.lobby_error(text.unwrap_or_else(||"connection closed by the server".into()));
         }
         for command in lobby_commands {
             if let Err(reason)=self.lobby_command(command) {
-                self.lobby_error(reason.as_string().unwrap_or_else(||"Falha na conexão".into()));
+                self.lobby_error(reason.as_string().unwrap_or_else(||"Connection failed".into()));
             }
         }
         Ok(())

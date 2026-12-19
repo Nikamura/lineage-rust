@@ -49,7 +49,7 @@ export class Preparation {
     cancel() {
         this.worker?.terminate();
         this.worker=null;
-        this.reject?.(new DOMException('Preparação cancelada','AbortError'));
+        this.reject?.(new DOMException('Preparation cancelled','AbortError'));
         this.reject=null;
     }
     run(tile,settings) {
@@ -74,7 +74,7 @@ export class Preparation {
                 else if (data.type==='prepared') {for (const path of data.paths || []) this.paths.add(path);finish(null,data);}
                 else if (data.type==='error') finish(new Error(data.text));
             };
-            worker.onerror=event=>{event.preventDefault();finish(new Error(event.message || 'Falha no preparador'));};
+            worker.onerror=event=>{event.preventDefault();finish(new Error(event.message || 'Preparation worker failed'));};
             worker.postMessage({files:this.files,settings,tile,trusted:this.trusted});
         });
     }

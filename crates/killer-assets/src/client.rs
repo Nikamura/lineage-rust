@@ -38,13 +38,13 @@ pub struct ClassRenderDefaults {
 pub enum AssetError {
     #[error(transparent)]
     Io(#[from] io::Error),
-    #[error("decifra falhou: {0}")]
+    #[error("decryption failed: {0}")]
     Crypto(String),
-    #[error("pacote inválido: {0}")]
+    #[error("invalid package: {0}")]
     Package(String),
-    #[error("não encontrado: {0}")]
+    #[error("not found: {0}")]
     NotFound(String),
-    #[error("tabela {0}: {1}")]
+    #[error("table {0}: {1}")]
     Table(String, l2_dat::Error),
 }
 

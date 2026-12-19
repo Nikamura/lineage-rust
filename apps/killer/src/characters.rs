@@ -3120,7 +3120,7 @@ pub fn demo_world(anchor: Vec3, heading: i32, crowd: usize) -> World {
         (heading + 32768).rem_euclid(65536),
         DEMO_PLAYER_COLLISION_HEIGHT,
     );
-    sitter.name = "Sentado".to_string();
+    sitter.name = "Sitting".to_string();
     sitter.sitting = true;
     sitter.anim.push(Trigger::ChangeWaitType { change: WaitChange::Sit, from: WaitType::Stand });
     world.entities.insert(sitter.object_id, sitter);
@@ -6107,7 +6107,7 @@ mod tests {
         let sitter = &world.entities[&DEMO_SITTING_PLAYER_ID];
         assert!(matches!(sitter.kind, EntityKind::Player { .. }));
         assert!(sitter.sitting);
-        assert_eq!((sitter.name.as_str(), sitter.heading), ("Sentado", 49152));
+        assert_eq!((sitter.name.as_str(), sitter.heading), ("Sitting", 49152));
         assert_eq!(
             sitter.anim.pending,
             [Trigger::Spawn, Trigger::ChangeWaitType { change: WaitChange::Sit, from: WaitType::Stand }]

@@ -41,7 +41,7 @@ pub enum TransportError {
     Login(#[from] LoginError),
     #[error(transparent)]
     Cipher(#[from] CipherError),
-    #[error("conexão encerrada: {0}")]
+    #[error("connection closed: {0}")]
     Closed(&'static str),
 }
 
@@ -56,7 +56,7 @@ fn connect(addr: &str, timeout: Duration) -> io::Result<TcpStream> {
     let resolved = addr
         .to_socket_addrs()?
         .next()
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "endereço não resolvido"))?;
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "address not resolved"))?;
     let stream = TcpStream::connect_timeout(&resolved, timeout)?;
     stream.set_read_timeout(Some(timeout))?;
     stream.set_write_timeout(Some(timeout))?;
@@ -131,14 +131,14 @@ fn run_login(
     loop {
         let raw = frame::read(&mut stream).map_err(|e| match e.kind() {
             io::ErrorKind::UnexpectedEof => TransportError::Closed(match flow.phase() {
-                LoginPhase::Init => "o login server fechou a conexão antes do Init",
-                LoginPhase::GameGuard => "o login server fechou a conexão ao receber o AuthGameGuard",
+                LoginPhase::Init => "the login server closed the connection before Init",
+                LoginPhase::GameGuard => "the login server closed the connection on AuthGameGuard",
                 LoginPhase::LoginOk => {
-                    "o login server fechou a conexão ao receber as credenciais; conta já online ou pedido malformado"
+                    "the login server closed the connection on the credentials; account already online or malformed request"
                 }
-                LoginPhase::Notice | LoginPhase::ServerList => "o login server fechou a conexão antes da lista de servidores",
+                LoginPhase::Notice | LoginPhase::ServerList => "the login server closed the connection before the server list",
                 LoginPhase::PlayOk | LoginPhase::Complete => {
-                    "o login server fechou a conexão antes de liberar o game server"
+                    "the login server closed the connection before releasing the game server"
                 }
             }),
             _ => TransportError::Io(e),
@@ -163,21 +163,21 @@ fn run_login(
             }
             LoginStep::Notice(info) => {
                 if !notice(&info) {
-                    return Err(TransportError::Closed("termos recusados"));
+                    return Err(TransportError::Closed("terms declined"));
                 }
                 let reply = flow.accept_notice()?;
                 stream.write_all(&checked_frame(&cipher.seal(&reply))?)?;
             }
             LoginStep::Choose(servers) => {
                 let Some(id) = choose(&servers) else {
-                    return Err(TransportError::Closed("escolha de servidor cancelada"));
+                    return Err(TransportError::Closed("server selection cancelled"));
                 };
                 let reply = flow.choose(servers, id)?;
                 stream.write_all(&checked_frame(&cipher.seal(&reply))?)?;
             }
             LoginStep::CardCheck { card_id, position, retry } => {
                 let Some(value) = card(card_id, position, retry) else {
-                    return Err(TransportError::Closed("cartão de segurança cancelado"));
+                    return Err(TransportError::Closed("security card cancelled"));
                 };
                 let reply = flow.card_answer(card_id, value)?;
                 stream.write_all(&checked_frame(&cipher.seal(&reply))?)?;
@@ -442,7 +442,7 @@ mod tests {
         });
         let err = authenticate("127.0.0.1", addr.port(), "conta", "senha", Duration::from_secs(2)).unwrap_err();
         match err {
-            TransportError::Closed(msg) => assert!(msg.contains("credenciais")),
+            TransportError::Closed(msg) => assert!(msg.contains("credentials")),
             other => panic!("esperava TransportError::Closed, veio {other}"),
         }
     }

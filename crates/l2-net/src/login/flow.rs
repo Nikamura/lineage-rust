@@ -7,19 +7,19 @@ pub const INIT_PROTOCOL_MODERN: i32 = 0xc621;
 
 #[derive(Debug, Error)]
 pub enum LoginError {
-    #[error("login recusado ({stage}): {reason}")]
+    #[error("login refused ({stage}): {reason}")]
     Refused { stage: &'static str, code: u8, reason: String },
-    #[error("conta bloqueada (marcas {flags:#x})")]
+    #[error("account blocked (flags {flags:#x})")]
     Blocked { flags: u32 },
-    #[error("conta bloqueada: {}", messages.join(" / "))]
+    #[error("account blocked: {}", messages.join(" / "))]
     BlockedWithMessages { messages: Vec<String> },
     #[error("pedido do cartão de segurança desligado: o original cifra o bloco de 128 bytes com RSA (expoente 10001 em 0x107bd4d8, módulo entregue pelo Init) e o Init do L2Killer tem 9 bytes sem módulo")]
     CardUnavailable,
-    #[error("pacote de login malformado: {0}")]
+    #[error("malformed login packet: {0}")]
     Malformed(&'static str),
     #[error(transparent)]
     Wire(#[from] WireError),
-    #[error("pacote fora de fase")]
+    #[error("packet out of phase")]
     Phase,
 }
 
@@ -85,7 +85,7 @@ impl LoginFlow {
         let password = password.as_bytes().to_vec();
         let bounded = |v: &[u8], max: usize| !v.is_empty() && v.len() <= max && !v.contains(&0);
         if !bounded(&user, 14) || !bounded(&password, 16) {
-            return Err(LoginError::Malformed("conta até 14 bytes e senha até 16, sem NUL"));
+            return Err(LoginError::Malformed("account up to 14 bytes and password up to 16, without NUL"));
         }
         Ok(Self { phase: LoginPhase::Init, user, password, login_key: [0; 2], server: None, choosing: false, card: None, modern: None, characters: Vec::new() })
     }
@@ -132,7 +132,7 @@ impl LoginFlow {
         let server = servers
             .into_iter()
             .find(|server| server.id == id)
-            .ok_or(LoginError::Malformed("servidor escolhido fora da lista"))?;
+            .ok_or(LoginError::Malformed("chosen server is not in the list"))?;
         let reply = request_server_login(self.login_key, server.id);
         self.server = Some(server);
         self.phase = LoginPhase::PlayOk;
@@ -264,12 +264,12 @@ impl LoginFlow {
 impl LoginFlow {
     fn pick_server(&mut self, servers: Vec<GameServer>) -> Result<LoginStep, LoginError> {
         if servers.is_empty() {
-            return Err(LoginError::Malformed("lista de servidores vazia"));
+            return Err(LoginError::Malformed("empty server list"));
         }
         if self.choosing {
             return Ok(LoginStep::Choose(servers));
         }
-        let server = servers.into_iter().next().ok_or(LoginError::Malformed("lista de servidores vazia"))?;
+        let server = servers.into_iter().next().ok_or(LoginError::Malformed("empty server list"))?;
         let reply = request_server_login(self.login_key, server.id);
         self.server = Some(server);
         self.phase = LoginPhase::PlayOk;

@@ -1,9 +1,8 @@
 <!doctype html>
-<html lang="pt-BR">
+<html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>UnkBot • Jogar</title>
-<link rel="icon" type="image/png" href="art/unkbot_favicon.png">
+<title>Lineage II</title>
 <style>
 @font-face{font-family:Cinzel;font-weight:600;font-display:swap;src:url(art/fonts/cinzel-latin-600-normal.woff2) format('woff2')}
 @font-face{font-family:Cinzel;font-weight:700;font-display:swap;src:url(art/fonts/cinzel-latin-700-normal.woff2) format('woff2')}
@@ -22,7 +21,7 @@ button{background:var(--frost);color:var(--ink);border:0;padding:15px 22px;borde
 @keyframes breathe{0%,100%{opacity:.7;transform:translate(-50%,-50%) scale(.94)}50%{opacity:1;transform:translate(-50%,-50%) scale(1.06)}}
 #welcome .shade{display:none}
 #welcome .gate{position:relative;z-index:1;min-height:100%;box-sizing:border-box;display:flex;flex-direction:column;justify-content:center;align-items:center;gap:10px;padding:28px 16px 72px}
-#welcome .logo{height:min(190px,24vh);width:auto;max-width:60vw;filter:drop-shadow(0 8px 26px rgba(40,120,255,.42));animation:rise .9s both var(--ease)}
+#welcome .logo{margin:0;font:700 clamp(40px,9vw,80px)/1.05 var(--display);letter-spacing:.08em;color:var(--text);text-align:center;text-shadow:0 8px 26px rgba(40,120,255,.42);animation:rise .9s both var(--ease)}
 #welcome .card{display:flex;flex-direction:column;width:min(440px,100%);box-sizing:border-box;padding:28px 26px 20px;border-radius:20px;background:linear-gradient(180deg,rgba(22,24,44,.9),rgba(8,10,24,.94));border:1px solid var(--rim);box-shadow:0 1px 0 rgba(190,232,250,.1) inset,0 28px 70px -12px rgba(0,0,0,.7),0 0 90px -30px rgba(40,120,255,.4);animation:rise .9s .12s both var(--ease)}
 @keyframes rise{from{opacity:0;transform:translateY(14px)}to{opacity:1;transform:none}}
 #welcome .card .tag{margin:0 0 6px;font:700 20px/1.25 var(--display);letter-spacing:.06em;text-transform:uppercase;color:var(--text);text-align:center}
@@ -63,13 +62,13 @@ label{display:block;margin:14px 0 6px;color:var(--body);font-size:12px}input:not
 #loading .bar{height:6px;margin:10px 0 8px;background:rgba(72,149,244,.12);border-radius:99px;overflow:hidden}#loading .bar i{display:block;height:100%;width:0;border-radius:99px;background:linear-gradient(90deg,var(--frost),var(--frost-hi));box-shadow:0 0 12px rgba(72,149,244,.6);transition:width .25s}
 #loading .steps{display:grid;grid-template-columns:1fr 1fr;gap:0 16px;margin:6px 0 0;padding:0;list-style:none;font-size:11px;color:var(--quiet)}#loading .steps li[data-state=done]{color:var(--body)}#loading .steps li[data-state=running]{color:var(--frost-hi)}
 </style>
-<canvas id="game" tabindex="0" aria-label="Mundo do Killer"></canvas>
-<section id="welcome"><div class="hero" aria-hidden="true"><i></i></div><div class="shade"></div><main class="gate"><img class="logo" src="art/unkbot_logo.png" alt="UnkBot"><div class="card"><p class="tag">Entrar no jogo</p><p id="intro">Os arquivos do jogo são carregados sob demanda, sem instalar nada.</p><fieldset id="hud-choice"><legend>Interface</legend><select id="hud-style" aria-hidden="true" tabindex="-1"><option value="modern">Moderna</option><option value="classic">Original (C4)</option></select><div class="options"><button type="button" class="option" data-style="modern" aria-pressed="true">Moderna<small>Novo visual do HUD</small></button><button type="button" class="option" data-style="classic" aria-pressed="false">Original C4<small>Janelas clássicas</small></button></div></fieldset><button id="play">Jogar</button><button id="reuse" hidden></button><button id="open" class="secondary">Usar a pasta do cliente neste computador</button></div></main><footer class="foot"><label class="field" id="gateway-field" for="gateway"><span>Gateway</span><input id="gateway" value="ws://127.0.0.1:8081" required spellcheck="false" autocomplete="off"></label><span class="sep"></span><span class="chip" id="gpu-state" data-state="checking"><i></i><b>WebGPU</b></span><span class="meta">UnkBot</span></footer></section>
+<canvas id="game" tabindex="0" aria-label="Lineage II game world"></canvas>
+<section id="welcome"><div class="hero" aria-hidden="true"><i></i></div><div class="shade"></div><main class="gate"><h1 class="logo">Lineage II</h1><div class="card"><p class="tag">Enter the game</p><p id="intro">Game files load on demand, with nothing to install.</p><fieldset id="hud-choice"><legend>Interface</legend><select id="hud-style" aria-hidden="true" tabindex="-1"><option value="modern">Modern</option><option value="classic">Original (C4)</option></select><div class="options"><button type="button" class="option" data-style="modern" aria-pressed="true">Modern<small>New HUD look</small></button><button type="button" class="option" data-style="classic" aria-pressed="false">Original C4<small>Classic windows</small></button></div></fieldset><button id="play">Play</button><button id="reuse" hidden></button><button id="open" class="secondary">Use the client folder on this computer</button></div></main><footer class="foot"><label class="field" id="gateway-field" for="gateway"><span>Gateway</span><input id="gateway" value="ws://127.0.0.1:8081" required spellcheck="false" autocomplete="off"></label><span class="sep"></span><span class="chip" id="gpu-state" data-state="checking"><i></i><b>WebGPU</b></span><span class="meta">Lineage II</span></footer></section>
 <input id="folder" type="file" webkitdirectory multiple hidden>
-<details id="performance" hidden><summary>Desempenho</summary><pre></pre></details>
+<details id="performance" hidden><summary>Performance</summary><pre></pre></details>
 <section id="loading" role="status" aria-live="polite" hidden><canvas class="art" aria-hidden="true"></canvas><div class="shade"></div><div class="panel"><div class="stage"></div><div class="detail"></div><div class="bar"><i></i></div><ol class="steps"></ol></div></section>
 <div id="status" role="status" hidden></div>
-<div id="notice" role="alert" hidden><span></span><button type="button" aria-label="Fechar aviso">Fechar</button></div>
+<div id="notice" role="alert" hidden><span></span><button type="button" aria-label="Close notice">Close</button></div>
 
 <script type="module" src="./main.js?v=lobby-1"></script>
 </html>

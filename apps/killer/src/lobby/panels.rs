@@ -203,7 +203,7 @@ pub fn login(ctx: &Context, form: &mut LoginForm) -> Option<LoginAction> {
                     if form.ready() {
                         action = Some(LoginAction::Connect);
                     } else {
-                        form.status = "informe a conta e a senha".to_string();
+                        form.status = "enter your account and password".to_string();
                     }
                 }
                 ui.add_space(10.0);
@@ -245,7 +245,7 @@ fn settings_gear(ctx: &Context, form: &mut LoginForm) {
             ui.label(RichText::new("Host").size(12.0).color(MUTED));
             field(ui, &mut form.host, "server.l2killer.com", false, 180.0);
             ui.end_row();
-            ui.label(RichText::new("Porta").size(12.0).color(MUTED));
+            ui.label(RichText::new("Port").size(12.0).color(MUTED));
             field(ui, &mut form.port, "2106", false, 80.0);
             ui.end_row();
         });
@@ -267,7 +267,7 @@ fn settings_gear(ctx: &Context, form: &mut LoginForm) {
                 ui.add_space(6.0);
                 ui.label(
                     RichText::new(format!(
-                        "salvo em {}",
+                        "saved to {}",
                         ServerConfig::path().map(|p| p.display().to_string()).unwrap_or_default()
                     ))
                     .size(11.0)
@@ -276,7 +276,7 @@ fn settings_gear(ctx: &Context, form: &mut LoginForm) {
             }
             Some(Err(e)) => {
                 ui.add_space(6.0);
-                ui.label(RichText::new(format!("não salvou: {e}")).size(11.0).color(ERROR));
+                ui.label(RichText::new(format!("not saved: {e}")).size(11.0).color(ERROR));
             }
             None => {}
         }
@@ -325,7 +325,7 @@ pub fn servers(ctx: &Context, rows: &[ServerRow], status: &str) -> Option<Server
                 egui::FontId::proportional(12.0),
                 if row.online { GOLD } else { MUTED },
             );
-            let count = format!("Jogadores: {} / {}", row.players, row.max_players);
+            let count = format!("Players: {} / {}", row.players, row.max_players);
             ui.painter().text(
                 pos2(rect.right() - 10.0, rect.bottom() - 12.0),
                 Align2::RIGHT_CENTER,
@@ -339,7 +339,7 @@ pub fn servers(ctx: &Context, rows: &[ServerRow], status: &str) -> Option<Server
             ui.add_space(4.0);
         }
         if rows.is_empty() {
-            ui.label(RichText::new("aguardando a lista de servidores…").size(12.0).color(MUTED));
+            ui.label(RichText::new("waiting for the server list…").size(12.0).color(MUTED));
         }
         ui.add_space(14.0);
         if gold_button(ui, "Back", WIDE_BUTTON, true) {
@@ -397,7 +397,7 @@ pub fn characters(
             ui.label(RichText::new(&slot.class_name).size(12.0).color(MUTED));
             ui.label(RichText::new(format!("Level {}", slot.level)).size(12.0).color(MUTED));
             if slot.deleting {
-                ui.label(RichText::new("exclusão pendente").size(11.0).color(ERROR));
+                ui.label(RichText::new("deletion pending").size(11.0).color(ERROR));
             }
         });
     }
@@ -688,7 +688,7 @@ pub fn create(ctx: &Context, form: &mut CreateForm, description: &str) -> Option
 
 pub fn loading_world(ctx: &Context, tile: &str) {
     Area::new(Id::new("carregando")).anchor(Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
-        Frame::popup(ui.style()).show(ui, |ui| { ui.heading(format!("carregando {tile}…")); });
+        Frame::popup(ui.style()).show(ui, |ui| { ui.heading(format!("loading {tile}…")); });
     });
 }
 
@@ -777,7 +777,7 @@ pub mod tests {
         assert!(!form.ready());
         let none = click_on(&ctx, log_in, |ctx| login(ctx, &mut form));
         assert_eq!(none, None);
-        assert_eq!(form.status, "informe a conta e a senha");
+        assert_eq!(form.status, "enter your account and password");
         assert!(!pass(&ctx, Vec::new(), |ctx| {
             login(ctx, &mut form);
             ctx.memory(|m| m.area_rect(Id::new("servidor"))).is_some()

@@ -223,7 +223,7 @@ impl<D: DisplayBackend> VideoOptionRuntime<D> {
         let float = |key| {
             l2.get("WinDrv.WindowsClient", key)
                 .and_then(|value| value.parse::<f32>().ok())
-                .ok_or_else(|| format!("WinDrv.WindowsClient.{key} ausente ou inválido"))
+                .ok_or_else(|| format!("WinDrv.WindowsClient.{key} missing or invalid"))
         };
         let gamma = GammaSettings {
             gamma: option.get("Video", "Gamma").and_then(|v| v.parse().ok()).map_or_else(|| float("Gamma"), Ok)?,
@@ -234,7 +234,7 @@ impl<D: DisplayBackend> VideoOptionRuntime<D> {
         let boolean = |key, default| -> Result<i32, String> {
             let units = option.get("Video", key).map(|value| value.encode_utf16().collect::<Vec<_>>());
             if units.as_ref().is_some_and(|units| units.iter().take(79).any(|unit| *unit > 255)) {
-                return Err(format!("Video.{key}: comparação/classificação de locale nativo não disponível"));
+                return Err(format!("Video.{key}: native locale comparison/sorting unavailable"));
             }
             Ok(i32::from(
                 killer_ui::ini_value::config_bool(
@@ -479,10 +479,10 @@ impl VideoResourceEffects for WorldVideoResources<'_> {
 
 pub fn validate_pawn_options(previous: &VideoApplyState, next: &VideoApplyState) -> Result<(), String> {
     if previous.settings.reduce_pawn_lod != next.settings.reduce_pawn_lod {
-        return Err("ModelDetail: integração do LOD de personagens ainda não portada".into());
+        return Err("ModelDetail: character LOD integration not ported yet".into());
     }
     if previous.settings.skip_anim != next.settings.skip_anim {
-        return Err("SkipAnim: integração da seleção de animações ainda não portada".into());
+        return Err("SkipAnim: animation selection integration not ported yet".into());
     }
     Ok(())
 }

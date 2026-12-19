@@ -28,17 +28,17 @@ impl HudMode {
 pub fn entity_line(entity: &Entity, distance: f32) -> String {
     let kind = match entity.kind {
         EntityKind::Npc { .. } => "npc",
-        EntityKind::Player { .. } => "jogador",
+        EntityKind::Player { .. } => "player",
         EntityKind::Item { .. } => "item",
     };
     let state = if entity.dead {
-        "morto"
+        "dead"
     } else if entity.dest.is_some() {
-        "andando"
+        "moving"
     } else if entity.sitting {
-        "sentado"
+        "sitting"
     } else {
-        "parado"
+        "idle"
     };
     let name = if entity.name.is_empty() { "?" } else { entity.name.as_str() };
     format!("{name:<16} {distance:>6.0}  {kind:<7} {state}")
@@ -49,9 +49,9 @@ pub fn target_line(world: &World) -> Option<String> {
     let name = match world.target_entity() {
         Some(entity) if !entity.name.is_empty() => entity.name.clone(),
         Some(_) => format!("#{id}"),
-        None => format!("#{id} (fora de vista)"),
+        None => format!("#{id} (out of view)"),
     };
-    Some(format!("alvo: {name}"))
+    Some(format!("target: {name}"))
 }
 
 pub struct HudInfo<'a> {
@@ -70,7 +70,7 @@ pub fn hud(ctx: &Context, view: &WorldView, world: &World, info: &HudInfo, mode:
         HudMode::Collapsed => {
             Area::new(Id::new("hud")).anchor(Align2::RIGHT_TOP, [-HUD_MARGIN, HUD_MARGIN]).show(ctx, |ui| {
                 Frame::popup(ui.style()).show(ui, |ui| {
-                    ui.add(Label::new(RichText::new(format!("fps {:.0}  versão {}  H: mais", info.fps, crate::app::version())).monospace()).extend());
+                    ui.add(Label::new(RichText::new(format!("fps {:.0}  version {}  H: more", info.fps, crate::app::version())).monospace()).extend());
                 });
             });
             false
@@ -90,41 +90,41 @@ fn expanded_hud(ctx: &Context, view: &WorldView, world: &World, info: &HudInfo) 
     let mut leave = false;
     Area::new(Id::new("hud")).anchor(Align2::LEFT_TOP, expanded_hud_offset(ctx.pixels_per_point())).show(ctx, |ui| {
         Frame::popup(ui.style()).show(ui, |ui| {
-            ui.monospace(format!("fps {fps:.0}  versão {}  H: recolher/esconder", crate::app::version()));
+            ui.monospace(format!("fps {fps:.0}  version {}  H: collapse/hide", crate::app::version()));
             if let Some(me) = me {
-                let state = if me.dest.is_some() { "andando" } else { "parado" };
+                let state = if me.dest.is_some() { "moving" } else { "idle" };
                 ui.monospace(format!("{}  {:.0} {:.0} {:.0}  h {}  {state}", me.name, me.position.x, me.position.y, me.position.z, me.heading));
             }
-            ui.monospace(format!("hora {:02}:{:02}", hour.floor() as u32 % 24, (hour.fract() * 60.0) as u32));
+            ui.monospace(format!("time {:02}:{:02}", hour.floor() as u32 % 24, (hour.fract() * 60.0) as u32));
             let loaded: Vec<&str> = view.neighbours.tiles.keys().map(String::as_str).collect();
-            ui.monospace(format!("tile {}  vizinhos {}", view.tile, loaded.join(" ")));
+            ui.monospace(format!("tile {}  neighbours {}", view.tile, loaded.join(" ")));
             let (draws, triangles) = view.total_draws();
-            ui.monospace(format!("draws {draws}  triângulos {triangles}"));
-            ui.monospace(format!("personagens {}  instâncias {}", view.characters, view.instances));
+            ui.monospace(format!("draws {draws}  triangles {triangles}"));
+            ui.monospace(format!("characters {}  instances {}", view.characters, view.instances));
             if let Some(error) = tables_error {
-                ui.colored_label(Color32::LIGHT_RED, format!("tabelas: {error}"));
+                ui.colored_label(Color32::LIGHT_RED, format!("tables: {error}"));
             }
             if let Some(error) = ui_error {
                 ui.colored_label(Color32::LIGHT_RED, format!("interface: {error}"));
             }
-            ui.monospace(format!("câmera {:.0} {:.0} {:.0}", camera.eye.x, camera.eye.y, camera.eye.z));
-            let mode = if view.use_free { "livre (WASD, Shift, arrastar com o mouse)" } else { "órbita (arrastar com o mouse, roda)" };
-            ui.monospace(format!("F alterna: {mode}"));
-            ui.monospace("F12: captura em ~/Pictures/killer");
-            ui.monospace(format!("pacotes ignorados: {ignored_total} (opcodes distintos: {ignored_distinct})"));
+            ui.monospace(format!("camera {:.0} {:.0} {:.0}", camera.eye.x, camera.eye.y, camera.eye.z));
+            let mode = if view.use_free { "free (WASD, Shift, drag with the mouse)" } else { "orbit (drag with the mouse, wheel)" };
+            ui.monospace(format!("F toggles: {mode}"));
+            ui.monospace("F12: screenshot to ~/Pictures/killer");
+            ui.monospace(format!("ignored packets: {ignored_total} (distinct opcodes: {ignored_distinct})"));
             if !ignored_top.is_empty() {
-                ui.monospace(format!("mais frequentes: {}", ignored_line(ignored_top)));
+                ui.monospace(format!("most frequent: {}", ignored_line(ignored_top)));
             }
             if me.is_some() {
                 if let Some(line) = target_line(world) {
                     ui.monospace(line);
                 }
-                ui.monospace("clique esquerdo no chão: andar; Enter: chat");
-                ui.monospace(format!("entidades {}", world.entities.len()));
+                ui.monospace("left-click the ground: walk; Enter: chat");
+                ui.monospace(format!("entities {}", world.entities.len()));
                 for (entity, distance) in world.nearest(HUD_NEAREST) {
                     ui.monospace(entity_line(entity, distance));
                 }
-                if ui.button("Sair").clicked() {
+                if ui.button("Leave").clicked() {
                     leave = true;
                 }
             }
@@ -144,7 +144,7 @@ pub fn loading(ctx: &Context, tile: &str) {
 pub fn error(ctx: &Context, message: &str) {
     Area::new(Id::new("erro")).anchor(Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
         Frame::popup(ui.style()).show(ui, |ui| {
-            ui.heading("erro ao carregar o tile");
+            ui.heading("error loading the tile");
             ui.monospace(message);
         });
     });
@@ -248,18 +248,18 @@ mod tests {
     #[test]
     fn entity_lines_show_name_distance_kind_and_state() {
         let mut gremlin = npc("Gremlin");
-        assert_eq!(entity_line(&gremlin, 12.4), "Gremlin              12  npc     parado");
+        assert_eq!(entity_line(&gremlin, 12.4), "Gremlin              12  npc     idle");
         gremlin.dest = Some(Vec3::X);
-        assert!(entity_line(&gremlin, 1.0).ends_with("andando"));
+        assert!(entity_line(&gremlin, 1.0).ends_with("moving"));
         gremlin.dead = true;
-        assert!(entity_line(&gremlin, 1.0).ends_with("morto"));
+        assert!(entity_line(&gremlin, 1.0).ends_with("dead"));
         let mut player = npc("");
         player.kind = EntityKind::Player { class_id: 0, race: 0, sex: 0, equipped: [0; 11], hair_style: 0, hair_color: 0, face: 0, enchant_effect: 0, hero: false };
         player.sitting = true;
-        assert_eq!(entity_line(&player, 1000.0), "?                  1000  jogador sentado");
+        assert_eq!(entity_line(&player, 1000.0), "?                  1000  player  sitting");
         let mut adena = npc("");
         adena.kind = EntityKind::Item { item_id: 57, count: 10, stackable: true };
-        assert_eq!(entity_line(&adena, 3.0), "?                     3  item    parado");
+        assert_eq!(entity_line(&adena, 3.0), "?                     3  item    idle");
     }
 
     #[test]
@@ -268,12 +268,12 @@ mod tests {
         assert!(target_line(&world).is_none());
         world.entities.insert(1, npc("Gremlin"));
         world.target = Some(1);
-        assert_eq!(target_line(&world).as_deref(), Some("alvo: Gremlin"));
+        assert_eq!(target_line(&world).as_deref(), Some("target: Gremlin"));
         world.entities.insert(2, npc(""));
         world.entities.get_mut(&2).unwrap().object_id = 2;
         world.target = Some(2);
-        assert_eq!(target_line(&world).as_deref(), Some("alvo: #2"));
+        assert_eq!(target_line(&world).as_deref(), Some("target: #2"));
         world.target = Some(3);
-        assert_eq!(target_line(&world).as_deref(), Some("alvo: #3 (fora de vista)"));
+        assert_eq!(target_line(&world).as_deref(), Some("target: #3 (out of view)"));
     }
 }

@@ -8,7 +8,7 @@ struct Sink { callback: js_sys::Function, hash: u64 }
 impl Sink { fn new(callback: js_sys::Function) -> Self { Self { callback, hash: 0xcbf2_9ce4_8422_2325 } } }
 impl Write for Sink {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.callback.call1(&JsValue::NULL, &js_sys::Uint8Array::from(bytes)).map_err(|_| io::Error::other("escrita do cache indisponível"))?;
+        self.callback.call1(&JsValue::NULL, &js_sys::Uint8Array::from(bytes)).map_err(|_| io::Error::other("cache writing unavailable"))?;
         for byte in bytes { self.hash = (self.hash ^ u64::from(*byte)).wrapping_mul(0x0000_0100_0000_01b3); }
         Ok(bytes.len())
     }

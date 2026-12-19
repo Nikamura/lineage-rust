@@ -11,7 +11,7 @@ export function decodeCursor(bytes) {
     const view=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength);
     const width=view.getUint16(0,true),height=view.getUint16(2,true);
     const hotspot=[view.getUint16(4,true),view.getUint16(6,true)];
-    if (!width || !height || bytes.length!==8+width*height*4 || hotspot[0]>=width || hotspot[1]>=height) throw new Error('Cursor inválido');
+    if (!width || !height || bytes.length!==8+width*height*4 || hotspot[0]>=width || hotspot[1]>=height) throw new Error('Invalid cursor');
     return {width,height,hotspot,rgba:new Uint8ClampedArray(bytes.slice(8))};
 }
 

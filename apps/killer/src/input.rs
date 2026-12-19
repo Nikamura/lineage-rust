@@ -117,7 +117,7 @@ pub fn npc_window_notice(opcode: u8, size: usize) -> Option<killer_world::ChatLi
     if !NPC_WINDOW_OPCODES.contains(&opcode) {
         return None;
     }
-    let text = format!("o NPC respondeu com {} ({size} bytes): janela ainda não implementada", l2_net::game::describe_server_opcode(opcode));
+    let text = format!("the NPC replied with {} ({size} bytes): window not implemented yet", l2_net::game::describe_server_opcode(opcode));
     Some(killer_world::ChatLine::new(killer_world::chat::CHAT_SYSTEM, String::new(), text))
 }
 

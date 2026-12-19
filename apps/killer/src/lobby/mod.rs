@@ -545,7 +545,7 @@ impl Lobby {
                 self.pending = None;
                 self.extras_pending = false;
                 if self.view.is_none() {
-                    self.load_error = Some("carga do lobby terminou sem resposta".to_string());
+                    self.load_error = Some("lobby load ended without a response".to_string());
                 }
                 None
             }
@@ -927,7 +927,7 @@ impl Lobby {
                     if let Some(config) = self.login.config() {
                         let password = std::mem::take(&mut self.login.password);
                         self.login.connecting = true;
-                        self.login.status = "conectando…".to_string();
+                        self.login.status = "connecting…".to_string();
                         commands.push(LobbyCommand::Connect { config, account: self.login.account.clone(), password });
                     }
                 }
@@ -936,7 +936,7 @@ impl Lobby {
             },
             LobbyScreen::Servers => match panels::servers(ctx, &self.servers, &self.status) {
                 Some(ServersAction::Choose(id)) => {
-                    self.status = "entrando…".to_string();
+                    self.status = "entering…".to_string();
                     commands.push(LobbyCommand::ChooseServer(id));
                 }
                 Some(ServersAction::Back) => commands.push(LobbyCommand::Back),
@@ -949,7 +949,7 @@ impl Lobby {
                     Some(CharactersAction::Enter) => {
                         if let Some(slot) = self.selected {
                             self.busy = true;
-                            self.status = "entrando…".to_string();
+                            self.status = "entering…".to_string();
                             commands.push(LobbyCommand::Select(slot));
                         }
                     }
@@ -975,7 +975,7 @@ impl Lobby {
                     Some(CreateAction::Create) => {
                         if let Some(class_id) = self.create.class_id() {
                             self.create.sending = true;
-                            self.create.status = "criando…".to_string();
+                            self.create.status = "creating…".to_string();
                             commands.push(LobbyCommand::Create(Box::new(NewCharacter {
                                 name: self.create.name.trim().to_string(),
                                 race: self.create.race.unwrap_or_default() as i32,
@@ -1063,19 +1063,19 @@ impl Lobby {
 
     pub fn character_created(&mut self) {
         self.voices.push(VOICE_CHAR_LOBBY);
-        self.status = "personagem criado".to_string();
+        self.status = "character created".to_string();
     }
 
     pub fn create_failed(&mut self, reason: i32) {
         self.create_failure = Some(reason);
         self.revision = self.revision.wrapping_add(1);
         self.create.sending = false;
-        self.create.status = format!("criação recusada ({})", create_failure(reason));
+        self.create.status = format!("creation refused ({})", create_failure(reason));
     }
 
     pub fn delete_failed(&mut self, reason: i32) {
         self.system_message = usize::try_from(reason - 1).ok().and_then(|index| DELETE_FAIL_SYSMSGS.get(index)).copied();
-        self.status = format!("exclusão recusada ({reason})");
+        self.status = format!("deletion refused ({reason})");
         self.revision = self.revision.wrapping_add(1);
     }
 
@@ -1117,13 +1117,13 @@ fn default_camera() -> Camera {
 
 pub fn create_failure(reason: i32) -> &'static str {
     match reason {
-        0 => "criação falhou",
-        1 => "muitos personagens",
-        2 => "nome já existe",
-        3 => "nome com 16 caracteres ou menos",
-        4 => "nome incorreto",
-        5 => "não pode criar personagem",
-        _ => "recusado",
+        0 => "creation failed",
+        1 => "too many characters",
+        2 => "name already exists",
+        3 => "name must be 16 characters or fewer",
+        4 => "invalid name",
+        5 => "cannot create a character",
+        _ => "refused",
     }
 }
 
@@ -1461,7 +1461,7 @@ mod tests {
         let mut entry = entry("x", 0, 0, 0, 0);
         entry.paperdoll_items = std::array::from_fn(|i| i as i32 * 10);
         assert_eq!(visible_equipment(&entry), [0, 60, 70, 80, 90, 100, 110, 120, 130, 140, 150]);
-        assert_eq!(create_failure(2), "nome já existe");
+        assert_eq!(create_failure(2), "name already exists");
     }
 }
 

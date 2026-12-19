@@ -153,7 +153,7 @@ fn load_manifest(agent: &ureq::Agent, base: &str, token: Option<&str>, root: &Pa
     let fetched = request(agent, &url(base, MANIFEST), token, None).and_then(|mut response| {
         let mut body = Vec::new();
         response.body_mut().as_reader().read_to_end(&mut body).map_err(|e| e.to_string())?;
-        serde_json::from_slice::<Manifest>(&body).map_err(|e| format!("manifest.json inválido: {e}"))
+        serde_json::from_slice::<Manifest>(&body).map_err(|e| format!("invalid manifest.json: {e}"))
     });
     match fetched {
         Ok(manifest) => {
@@ -176,10 +176,10 @@ fn validate(entry: &Entry) -> Result<(), String> {
         && !entry.path.contains('\\')
         && Path::new(&entry.path).components().all(|c| matches!(c, Component::Normal(_)));
     if !safe {
-        return Err(format!("caminho inválido no manifesto: {}", entry.path));
+        return Err(format!("invalid path in the manifest: {}", entry.path));
     }
     if entry.sha256.len() != 64 || !entry.sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Err(format!("sha256 inválido no manifesto: {}", entry.path));
+        return Err(format!("invalid sha256 in the manifest: {}", entry.path));
     }
     Ok(())
 }
@@ -332,7 +332,7 @@ fn attempt_once(
     let digest: String = hasher.finalize().iter().map(|b| format!("{b:02x}")).collect();
     if written != entry.size || !digest.eq_ignore_ascii_case(&entry.sha256) {
         let _ = fs::remove_file(part);
-        return Err(format!("{}: conteúdo não confere com o manifesto", entry.path));
+        return Err(format!("{}: content does not match the manifest", entry.path));
     }
     Ok(())
 }

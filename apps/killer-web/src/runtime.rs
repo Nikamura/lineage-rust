@@ -470,7 +470,7 @@ impl Runtime {
         use killer_world::NetCommand;
         let command=match action {
             ui2d::KeyAction::Say(text)=>{
-                if !self.online {self.push_chat(ChatEntry::new(0,"Prévia local",text));return;}
+                if !self.online {self.push_chat(ChatEntry::new(0,"Local preview",text));return;}
                 self.say(text);
                 None
             }
@@ -553,7 +553,7 @@ impl Runtime {
         });
         if let Some(text)=self.ui.chat_filter_released()
             && let Err(error)=self.client.write_system_text("chatfilter.ini",&text) {
-            self.push_chat(ChatEntry::new(-1,"",format!("Não foi possível salvar o filtro: {error}")));
+            self.push_chat(ChatEntry::new(-1,"",format!("Could not save the chat filter: {error}")));
         }
         let menu=self.ui.menu_released(&self.world);
         let warning=self.ui.warning_released();
