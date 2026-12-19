@@ -310,7 +310,9 @@ impl Session {
                 match (GameCrypt::from_key_packet_interlude(body), &self.auth) {
                     (Ok(crypt), Some(auth)) => {
                         self.state = SessionState::AwaitingCharacters;
-                        (None, vec![auth_login(&self.account, auth)], Some(crypt))
+                        // Bytes 10..14 are Mobius' PacketEncryption flag (default False): 0 means plain packets.
+                        let encrypted = body.get(10..14).is_none_or(|flag| flag != [0, 0, 0, 0]);
+                        (None, vec![auth_login(&self.account, auth)], encrypted.then_some(crypt))
                     }
                     (Err(_), _) => (Some(SessionEvent::Refused(format!("pacote {opcode:#04x} malformado"))), Vec::new(), None),
                     (Ok(_), None) => (Some(SessionEvent::Unknown { opcode, size: body.len() }), Vec::new(), None),
@@ -1049,6 +1051,23 @@ mod tests {
         w.write_c(0);
         w.write_d(0);
         w.into_bytes()
+    }
+
+    #[test]
+    fn interlude_key_packet_follows_the_servers_packet_encryption_flag() {
+        // Mobius CT0 KeyPacket: c id, c result, 8 key bytes, d PacketEncryption, d server id, c 1, d obfuscation.
+        let key_packet = |encrypted: u8| {
+            let mut body = vec![0, 1, 1, 2, 3, 4, 5, 6, 7, 8, encrypted, 0, 0, 0, 2, 0, 0, 0, 1];
+            body.extend_from_slice(&[0, 0, 0, 0]);
+            body
+        };
+        for (flag, expect_crypt) in [(0u8, false), (1u8, true)] {
+            let mut s = Session::new_for(l2_dat::Chronicle::Interlude, "conta".into(), high_five_auth());
+            let (ev, out, crypt) = s.on_body(&key_packet(flag));
+            assert!(ev.is_none(), "flag {flag}: {ev:?}");
+            assert_eq!(out.len(), 1, "flag {flag}: AuthLogin is sent either way");
+            assert_eq!(crypt.is_some(), expect_crypt, "flag {flag}");
+        }
     }
 
     #[test]

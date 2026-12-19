@@ -16,6 +16,7 @@ def main():
     parser.add_argument("--client-url", required=True, help="base do bucket com manifest.json")
     parser.add_argument("--gateway", required=True, help="endereço wss:// do gateway, sem barra final")
     parser.add_argument("--editable-gateway", action="store_true")
+    parser.add_argument("--chronicle", default="", choices=["", "c4", "interlude", "h5"], help="crônica dos arquivos em --client-url")
     parser.add_argument("--background-mb", type=int, default=3000, help="limite do download em segundo plano")
     args = parser.parse_args()
     if not re.fullmatch(r"wss?://[^\s'\"\\]+", args.gateway) or not re.fullmatch(r"https?://[^\s'\"\\]+", args.client_url):
@@ -37,7 +38,7 @@ def main():
     build = digest.hexdigest()[:16]
     editable = "true" if args.editable_gateway else "false"
     (out / "config.mjs").write_text(
-        f"export const config={{\n    clientUrl:'{args.client_url.rstrip('/')}',\n    gateway:'{args.gateway.rstrip('/')}',\n    gatewayEditable:{editable},\n    build:'{build}',\n    backgroundMB:{max(0, args.background_mb)},\n}};\n")
+        f"export const config={{\n    clientUrl:'{args.client_url.rstrip('/')}',\n    chronicle:'{args.chronicle}',\n    gateway:'{args.gateway.rstrip('/')}',\n    gatewayEditable:{editable},\n    build:'{build}',\n    backgroundMB:{max(0, args.background_mb)},\n}};\n")
     (out / ".assetsignore").write_text("")
     print(f"{out} pronto")
 
