@@ -136,6 +136,7 @@ Open `http://127.0.0.1:8080` in Chrome or Edge and pick your C4 client folder wi
 of every race, which is the scene used to measure loading and frame times. When `clientUrl` is set in
 `web/config.mjs` the page starts by itself in the saved interface style; `/?gate=1` shows the entry screen instead.
 
+The web login uses the iOS sign-in panel for both mouse and touch.
 The Controls selector on the entry screen defaults to Auto. A coarse primary pointer
 selects the same touch controls as iOS. Use `?ui=mobile` or `?ui=desktop` to override
 this on hybrid devices, or `?mode=demo&ui=mobile` to try the touch layout offline.

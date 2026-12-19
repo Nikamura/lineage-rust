@@ -116,6 +116,41 @@ impl WebClient {
 }
 
 impl WebClient {
+    /// The sign-in panel is shared with iOS, even when the world uses
+    /// keyboard controls. Keep the form and its hit boxes on the same scale.
+    pub(super) fn login_layout(&self) -> Layout {
+        self.touch_input.layout.unwrap_or_else(|| {
+            let size = (self.config.width, self.config.height);
+            let density = (size.0 as f32 / 960.).min(size.1 as f32 / 540.).clamp(self.scale, self.scale * 1.5);
+            Layout::browser(size, density, [0.; 4])
+        })
+    }
+
+    pub(super) fn desktop_login_pointer(&mut self, kind: &str, x: f32, y: f32, button: i32) -> bool {
+        if self.touch_input.layout.is_some() {
+            return false;
+        }
+        let phase = match (kind, button) {
+            ("down", 0) => TouchPhase::Started,
+            ("up", 0) => TouchPhase::Ended,
+            ("cancel", _) => TouchPhase::Cancelled,
+            _ => return false,
+        };
+        let layout = self.login_layout();
+        let touch = Touch {
+            device_id: DeviceId::dummy(),
+            phase,
+            id: 0,
+            force: None,
+            location: PhysicalPosition::new((x * self.scale) as f64, (y * self.scale) as f64),
+        };
+        let handled =
+            self.lobby.as_mut().is_some_and(|lobby| lobby.touch_login(layout, &mut self.touch_input.login, touch));
+        // There is no software keyboard to move the form above on desktop.
+        self.touch_input.login.editing = false;
+        handled
+    }
+
     pub(super) fn tick_touch(&mut self) {
         if self.touch_input.layout.is_none() {
             return;

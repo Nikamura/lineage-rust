@@ -644,6 +644,7 @@ impl WebClient {
     #[allow(clippy::too_many_arguments)]
     pub fn pointer(&mut self, kind: &str, x: f32, y: f32, dx: f32, dy: f32, buttons: u32, button: i32) {
         if self.c4_lobby() {
+            if self.desktop_login_pointer(kind,x,y,button) {return;}
             if let Some(lobby)=&mut self.lobby {lobby.c4_pointer(kind,x,y,button);}
             return;
         }
@@ -787,15 +788,18 @@ impl WebClient {
             if let Some(view)=&lobby.lobby.view {self.environment=Environment::from_time(&view.timeenv,lobby.lobby.hour());}
         }
         let c4=self.c4_lobby();
+        let login_layout = (c4 && self.lobby.as_ref().is_some_and(|l|l.lobby.screen==crate::lobby::LobbyScreen::Login))
+            .then(||self.login_layout());
         let mut lobby_commands=Vec::new();
         if c4 && let Some(lobby)=&mut self.lobby {
             let size=(self.config.width,self.config.height);
             let layout=self.touch_input.layout;
             let scale=layout.map_or(self.scale,|l|l.scale(None,Some(lobby.lobby.screen)));
             let ui_size=((size.0 as f32/scale) as i32,(size.1 as f32/scale) as i32);
-            if let Some(l)=layout { self.lobby_ui.begin(size,l.density,f64::from(seconds)); }
+            if let Some(l)=login_layout { self.lobby_ui.begin(size,l.density,f64::from(seconds)); }
             lobby.c4_frame(&mut self.renderer,&self.adapter,ui_size,(dt*1000.0) as u32,size,
-                layout.map(|l|(l,&mut self.touch_input.login,&self.lobby_ui.context,scale)));
+                layout.map(|l|((l.safe.left()+8.)*l.density/scale).ceil() as i32),
+                login_layout.map(|l|(l,&mut self.touch_input.login,&self.lobby_ui.context,scale)));
             lobby_commands=lobby.c4_commands();
         }
         let prepare_started=killer_platform::time::Instant::now();
@@ -820,7 +824,7 @@ impl WebClient {
         self.render_ms+=render_started.elapsed().as_secs_f64()*1000.0;
         let hud_started=killer_platform::time::Instant::now();
         let mut commands = self.runtime.as_mut().zip(hud).map(|(runtime,hud)|runtime.paint(&self.renderer,&mut encoder,&view,(self.config.width,self.config.height),hud)).unwrap_or_default();
-        if c4 && self.touch_input.layout.is_some() {
+        if login_layout.is_some() {
             commands.extend(self.lobby_ui.paint(&self.renderer,&mut encoder,&view,(self.config.width,self.config.height)));
         }
         if self.runtime.is_none() && self.lobby_ui_enabled && !c4 {

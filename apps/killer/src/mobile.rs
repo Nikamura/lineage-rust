@@ -1177,7 +1177,7 @@ impl Mobile {
             [(Field::Id, "Account", &login.id), (Field::Password, "Password", &login.password)].into_iter().enumerate()
         {
             let row = geometry.rows[i];
-            let focus = self.editing && login.focus == field;
+            let focus = (self.editing || cfg!(target_arch = "wasm32")) && login.focus == field;
             plate(&p, row, 6, Color::from_rgb(10, 16, 22), if focus { GOLD } else { Color::from_rgb(70, 80, 87) });
             let at = row.left_center() + vec2(23., 0.);
             if i == 0 {

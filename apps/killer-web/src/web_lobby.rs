@@ -136,12 +136,10 @@ impl WebLobby {
         self.effects.sync(renderer,&mut self.cache,&mut self.client,&self.lobby.world,&Default::default());
     }
 
-    pub fn c4_frame(&mut self,renderer: &mut Renderer,adapter: &wgpu::Adapter,ui_size: (i32,i32),dt_ms: u32,frame_size: (u32,u32),mobile: Option<(crate::mobile::Layout,&mut crate::mobile::Mobile,&egui::Context,f32)>) {
+    pub fn c4_frame(&mut self,renderer: &mut Renderer,adapter: &wgpu::Adapter,ui_size: (i32,i32),dt_ms: u32,frame_size: (u32,u32),touch_margin:Option<i32>,login_panel: Option<(crate::mobile::Layout,&mut crate::mobile::Mobile,&egui::Context,f32)>) {
         let class_info: &[l2_dat::ClassInfo]=self.lobby.view.as_ref().map_or(&[],|view|view.class_info.as_slice());
         let c4=self.c4.get_or_insert_with(||crate::lobby_c4::LobbyC4::new(ui_size,&self.tables,class_info));
-        if let Some((l,_,_,scale))=&mobile {
-            c4.set_touch_layout(((l.safe.left()+8.)*l.density / *scale).ceil() as i32);
-        }
+        if let Some(margin)=touch_margin { c4.set_touch_layout(margin); }
         c4.resize(ui_size);
         c4.update(&mut self.lobby,dt_ms);
         self.lobby.voices.clear();
@@ -195,7 +193,7 @@ impl WebLobby {
             }
         }
         let Some(c4)=self.c4.as_mut() else {return};
-        let mut list=if let Some((layout,mobile,ctx,scale))=mobile && !self.options.as_ref().is_some_and(|o|o.open()) && let Some(login)=c4.touch_login() {
+        let mut list=if let Some((layout,mobile,ctx,scale))=login_panel && !self.options.as_ref().is_some_and(|o|o.open()) && let Some(login)=c4.touch_login() {
             mobile.login_frame(ctx,layout,scale,login,self.lobby.login.connecting)
         } else {c4.frame(&self.lobby,&self.font,&tags)};
         if let Some(options)=&self.options {options.paint(&mut list);}
