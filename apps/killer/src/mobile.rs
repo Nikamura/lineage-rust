@@ -6,6 +6,7 @@ use killer_ui::{
     draw::DrawList,
     keys::{Effect, Hooked, MainTab},
     lobby_login::{Field, LoginScreen},
+    shortcut::SLOTS,
     target::{TargetKind, TargetView},
     window::WindowId as Id,
 };
@@ -20,7 +21,9 @@ const INK: Color = Color::from_rgba_premultiplied(11, 19, 26, 235);
 const GOLD: Color = Color::from_rgb(229, 198, 139);
 const IVORY: Color = Color::from_rgb(253, 244, 215);
 const EDGE: Color = Color::from_rgb(149, 123, 80);
-const DOCK: f32 = 44.;
+const CELL: f32 = 44.;
+const PAGE_WIDTH: f32 = CELL * (SLOTS + 2) as f32;
+const STICK_REACH: f32 = 70.;
 const ON: Color = Color::from_rgb(112, 242, 174);
 const SHOT_HOLD: Duration = Duration::from_millis(450);
 const GAP: f32 = 8.;
@@ -29,6 +32,7 @@ const GAP: f32 = 8.;
 pub struct Layout {
     pub safe: Rect,
     pub density: f32,
+    right_clear: bool,
 }
 
 impl Layout {
@@ -39,7 +43,18 @@ impl Layout {
         let full = window.outer_size();
         let inner = window.inner_size();
         let inset = full.width.saturating_sub(inner.width) as f32 / (2. * density);
+        #[cfg(target_os = "ios")]
+        let right_clear = {
+            unsafe extern "C" {
+                fn killer_right_edge_clear() -> i32;
+            }
+            // SAFETY: Layout is constructed on the UIKit event thread.
+            unsafe { killer_right_edge_clear() != 0 }
+        };
+        #[cfg(not(target_os = "ios"))]
+        let right_clear = false;
         Self {
+            right_clear,
             safe: Rect::from_min_max(
                 pos2(inset, 0.),
                 pos2(full.width as f32 / density - inset, inner.height as f32 / density),
@@ -64,41 +79,93 @@ impl Layout {
                 scale = scale.min((width - 66.) / (2. * killer_ui::chat::CHAT_WIDTH as f32));
             }
             for w in ui.desktop.windows.iter().filter(|w| w.visible && panel(w.id)) {
-                let room = if world { height - DOCK - GAP } else { height };
-                scale = scale.min(width / w.rect.w.max(1) as f32).min(room / w.rect.h.max(1) as f32);
+                let room = if world { self.panel_area(w.id).size() } else { vec2(width, height) };
+                scale = scale.min(room.x / w.rect.w.max(1) as f32).min(room.y / w.rect.h.max(1) as f32);
             }
         }
         self.density * scale.max(0.1)
     }
 
     fn dock(self) -> Rect {
-        let width = 44. * TABS.len() as f32;
-        Rect::from_center_size(pos2(self.safe.center().x, self.safe.bottom() - DOCK / 2. - 4.), vec2(width, DOCK))
+        let right = if self.right_clear { self.safe.right() + self.safe.left() } else { self.safe.right() };
+        Rect::from_center_size(
+            pos2(right - GAP - CELL / 2., self.safe.center().y),
+            vec2(CELL, CELL * TABS.len() as f32),
+        )
     }
 
-    // Half a twelve-slot game page fits at 44 points per thumb target.
+    fn tab(self, index: usize) -> Rect {
+        Rect::from_min_size(self.dock().min + vec2(0., CELL * index as f32), vec2(CELL, CELL))
+    }
+
+    fn panel_area(self, id: Id) -> Rect {
+        let mut area = self.safe.shrink(GAP);
+        area.max.x = area.right().min(self.dock().left() - GAP);
+        // Keep the drop targets clear when dragging items and skills out of a window.
+        if matches!(id, Id::INVENTORY | Id::MAIN) {
+            area.max.y = self.shortcuts().top() - GAP;
+        }
+        area
+    }
+
+    // One full page in landscape. Narrow phones wrap the slots into two rows
+    // and put the two page arrows in the first column.
     fn shortcuts(self) -> Rect {
-        Rect::from_center_size(self.dock().center_top() - vec2(0., 26.), vec2(352., 44.))
+        let right = self.dock().left() - GAP;
+        let width = PAGE_WIDTH;
+        let left = self.stick().x + STICK_REACH;
+        let (x, size) = if right - left >= width {
+            ((self.safe.center().x - width / 2.).clamp(left, right - width), vec2(width, CELL))
+        } else {
+            let w = CELL * (SLOTS / 2 + 1) as f32;
+            (((left + right - 86. - w) * 0.5).min(right - 86. - w), vec2(w, 2. * CELL))
+        };
+        Rect::from_min_size(pos2(x, self.safe.bottom() - size.y - 4.), size)
+    }
+
+    fn shortcut_cells(self) -> impl Iterator<Item = (Control, Rect)> {
+        let strip = self.shortcuts();
+        let wrapped = strip.height() > CELL + 1.;
+        let columns = if wrapped { SLOTS / 2 } else { SLOTS };
+        (0..SLOTS + 2).map(move |i| {
+            let (button, col, row) = match i {
+                0 => (Previous, 0, 0),
+                i if i == SLOTS + 1 => {
+                    if wrapped {
+                        (Next, 0, 1)
+                    } else {
+                        (Next, SLOTS + 1, 0)
+                    }
+                }
+                _ => (Slot(i - 1), 1 + (i - 1) % columns, (i - 1) / columns),
+            };
+            (button, Rect::from_min_size(strip.min + vec2(col as f32, row as f32) * CELL, vec2(CELL, CELL)))
+        })
+    }
+
+    fn shortcut_at(self, p: Pos2) -> Option<Control> {
+        self.shortcut_cells().find(|(_, rect)| rect.contains(p)).map(|(button, _)| button)
     }
 
     fn action(self, b: Button) -> (Pos2, f32) {
-        let compact = self.safe.width() < 710.;
-        let outset = self.safe.left().min(38.);
-        let base = self.safe.right_bottom() - vec2(if compact { 42. } else { 54. } - outset, 55.);
+        let wrapped = self.shortcuts().height() > CELL + 1.;
+        let base = pos2(self.dock().left() - 48., self.safe.bottom() - if wrapped { 53. } else { 101. });
         match b {
             Button::Attack => (base, 37.),
-            Button::Target => (base - if compact { vec2(34., 75.) } else { vec2(79., 0.) }, 27.),
-            Button::Pickup => (base - vec2(outset, if compact { 138. } else { 78. }), 27.),
+            Button::Target => (base - if wrapped { vec2(0., 76.) } else { vec2(77., 0.) }, 27.),
+            Button::Pickup => (base - if wrapped { vec2(65., 76.) } else { vec2(0., 75.) }, 27.),
         }
     }
 
     fn stick(self) -> Pos2 {
-        pos2(if self.safe.width() < 680. { 60. } else { 82. }, self.safe.bottom() - 72.)
+        // Shift the stick slightly when the camera cutout is on the menu side.
+        let room = self.dock().left() - GAP - PAGE_WIDTH - STICK_REACH;
+        pos2(room.clamp(60., 82.), self.safe.bottom() - 72.)
     }
 
     pub fn on_stick(self, touch: Touch) -> bool {
         let p = pos2(touch.location.x as f32, touch.location.y as f32) / self.density;
-        p.distance(self.stick()) <= 70.
+        p.distance(self.stick()) <= STICK_REACH
     }
 
     fn target(self) -> Rect {
@@ -108,8 +175,7 @@ impl Layout {
 
     fn zoom(self) -> Rect {
         let y = 14. + 102. * self.scale(None, None) / self.density;
-        let x = if self.safe.width() < 710. { 170. } else { 96. - self.safe.left().min(18.) };
-        Rect::from_min_size(self.safe.right_top() + vec2(-x, y), vec2(88., 44.))
+        Rect::from_min_size(pos2(self.dock().left() - GAP - 88., y), vec2(88., 44.))
     }
 
     fn chat_close(self) -> Rect {
@@ -120,23 +186,16 @@ impl Layout {
         if chat {
             return self.chat_close().contains(p).then_some(Control::Chat);
         }
-        let dock = self.dock();
-        if dock.contains(p) {
-            let index = ((p.x - dock.left()) / (dock.width() / TABS.len() as f32)) as usize;
-            return TABS.get(index.min(TABS.len() - 1)).copied();
+        if let Some((_, button)) = TABS.iter().enumerate().find(|(i, _)| self.tab(*i).contains(p)) {
+            return Some(*button);
         }
         if !busy {
             let zoom = self.zoom();
             if zoom.contains(p) {
                 return Some(if p.x < zoom.center().x { ZoomOut } else { ZoomIn });
             }
-            let strip = self.shortcuts();
-            if strip.contains(p) {
-                return Some(match ((p.x - strip.left()) / 44.) as usize {
-                    0 => Previous,
-                    1..=6 => Slot(((p.x - strip.left()) / 44.) as usize - 1),
-                    _ => Next,
-                });
+            if let Some(control) = self.shortcut_at(p) {
+                return Some(control);
             }
             for button in Button::ALL {
                 let (center, radius) = self.action(button);
@@ -158,9 +217,7 @@ impl Layout {
         // The camera cutout is halfway down the short edge. Only the middle
         // controls and full-height dialogs need the entire horizontal inset.
         let corner = ((GAP + self.safe.left().min(14.)) * units).ceil() as i32;
-        let far_corner = ((self.safe.right() + self.safe.left() - GAP) * units).floor() as i32;
-        let bottom = ((self.dock().top() - GAP) * units).floor() as i32;
-        let mid = (x + right) / 2;
+        let far_corner = ((self.dock().left() - GAP) * units).floor() as i32;
         let drag = ui.desktop.dragging();
 
         let buff_h = ui.desktop.window(Id::ABNORMAL_STATUS).filter(|w| w.visible).map_or(0, |w| w.rect.h);
@@ -168,6 +225,9 @@ impl Layout {
         for window in &mut ui.desktop.windows {
             let id = window.id;
             let r = &mut window.rect;
+            let area = self.panel_area(id);
+            let panel_right = (area.right() * units).floor() as i32;
+            let bottom = (area.bottom() * units).floor() as i32;
             match id {
                 Id::MENU => window.visible = false,
                 Id::CHAT => {
@@ -200,11 +260,11 @@ impl Layout {
                 }
                 Id::SHORTCUT => window.visible = false,
                 Id::INVENTORY | Id::MAIN | Id::BOARD | Id::SYSTEM_MENU | Id::MAP_COVER if window.visible => {
-                    r.x = mid - r.w / 2;
+                    r.x = x + (panel_right - x - r.w).max(0) / 2;
                     r.y = y + (bottom - y - r.h).max(0) / 2;
                 }
                 _ if window.visible && drag != Some(id) => {
-                    r.x = r.x.clamp(x, (right - r.w).max(x));
+                    r.x = r.x.clamp(x, (panel_right - r.w).max(x));
                     r.y = r.y.clamp(y, (bottom - r.h).max(y));
                 }
                 _ => {}
@@ -287,7 +347,6 @@ pub struct Mobile {
     pub chat: bool,
     target_visible: bool,
     shot_hold: Option<(i32, Instant)>,
-    second_half: bool,
     pub editing: bool,
     login_press: Option<(u64, LoginHit)>,
     login_check: Option<std::thread::JoinHandle<bool>>,
@@ -299,13 +358,26 @@ impl Mobile {
         self.chat || ui.desktop.windows.iter().any(|w| w.visible && panel(w.id) && w.rect.w > 60 && w.rect.h > 60)
     }
 
+    // Keep the bar in place when arranging shortcuts, but never over a shop,
+    // a dialog, or another window that needs the full screen.
+    fn editing_bar(&self, ui: &GameUi) -> bool {
+        !self.chat
+            && ui.dialog.is_none()
+            && (Bag.active(ui) || Skills.active(ui) || Hero.active(ui))
+            && !ui.desktop.windows.iter().any(|w| {
+                w.visible && panel(w.id) && !matches!(w.id, Id::INVENTORY | Id::MAIN) && w.rect.w > 60 && w.rect.h > 60
+            })
+    }
+
     pub fn control(&mut self, layout: Layout, t: Touch, busy: bool, ui: &GameUi) -> (bool, Option<Control>) {
         let p = pos2(t.location.x as f32, t.location.y as f32) / layout.density;
         let card = layout.target();
         let hit = if self.target_visible && !self.chat && !busy && card.contains(p) {
             Some(if p.x >= card.right() - 44. { ClearTarget } else { TargetPanel })
         } else {
-            layout.hit(p, self.chat, busy)
+            layout
+                .hit(p, self.chat, busy)
+                .or_else(|| if busy && self.editing_bar(ui) { layout.shortcut_at(p) } else { None })
         };
         match (self.held, t.phase) {
             (None, TouchPhase::Started) => {
@@ -343,7 +415,8 @@ impl Mobile {
 
     pub fn tick_shot(&mut self, ui: &mut GameUi, world: &World, now: Instant) {
         let (Some((finger, control)), Some((item, start))) = (self.held, self.shot_hold) else { return };
-        let valid = !self.busy(ui) && !ui.keys.hidden && self.shot_item(ui, control) == Some(item);
+        let valid =
+            (!self.busy(ui) || self.editing_bar(ui)) && !ui.keys.hidden && self.shot_item(ui, control) == Some(item);
         if valid && now.saturating_duration_since(start) < SHOT_HOLD {
             return;
         }
@@ -430,13 +503,11 @@ impl Mobile {
                 return;
             }
             Previous | Next => {
-                if control == Previous && !self.second_half {
+                if control == Previous {
                     ui.shortcut.prev_page();
-                }
-                if control == Next && self.second_half {
+                } else {
                     ui.shortcut.next_page();
                 }
-                self.second_half = !self.second_half;
                 ui.keys.drain_bar(&mut ui.shortcut, world);
                 return;
             }
@@ -451,7 +522,7 @@ impl Mobile {
     }
 
     fn first_slot(&self, ui: &GameUi) -> usize {
-        ui.shortcut.page as usize * killer_ui::shortcut::SLOTS + if self.second_half { 6 } else { 0 }
+        ui.shortcut.page as usize * SLOTS
     }
 
     fn dragging(ui: &GameUi) -> bool {
@@ -463,40 +534,34 @@ impl Mobile {
             return None;
         }
         let p = pos2(cursor.0, cursor.1) * (scale / l.density);
-        let strip = Rect::from_center_size(l.dock().center(), l.shortcuts().size());
-        if !strip.contains(p) {
-            return None;
+        match l.shortcut_at(p) {
+            Some(Slot(i)) => Some(i),
+            _ => None,
         }
-        let cell = ((p.x - strip.left()) / 44.) as usize;
-        (1..=6).contains(&cell).then(|| self.first_slot(ui) % 12 + cell - 1)
     }
 
     pub fn shortcuts(&self, ctx: &Context, l: Layout, scale: f32, ui: &GameUi, list: &mut DrawList) {
-        let dragging = Self::dragging(ui);
-        if (!dragging && self.busy(ui)) || ui.keys.hidden {
+        if (self.busy(ui) && !self.editing_bar(ui)) || ui.keys.hidden {
             return;
         }
         let p = painter(ctx);
-        let strip =
-            if dragging { Rect::from_center_size(l.dock().center(), l.shortcuts().size()) } else { l.shortcuts() };
         let unit = l.density / scale;
-        for i in 0..8 {
-            let c = strip.left_center() + vec2(22. + 44. * i as f32, 0.);
+        for (button, rect) in l.shortcut_cells() {
+            let c = rect.center();
             let r = Rect::from_center_size(c, vec2(40., 40.));
-            if i == 0 || i == 7 {
-                let sign = if i == 0 { -1. } else { 1. };
+            let Slot(i) = button else {
+                let sign = if button == Previous { -1. } else { 1. };
                 plate(&p, r, 10, INK, EDGE);
                 let tip = c + vec2(sign * 4., -4.);
                 p.add(Shape::line(
                     vec![tip - vec2(sign * 6., 6.), tip, tip - vec2(sign * 6., -6.)],
                     Stroke::new(1.7, GOLD),
                 ));
-                let page = format!("{}{}", ui.shortcut.page + 1, if self.second_half { "B" } else { "A" });
-                label(&p, c + vec2(0., 10.), &page, 10., GOLD);
+                label(&p, c + vec2(0., 10.), &(ui.shortcut.page + 1).to_string(), 11., GOLD);
                 continue;
-            }
-            let index = self.first_slot(ui) + i - 1;
-            let held = self.held.is_some_and(|(_, h)| h == Slot(i - 1));
+            };
+            let index = self.first_slot(ui) + i;
+            let held = self.held.is_some_and(|(_, h)| h == button);
             if let Some(slot) = ui.shortcut.slot(index) {
                 let size = (36. * unit).round() as i32;
                 let x = (c.x * unit).round() as i32 - size / 2;
@@ -533,7 +598,7 @@ impl Mobile {
                 }
             } else {
                 plate(&p, r.shrink(2.), 6, Color::from_black_alpha(140), EDGE);
-                label(&p, c, &(index % 12 + 1).to_string(), 12., Color::from_white_alpha(160));
+                label(&p, c, &(i + 1).to_string(), 12., Color::from_white_alpha(160));
             }
         }
     }
@@ -618,12 +683,11 @@ impl Mobile {
         }
         let dock = l.dock();
         plate(&p, dock, 13, INK, EDGE);
-        let width = dock.width() / TABS.len() as f32;
         for (i, b) in TABS.into_iter().enumerate() {
-            let c = pos2(dock.left() + (i as f32 + 0.5) * width, dock.center().y);
+            let c = l.tab(i).center();
             let active = b.active(ui) || self.held.is_some_and(|(_, h)| h == b);
             if active {
-                plate(&p, Rect::from_center_size(c, vec2(width - 6., DOCK - 6.)), 9, Color::from_rgb(86, 61, 34), GOLD);
+                plate(&p, l.tab(i).shrink(3.), 9, Color::from_rgb(86, 61, 34), GOLD);
             }
             icon(&p, c - vec2(0., 7.), b, if active { IVORY } else { GOLD }, 1.);
             label(&p, c + vec2(0., 11.), b.label(), 11., IVORY);
@@ -1042,7 +1106,7 @@ mod tests {
     }
 
     fn phone() -> Layout {
-        Layout { safe: Rect::from_min_max(pos2(62., 0.), pos2(812., 381.)), density: 3. }
+        Layout { right_clear: true, safe: Rect::from_min_max(pos2(62., 0.), pos2(812., 381.)), density: 3. }
     }
 
     fn touch(p: Pos2, phase: TouchPhase) -> Touch {
@@ -1080,10 +1144,57 @@ mod tests {
     }
 
     #[test]
+    fn all_twelve_slots_and_seven_tabs_are_reachable_in_both_orientations() {
+        for (width, height, inset) in
+            [(568., 320., 0.), (667., 375., 0.), (812., 354., 44.), (874., 381., 62.), (956., 419., 62.)]
+        {
+            for right_clear in [false, true] {
+                let l = Layout {
+                    right_clear,
+                    density: 3.,
+                    safe: Rect::from_min_max(pos2(inset, 0.), pos2(width - inset, height)),
+                };
+                let screen = Rect::from_min_size(Pos2::ZERO, vec2(width, height));
+                assert!(screen.contains_rect(l.dock()));
+                if width >= 874. {
+                    assert_eq!(l.shortcuts().height(), CELL);
+                }
+                assert!(l.dock().left() > width * 0.8);
+                if !right_clear {
+                    assert!(l.dock().right() <= l.safe.right());
+                }
+                for (i, tab) in TABS.iter().enumerate() {
+                    let rect = l.tab(i);
+                    assert_eq!(rect.size(), vec2(44., 44.));
+                    assert_eq!(l.hit(rect.center(), false, false), Some(*tab));
+                }
+                let mut seen = [false; SLOTS];
+                for (control, rect) in l.shortcut_cells() {
+                    assert!(screen.contains_rect(rect));
+                    assert!(!rect.intersects(l.dock()) && !rect.intersects(l.zoom()));
+                    assert_eq!(rect.size(), vec2(44., 44.));
+                    assert_eq!(l.hit(rect.center(), false, false), Some(control));
+                    assert_eq!(l.hit(rect.center(), false, true), None);
+                    for button in Button::ALL {
+                        let (center, radius) = l.action(button);
+                        assert!(rect.distance_to_pos(center) >= radius + 4.);
+                        assert!(l.zoom().distance_to_pos(center) >= radius + 4.);
+                    }
+                    if let Slot(i) = control {
+                        seen[i] = true;
+                    }
+                }
+                assert!(seen.into_iter().all(|visible| visible));
+            }
+        }
+    }
+
+    #[test]
     fn controls_are_separate_and_tappable_in_landscape() {
         for (width, height) in [(568., 320.), (620., 340.), (667., 375.), (710., 375.), (750., 381.), (1024., 748.)] {
-            let l = Layout { safe: Rect::from_min_size(Pos2::ZERO, vec2(width, height)), density: 2. };
-            assert!(l.dock().width() / TABS.len() as f32 >= 44.);
+            let l =
+                Layout { right_clear: true, safe: Rect::from_min_size(Pos2::ZERO, vec2(width, height)), density: 2. };
+            assert!(l.safe.contains_rect(l.dock()));
             assert!(l.safe.contains_rect(l.zoom()) && !l.target().intersects(l.zoom()));
             for (dx, action) in [(-22., ZoomOut), (22., ZoomIn)] {
                 let at = l.zoom().center() + vec2(dx, 0.);
@@ -1091,7 +1202,7 @@ mod tests {
                 assert_eq!(l.hit(at, false, true), None);
             }
             for (i, b) in TABS.into_iter().enumerate() {
-                let p = l.dock().left_center() + vec2(l.dock().width() / TABS.len() as f32 * (i as f32 + 0.5), 0.);
+                let p = l.tab(i).center();
                 assert_eq!(l.hit(p, false, true), Some(b));
             }
             for b in Button::ALL {
@@ -1174,8 +1285,17 @@ mod tests {
             let r = ui.desktop.window(id).unwrap().rect;
             let unit = scale / l.density;
             assert!(r.x as f32 * unit >= l.safe.left() && (r.x + r.w) as f32 * unit <= l.safe.right());
-            assert!(r.y >= 0 && (r.y + r.h) as f32 * unit < l.dock().top());
+            assert!(r.y >= 0 && (r.y + r.h) as f32 * unit <= l.panel_area(id).bottom() + unit);
+            assert!((r.x + r.w) as f32 * unit < l.dock().left());
             assert_eq!(TABS.iter().filter(|tab| tab.active(&ui)).count(), 1);
+            let editing = matches!(b, Bag | Skills);
+            assert_eq!(m.editing_bar(&ui), editing);
+            if editing {
+                assert!((r.y + r.h) as f32 * unit < l.shortcuts().top());
+                let p = l.shortcuts().right_center() - vec2(CELL / 2., 0.);
+                m.control(l, touch(p, TouchPhase::Started), true, &ui);
+                assert_eq!(m.control(l, touch(p, TouchPhase::Ended), true, &ui).1, Some(Next));
+            }
         }
         m.activate(Board, &mut ui, &world, true);
         assert!(!m.busy(&ui));
@@ -1186,14 +1306,13 @@ mod tests {
     }
 
     #[test]
-    fn dropping_an_item_on_the_second_half_registers_the_correct_game_slot() {
+    fn dragging_to_the_last_slot_registers_it_on_the_current_page() {
         let l = phone();
         let mut m = Mobile::default();
         let mut ui = fixture_ui((940, 420));
         let world = World::default();
         m.activate(Bag, &mut ui, &world, true);
         ui.shortcut.set_page(1);
-        m.second_half = true;
         ui.keys.inventory.items.push(killer_ui::inventory::InventoryItemView {
             object_id: 5,
             item_id: 1060,
@@ -1205,13 +1324,13 @@ mod tests {
         let cell = killer_ui::inventory::GRID_RECT;
         assert!(ui.keys.mouse_down(Id::INVENTORY, cell.x + 4, cell.y + 4, &mut ui.desktop));
         ui.keys.hover(None, &ui.shortcut);
-        let point = l.dock().center() - vec2(110., 0.);
+        let point = l.shortcut_cells().find(|(b, _)| *b == Slot(11)).unwrap().1.center();
         let slot = m.drop_slot(l, &ui, (point.x, point.y), l.density);
-        assert_eq!(slot, Some(6));
+        assert_eq!(slot, Some(11));
         ui.release_over(&world, slot);
         assert!(ui.keys.take_commands().iter().any(|c| matches!(
             c,
-            crate::ui_keys::UiCommand::Net(killer_world::NetCommand::ShortcutReg { slot: 18, id: 5, .. })
+            crate::ui_keys::UiCommand::Net(killer_world::NetCommand::ShortcutReg { slot: 23, id: 5, .. })
         )));
     }
 
@@ -1281,19 +1400,19 @@ mod tests {
         let status = ui.desktop.window(Id::STATUS).unwrap().rect;
         let radar = ui.desktop.window(Id::RADAR).unwrap().rect;
         assert!((status.x as f32 * unit - GAP - 14.).abs() <= 1.);
-        assert!(((radar.x + radar.w) as f32 * unit - (874. - GAP)).abs() <= 1.);
+        assert!(((radar.x + radar.w) as f32 * unit - (l.dock().left() - GAP)).abs() <= 1.);
         assert!(l.stick().x < 100.);
-        assert!(l.action(Button::Attack).0.x > 780.);
+        assert!(l.action(Button::Attack).0.x > 750.);
         assert!(l.action(Button::Pickup).0.x + 27. <= l.safe.right());
     }
 
     #[test]
-    fn shortcuts_cover_both_halves_and_wrap() {
+    fn arrows_switch_full_pages_and_wrap() {
         let mut m = Mobile::default();
         let mut ui = fixture_ui((940, 420));
         let world = World::default();
         ui.shortcut.set_page(0);
-        for (button, index) in [(Next, 6), (Next, 12), (Previous, 6), (Previous, 0), (Previous, 114), (Next, 0)] {
+        for (button, index) in [(Next, 12), (Next, 24), (Previous, 12), (Previous, 0), (Previous, 108), (Next, 0)] {
             m.activate(button, &mut ui, &world, false);
             assert_eq!(m.first_slot(&ui), index);
         }

@@ -14,6 +14,11 @@ static void attachWindow(void) {
     [window makeKeyAndVisible];
 }
 
+// Landscape safe-area insets are symmetric even with the cutout on the left.
+int killer_right_edge_clear(void) {
+    return gameScene.effectiveGeometry.interfaceOrientation == UIInterfaceOrientationLandscapeRight;
+}
+
 void killer_attach_view(void *view) {
     gameWindow = ((__bridge UIView *)view).window;
     attachWindow();
