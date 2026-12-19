@@ -341,7 +341,7 @@ addEventListener('resize', () => {
     if (started) worker.postMessage({ type: 'resize', ...viewSettings(), width: Math.max(1, Math.round(innerWidth * devicePixelRatio)), height: Math.max(1, Math.round(innerHeight * devicePixelRatio)) });
 });
 const keys = new Set();
-const movement = () => worker.postMessage({ type: 'movement', values: [keys.has('KeyW'), keys.has('KeyS'), keys.has('KeyA'), keys.has('KeyD'), keys.has('ShiftLeft') || keys.has('ShiftRight')] });
+const movement = () => worker.postMessage({ type: 'movement', values: [keys.has('KeyW'), keys.has('KeyS'), keys.has('KeyA'), keys.has('KeyD'), keys.has('ShiftLeft') || keys.has('ShiftRight'), keys.has('KeyQ'), keys.has('KeyE')] });
 const keyboard = (event, pressed) => {
     if (!ready || document.activeElement !== canvas) return;
     if (event.altKey || /^F\d+$/.test(event.key) || ['Tab','Backspace',' ','ArrowUp','ArrowDown'].includes(event.key)) event.preventDefault();

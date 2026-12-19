@@ -141,7 +141,7 @@ impl Joystick {
 }
 
 /// Walks toward `vector` (right, forward), relative to the camera: a destination 500 units ahead,
-/// resent every 250 ms or when the direction turns, and one stop when `vector` becomes `None`.
+/// resent every 250 ms or when the direction or the camera turns, and one stop when `vector` becomes `None`.
 /// The touch joystick and the WASD keys share it.
 pub fn drive_toward(vector: Option<(f32, f32)>, world: &mut killer_world::World, camera: &killer_render::camera::Camera,
     sent: &mut Option<(Instant, (f32,f32))>, ground: impl FnOnce(glam::Vec3) -> Option<f32>) -> Option<killer_world::NetCommand> {
@@ -153,14 +153,15 @@ pub fn drive_toward(vector: Option<(f32, f32)>, world: &mut killer_world::World,
         me.dest = None;
         return Some(killer_world::NetCommand::MoveTo { target: origin, origin });
     };
-    if sent.is_some_and(|(at,last)| at.elapsed() < Duration::from_millis(250) && last.0*right + last.1*forward >= 0.96) {
-        return None;
-    }
     let ahead = (camera.target-camera.eye).truncate().normalize_or_zero();
     let side = glam::Vec2::new(-ahead.y, ahead.x);
-    let mut target = from + (ahead*forward + side*right).extend(0.)*500.;
+    let heading = ahead*forward + side*right;
+    if sent.is_some_and(|(at,last)| at.elapsed() < Duration::from_millis(250) && last.0*heading.x + last.1*heading.y >= 0.96) {
+        return None;
+    }
+    let mut target = from + heading.extend(0.)*500.;
     target.z = ground(target).unwrap_or(from.z);
-    *sent = Some((Instant::now(),(right, forward)));
+    *sent = Some((Instant::now(),(heading.x, heading.y)));
     world.walk_ahead(target);
     Some(killer_world::NetCommand::MoveTo {target:target.round().as_ivec3().to_array(),origin})
 }

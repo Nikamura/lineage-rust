@@ -589,6 +589,16 @@ impl OrbitCamera {
         }
     }
 
+    /// Turns the view by `radians` around the character: positive turns right, as a drag to the right does.
+    pub fn turn(&mut self, radians: f32) {
+        if radians == 0.0 {
+            return;
+        }
+        self.default_move.moving = false;
+        self.manual_yaw = true;
+        self.yaw += radians;
+    }
+
     pub fn drag(&mut self, dx: f32, dy: f32) {
         let (yaw, pitch) = self.settings.drag_radians(dx, dy);
         if yaw != 0.0 {

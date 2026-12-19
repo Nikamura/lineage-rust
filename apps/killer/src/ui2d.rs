@@ -4589,7 +4589,7 @@ impl GameUi {
                 && !self.keys.ctrl
                 && c.is_ascii()
                 && !c.is_ascii_control()
-                && !"wasdfhWASDFH".contains(c)
+                && !"wasdfhqeWASDFHQE".contains(c)
             {
                 self.chat.focused = true;
                 self.chat.press(key);
@@ -9322,6 +9322,8 @@ pub(crate) mod tests {
         let mut ui = game_ui((1024, 768));
         ui.keys.enter_chatting = false;
         assert_eq!(ui.key(InputKey::Char('w')), KeyAction::Ignored);
+        assert_eq!(ui.key(InputKey::Char('q')), KeyAction::Ignored);
+        assert_eq!(ui.key(InputKey::Char('E')), KeyAction::Ignored);
         assert!(!ui.chat.focused);
         assert_eq!(ui.key(InputKey::Char('o')), KeyAction::Consumed);
         assert!(ui.chat.focused);

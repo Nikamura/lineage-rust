@@ -636,11 +636,13 @@ impl WebClient {
         else { self.free_camera.look(dx, dy); }
     }
 
-    pub fn movement(&mut self, forward: bool, back: bool, left: bool, right: bool, fast: bool) {
+    #[allow(clippy::too_many_arguments)]
+    pub fn movement(&mut self, forward: bool, back: bool, left: bool, right: bool, fast: bool, turn_left: bool, turn_right: bool) {
         self.movement = Movement { forward, back, left, right, fast };
         if let Some(runtime)=&mut self.runtime {
             runtime.keyboard_moving=(forward || back || left || right) && !runtime.ui.chat_focused();
             runtime.walk_keys=self.movement;
+            runtime.turn_keys=f32::from(u8::from(turn_right))-f32::from(u8::from(turn_left));
         }
     }
 
@@ -734,8 +736,10 @@ impl WebClient {
         if repeat || !pressed {lparam |= 1 << 30;}
         if !pressed {lparam |= 1 << 31;}
         if runtime.ui.hook_key(msg,vk,lparam,&runtime.world) {return;}
+        // Q and E turn the camera in the browser (`movement`) instead of running the client's zoom binds.
+        let turn_key=matches!(vk,0x51|0x45);
         if !pressed {
-            if !runtime.ui.chat_focused() {runtime.key_bind(vk,false);}
+            if !runtime.ui.chat_focused() && !turn_key {runtime.key_bind(vk,false);}
             return;
         }
         if alt {runtime.key_bind(vk,true);return;}
@@ -748,7 +752,7 @@ impl WebClient {
             _=>text.chars().next().filter(|_|text.chars().count()==1).map(|c|if matches!(c,'\n'|'\r') {InputKey::Enter} else {InputKey::Char(c)}),
         };
         let action=key.map_or(crate::ui2d::KeyAction::Ignored,|key|runtime.ui.key(key));
-        if action==crate::ui2d::KeyAction::Ignored {runtime.key_bind(vk,true);}
+        if action==crate::ui2d::KeyAction::Ignored && !turn_key {runtime.key_bind(vk,true);}
         runtime.action(action);
     }
 
