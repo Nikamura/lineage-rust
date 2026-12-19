@@ -1,5 +1,6 @@
 mod app;
 mod camera;
+mod cctv;
 mod cursor;
 mod download;
 mod characters;
@@ -119,6 +120,9 @@ struct Args {
     demo_crowd: usize,
     #[arg(long, conflicts_with = "tile")]
     lobby: Option<String>,
+    /// Headless camera mode: a JSON camera list (see `cctv.rs`); logs in with KILLER_ACCOUNT/KILLER_PASSWORD.
+    #[arg(long, env = "KILLER_CCTV", conflicts_with_all = ["tile", "lobby"])]
+    cctv: Option<PathBuf>,
 }
 
 #[cfg(target_os = "ios")]
@@ -170,6 +174,15 @@ fn run(args: Args, event_loop: Result<EventLoop<()>, winit::error::EventLoopErro
     };
     let mut app =
         app::App::new(args.client, args.tile, args.hour, args.screenshot, args.demo, args.demo_crowd, lobby_demo);
+    if let Some(path) = &args.cctv {
+        match cctv::Config::load(path) {
+            Ok(config) => app.configure_cctv(config),
+            Err(e) => {
+                eprintln!("erro: {e}");
+                std::process::exit(2);
+            }
+        }
+    }
     app.adopt_detected_chronicle();
     let hud = args.hud.as_deref();
     #[cfg(target_os = "ios")]

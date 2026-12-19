@@ -2875,6 +2875,7 @@ dependencies = [
  "killer-bot-script",
  "killer-ui",
  "killer-world",
+ "l2-dat",
  "l2-net",
  "serde",
  "toml 0.8.23",

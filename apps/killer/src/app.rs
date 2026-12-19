@@ -291,6 +291,8 @@ pub struct App {
     material_clock: Instant,
     fps: f32,
     screenshot: Option<PathBuf>,
+    /// Headless camera mode (`--cctv`): logs in, observes each camera and writes stills.
+    cctv: Option<crate::cctv::Cctv>,
     interface: Option<crate::lobby_h5::InterfaceKind>,
     hud_h5: Option<crate::hud_h5::H5Hud>,
     capture: Option<PathBuf>,
@@ -464,6 +466,7 @@ impl App {
             material_clock: Instant::now(),
             fps: 0.0,
             screenshot,
+            cctv: None,
             interface: None,
             hud_h5: None,
             capture: None,
@@ -1025,6 +1028,28 @@ impl App {
             };
             if self.disconnect_pending && matches!(event, NetEvent::Closed | NetEvent::Error(_)) {
                 return;
+            }
+            if let Some(cctv) = &self.cctv {
+                let lost = match &event {
+                    NetEvent::Error(why) => Some(why.clone()),
+                    NetEvent::LoginRefused { text, .. } | NetEvent::LoginBlocked { text, .. } => Some(text.clone()),
+                    NetEvent::Closed | NetEvent::Session(SessionEvent::ServerClosed) => Some("closed".into()),
+                    NetEvent::ServerList(servers) if servers.is_empty() => Some("no game server listed".into()),
+                    NetEvent::Session(SessionEvent::Characters(list)) if list.is_empty() => Some("the camera account has no character".into()),
+                    _ => None,
+                };
+                if let Some(why) = lost {
+                    cctv.connection_lost(&why);
+                }
+                match &event {
+                    NetEvent::Notice(_) => {
+                        self.send(NetCommand::NoticeAnswer(true));
+                        continue;
+                    }
+                    NetEvent::ServerList(servers) => self.send(NetCommand::ChooseServer(servers[0].id)),
+                    NetEvent::Session(SessionEvent::Characters(_)) if self.screen != Screen::World => self.select(0),
+                    _ => {}
+                }
             }
             let screen = next_screen(self.screen, &event);
             match event {
@@ -2072,6 +2097,13 @@ impl App {
 
     fn advance_neighbours(&mut self) {
         if self.pending.is_some() {
+            return;
+        }
+        // The camera mode frames town squares in the middle of their tile; neighbours only cost memory.
+        if self.cctv.is_some() {
+            if let Some(view) = self.world_view.as_mut() {
+                view.neighbours.jobs.clear();
+            }
             return;
         }
         let Some(me) = self.world.me.as_ref().map(|me| me.position) else { return };
@@ -3683,6 +3715,60 @@ impl App {
         if self.modern_hud.preferences.enabled { self.hud=HudMode::Hidden; }
     }
 
+    pub fn configure_cctv(&mut self, config: crate::cctv::Config) {
+        self.cctv = Some(crate::cctv::Cctv::new(config));
+        self.hud = HudMode::Hidden;
+    }
+
+    /// Drives the camera mode once per rendered frame: login, `.cctv` moves and the fixed lens.
+    fn cctv_step(&mut self) {
+        let Some(cctv) = self.cctv.as_mut() else { return };
+        let ready = self.stage.is_some() && self.tables.is_some() && self.game_ui.is_some() && self.net.is_none();
+        if let Some((account, password)) = cctv.login(ready) {
+            let config = match std::env::var("KILLER_HOST") {
+                Ok(host) => ServerConfig { host, port: std::env::var("KILLER_PORT").ok().and_then(|port| port.parse().ok()).unwrap_or(2106) },
+                Err(_) => ServerConfig::load(),
+            };
+            self.connect(config, account, password);
+            return;
+        }
+        let in_world = self.screen == Screen::World && self.world_view.is_some() && self.pending.is_none();
+        let loading = self.pending.is_some()
+            || self.neighbour_pending.is_some()
+            || self.world_view.as_ref().is_some_and(|view| view.neighbours.running.is_some() || !view.neighbours.jobs.is_empty())
+            || self.cache.has_pending();
+        let status = crate::cctv::Status {
+            in_world,
+            me: self.world.me.as_ref().map(|me| me.position),
+            observing: self.world.observer.player_observer_mode && self.world.observer.teleport_loc.is_none(),
+            loading,
+        };
+        let action = cctv.step(status);
+        let lens = cctv.lens();
+        if let Some(view) = self.world_view.as_mut() {
+            // Stills show no names: the website keeps players anonymous.
+            view.display.hide_names = true;
+            match lens {
+                Some(lens) => {
+                    view.free = lens;
+                    view.use_free = true;
+                }
+                None => view.use_free = false,
+            }
+        }
+        self.cctv_action(action);
+    }
+
+    fn cctv_action(&mut self, action: Option<crate::cctv::Action>) {
+        match action {
+            Some(crate::cctv::Action::Say(text)) => {
+                log::info!("cctv: {text}");
+                self.send(NetCommand::Say { text, kind: 0, target: String::new() });
+            }
+            None => {}
+        }
+    }
+
     pub fn configure_download(&mut self, url: Option<String>, token: Option<String>) {
         let Some(url) = url.filter(|url| !url.trim().is_empty()) else { return };
         self.download = Some(crate::download::Download::start(url.clone(), token.clone(), self.client_root.clone()));
@@ -3734,6 +3820,7 @@ impl App {
             self.poll_lobby();
         }
         self.poll_characters();
+        self.cctv_step();
         self.profile.lap("poll", Instant::now());
         let dt = self.tick();
         let held = self.binds.hold(dt);
@@ -3907,6 +3994,8 @@ impl App {
         let lobby_c4 = Self::c4_ready(self.screen, self.modern_hud.preferences.enabled, self.tables.is_some(), self.game_ui.is_some(), self.lobby.view.is_some())
             && !xdat_interface;
         match (in_world, &self.game_ui) {
+            // The camera mode shows only the world.
+            _ if self.cctv.is_some() => stage.renderer.clear_ui(),
             (_, Some(ui)) if xdat_interface && (in_world || self.screen == Screen::World) => {
                 match open_uploader(&mut self.uploader, &self.client_root) {
                     Ok(client) => {
@@ -4263,6 +4352,10 @@ impl App {
                 self.capture = Some(path);
             }
         }
+        let mut cctv_action = None;
+        if let Some(cctv) = self.cctv.as_mut().filter(|cctv| cctv.wants_capture()) {
+            cctv_action = cctv.captured(size, stage.gpu.read_back(&surface.texture).map_err(|e| e.to_string()));
+        }
         if let Some(path) = self.capture.take() {
             match stage.gpu.read_back(&surface.texture).and_then(|rgba| save_capture(&path, size, &rgba)) {
                 Ok(()) => log::info!("captura em {} ({:.0} fps)", path.display(), self.fps),
@@ -4282,6 +4375,7 @@ impl App {
         let mut quit = false;
         self.run_lobby_commands(lobby_commands, &mut quit);
         self.quit |= quit;
+        self.cctv_action(cctv_action);
     }
 }
 
@@ -4291,9 +4385,14 @@ impl ApplicationHandler for App {
             return;
         }
         let size = client_viewport(&self.client_root);
-        self.start_maximized = saved_maximized(&self.client_root);
+        // The camera mode renders exactly its configured pixels, whatever the display scale.
+        let inner: winit::dpi::Size = match &self.cctv {
+            Some(cctv) => winit::dpi::PhysicalSize::new(cctv.size().0, cctv.size().1).into(),
+            None => size.into(),
+        };
+        self.start_maximized = self.cctv.is_none() && saved_maximized(&self.client_root);
         // UIKit already shows the launch screen. Avoid creating a second fullscreen window.
-        if !cfg!(target_os = "ios") {
+        if !cfg!(target_os = "ios") && self.cctv.is_none() {
             self.splash = crate::splash::Splash::open(event_loop, &self.client_root);
         }
         log::info!("splash: {} em {:?} depois do início", if self.splash.is_some() { "aberta" } else { "não aberta" }, self.started.elapsed());
@@ -4303,7 +4402,7 @@ impl ApplicationHandler for App {
             // Maximizing a hidden window would show it over the splash, so that waits for the splash to close.
             Window::default_attributes()
                 .with_title("Lineage II")
-                .with_inner_size(size)
+                .with_inner_size(inner)
                 .with_visible(self.splash.is_none())
                 .with_maximized(self.start_maximized && self.splash.is_none())
         };
@@ -4515,6 +4614,26 @@ impl ApplicationHandler for App {
             for event in self.touches.tick(Instant::now()) {
                 self.dispatch(event);
             }
+        }
+        if let Some(cctv) = self.cctv.as_mut() {
+            // Render only while a camera is being prepared; between rounds just keep the connection read.
+            let now = Instant::now();
+            if cctv.wants_frame(now) {
+                if let Some(stage) = &self.stage {
+                    stage.window.request_redraw();
+                }
+            } else if self.stage.is_some() {
+                self.poll_net();
+                if let Some(cctv) = self.cctv.as_mut()
+                    && let Some(action) = cctv.idle()
+                {
+                    self.cctv_action(Some(action));
+                }
+            }
+            if let Some(cctv) = &self.cctv {
+                _event_loop.set_control_flow(winit::event_loop::ControlFlow::WaitUntil(cctv.next_wake(Instant::now())));
+            }
+            return;
         }
         if let Some(stage) = &self.stage {
             stage.window.request_redraw();
