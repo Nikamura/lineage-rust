@@ -23,7 +23,11 @@ impl Gpu {
         let surface = instance.create_surface(window.clone()).map_err(|e| RenderError::Device(e.to_string()))?;
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions { compatible_surface: Some(&surface), ..Default::default() })).map_err(|_| RenderError::NoAdapter)?;
         let required_features = adapter.features() & (wgpu::Features::TEXTURE_COMPRESSION_BC | wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES);
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor { required_features, ..Default::default() })).map_err(|e| RenderError::Device(e.to_string()))?;
+        // The iOS simulator advertises 15 inter-stage variables, one below wgpu's default.
+        let mut required_limits = wgpu::Limits::default();
+        required_limits.max_inter_stage_shader_variables =
+            required_limits.max_inter_stage_shader_variables.min(adapter.limits().max_inter_stage_shader_variables);
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor { required_features, required_limits, ..Default::default() })).map_err(|e| RenderError::Device(e.to_string()))?;
         let caps = surface.get_capabilities(&adapter);
         let format = caps.formats.iter().copied().find(|f| f.is_srgb()).unwrap_or(caps.formats[0]);
         let size = surface_size(&window);

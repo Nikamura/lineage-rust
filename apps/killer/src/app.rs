@@ -4242,7 +4242,10 @@ impl ApplicationHandler for App {
         }
         let size = client_viewport(&self.client_root);
         self.start_maximized = saved_maximized(&self.client_root);
-        self.splash = crate::splash::Splash::open(event_loop, &self.client_root);
+        // UIKit already shows the launch screen. Avoid creating a second fullscreen window.
+        if !cfg!(target_os = "ios") {
+            self.splash = crate::splash::Splash::open(event_loop, &self.client_root);
+        }
         log::info!("splash: {} em {:?} depois do início", if self.splash.is_some() { "aberta" } else { "não aberta" }, self.started.elapsed());
         let attributes = if cfg!(any(target_os = "ios", target_os = "android")) {
             Window::default_attributes().with_title("Lineage II").with_fullscreen(Some(winit::window::Fullscreen::Borderless(None)))
