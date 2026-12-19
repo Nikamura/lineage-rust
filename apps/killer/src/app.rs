@@ -4320,6 +4320,20 @@ impl ApplicationHandler for App {
                 return;
             }
         };
+        #[cfg(target_os = "ios")]
+        {
+            use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+            unsafe extern "C" {
+                fn killer_attach_view(view: *mut std::ffi::c_void);
+            }
+            if let Ok(handle) = window.window_handle()
+                && let RawWindowHandle::UiKit(handle) = handle.as_raw()
+            {
+                // SAFETY: resumed runs on UIKit's main thread. The window owns
+                // this UIView and the bridge keeps only a weak window reference.
+                unsafe { killer_attach_view(handle.ui_view.as_ptr()) };
+            }
+        }
         self.game_cursors = killer_assets::client::Client::open(&self.client_root).ok()
             .and_then(|mut client| client.read_system_file("nwindow.dll").ok())
             .and_then(|bytes| killer_assets::cursor::load(&bytes))

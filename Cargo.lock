@@ -2813,6 +2813,7 @@ dependencies = [
  "alto",
  "android_logger",
  "arboard",
+ "cc",
  "clap",
  "egui",
  "egui-wgpu",

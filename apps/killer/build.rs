@@ -8,6 +8,19 @@ fn git(args: &[&str]) -> Option<String> {
 }
 
 fn main() {
+    // Link the scene delegate into the iOS executable, not the Android cdylib.
+    #[cfg(target_os = "macos")]
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("ios") {
+        println!("cargo:rerun-if-changed=ios/SceneDelegate.m");
+        let objects = cc::Build::new()
+            .file("ios/SceneDelegate.m")
+            .flag("-fobjc-arc")
+            .env("IPHONEOS_DEPLOYMENT_TARGET", "16.0")
+            .compile_intermediates();
+        for object in objects {
+            println!("cargo:rustc-link-arg-bin=killer={}", object.display());
+        }
+    }
     println!("cargo:rerun-if-changed=build.rs");
     for path in ["HEAD"].into_iter().chain(git(&["symbolic-ref", "-q", "HEAD"]).as_deref()) {
         if let Some(file) = git(&["rev-parse", "--git-path", path]) {

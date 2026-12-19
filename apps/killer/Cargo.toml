@@ -14,6 +14,9 @@ crate-type = ["cdylib"]
 name = "killer"
 path = "src/main.rs"
 
+[target.'cfg(target_os = "macos")'.build-dependencies]
+cc = "1"
+
 [dependencies]
 killer-platform = { path = "../../crates/killer-platform" }
 killer-assets = { path = "../../crates/killer-assets" }
