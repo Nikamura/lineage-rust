@@ -22,6 +22,7 @@ pub mod composite_box;
 pub mod count_spin;
 pub mod calc;
 pub mod class_icon;
+pub mod classes;
 pub mod chat;
 pub mod chat_line;
 pub mod text_capture;

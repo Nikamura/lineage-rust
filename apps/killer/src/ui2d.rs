@@ -546,7 +546,7 @@ pub fn party_view(world: &World, tables: Option<&DatTables>) -> PartyView {
         .map(|m| PartyMemberView {
             object_id: m.object_id,
             name: m.name.clone(),
-            class_name: crate::lobby::classes::known_class_name(m.class_id),
+            class_id: m.class_id,
             cp: (m.cp, m.max_cp),
             hp: (m.hp, m.max_hp),
             mp: (m.mp, m.max_mp),
@@ -4233,7 +4233,7 @@ impl GameUi {
                 .map(|i| PartyMemberView {
                     object_id: i,
                     name: String::new(),
-                    class_name: None,
+                    class_id: -1,
                     cp: (0, 0),
                     hp: (0, 0),
                     mp: (0, 0),
@@ -6714,10 +6714,10 @@ pub(crate) mod tests {
         let views = world_views(&world, Some(&tables), Instant::now());
         assert_eq!(views.party.members.len(), 2);
         assert!(views.party.members[0].leader && !views.party.members[1].leader);
-        assert_eq!(views.party.members[0].class_name, Some("Human Fighter"));
-        assert_eq!(views.party.members[1].class_name, Some("Prophet"));
+        assert_eq!(views.party.members[0].class_id, 0);
+        assert_eq!(views.party.members[1].class_id, 17);
         world.party.members[1].class_id = 98;
-        assert_eq!(party_view(&world, None).members[1].class_name, Some("Hierophant"));
+        assert_eq!(party_view(&world, None).members[1].class_id, 98);
         assert_eq!(
             views.party.members[1].buffs,
             vec![BuffIcon { skill_id: 1069, level: 1, icon: Some("icon.skill1069".into()), remaining: Some(10), debuff: true, ..Default::default() }]

@@ -1,4 +1,5 @@
 use crate::abnormal::{BuffIcon, DEBUFF_OVERLAY, SKILL_ICON_TEXELS};
+use crate::classes::known_class_name;
 use crate::color::{BUTTON_TEXT, TEXT};
 use crate::draw::DrawList;
 use crate::font::BitmapFont;
@@ -25,7 +26,7 @@ pub const BUFF_BUTTON_DOWN: &str = "L2UI_CH3.PartyWnd.party_buffbutton_down";
 pub const BUFF_BUTTON_RECT: Rect = Rect::new(1, 7, 11, 13);
 pub const BUFF_BUTTON_TOOLTIP_SYSSTRING: u32 = 881;
 pub const LEADER_ICON: &str = "L2UI_CH3.PartyWnd.party_leadericon";
-pub const STYLE_ICON: &str = "L2UI_CH3.PartyWnd.party_styleicon1";
+const CLASS_ICON_SIZE: i32 = 11;
 pub const LEADER_ICON_RECT: Rect = Rect::new(4, 8, 11, 11);
 pub const LEADER_ICON_NAME_GAP: f32 = 11.0;
 
@@ -59,7 +60,7 @@ pub const CLICK_RIGHT_INSET: i32 = 10;
 pub struct PartyMemberView {
     pub object_id: i32,
     pub name: String,
-    pub class_name: Option<&'static str>,
+    pub class_id: i32,
     pub cp: (i32, i32),
     pub hp: (i32, i32),
     pub mp: (i32, i32),
@@ -133,7 +134,7 @@ pub const CLASS_GROUPS: [(i32, i32); 89] = [
 
 impl PartyMemberView {
     fn leader_x(&self, width: i32, font: &BitmapFont) -> i32 {
-        if self.class_name.is_some() {
+        if known_class_name(self.class_id).is_some() {
             LEADER_ICON_RECT.x
         } else {
             leader_icon_x(width, font.measure(&ellipsize(&self.name, width, font)) as i32)
@@ -216,13 +217,18 @@ fn paint_member(
     if member.name.is_empty() {
         return;
     }
-    if let Some(class) = member.class_name {
-        // Keep the full class visible, even with a long character name.
+    if let Some(class) = known_class_name(member.class_id)
+        && let Some(icon) = crate::class_icon::texture(member.class_id)
+    {
+        // Reserve the icon and full class label before fitting the player name.
         let left = if member.leader { LEADER_ICON_RECT.x + LEADER_ICON_RECT.w + 2 } else { BAR_X };
-        let right = w - BAR_RIGHT_INSET;
+        let right = BAR_X + w - BAR_RIGHT_INSET;
         let class_x = right - font.measure(class) as i32;
-        let name = ellipsize(&member.name, class_x - left - 6, font);
+        let size = CLASS_ICON_SIZE;
+        let icon_x = class_x - size - 2;
+        let name = ellipsize(&member.name, icon_x - left - 4, font);
         list.draw_text(x + left, y + NAME_Y, TEXT, &name, font);
+        list.draw_texture(x + icon_x, y + NAME_Y, size, size, 0, 0, size, size, icon, 1.0);
         list.draw_text(x + class_x, y + NAME_Y, BUTTON_TEXT, class, font);
     } else {
         let name = ellipsize(&member.name, w, font);
@@ -296,7 +302,7 @@ mod tests {
         PartyMemberView {
             object_id: id,
             name: name.into(),
-            class_name: None,
+            class_id: -1,
             cp: (50, 100),
             hp: (300, 600),
             mp: (45, 90),
@@ -363,8 +369,8 @@ mod tests {
         let font = font();
         let mut view = party(2);
         view.members[0].name = "LongPlayerName".into();
-        view.members[0].class_name = Some("Elemental Summoner");
-        view.members[1].class_name = Some("Prophet");
+        view.members[0].class_id = 28;
+        view.members[1].class_id = 17;
         view.show_buffs = true;
         for width in [PARTY_WIDTH, PARTY_MAX_WIDTH] {
             let mut list = DrawList::default();
@@ -375,9 +381,14 @@ mod tests {
             assert_eq!(runs[0].text.ends_with(".."), width == PARTY_WIDTH);
             assert_eq!(runs[1].text, "Elemental Summoner");
             assert_eq!(runs[3].text, "Prophet");
-            for row in runs.chunks_exact(2) {
-                assert!(row[0].rect[0] + row[0].rect[2] + 6.0 <= row[1].rect[0]);
-                assert_eq!(row[1].rect[0] + row[1].rect[2], (width - BAR_RIGHT_INSET) as f32);
+            for (row, group) in runs.chunks_exact(2).zip([6, 5]) {
+                let icons = with_texture(&list.quads, crate::class_icon::ICON_TEXTURES[group]);
+                assert_eq!(icons.len(), 1);
+                let icon = icons[0];
+                assert_eq!((icon.y, icon.w, icon.h), (row[1].rect[1], 11.0, 11.0));
+                assert!(row[0].rect[0] + row[0].rect[2] + 4.0 <= icon.x);
+                assert_eq!(icon.x + icon.w + 2.0, row[1].rect[0]);
+                assert_eq!(row[1].rect[0] + row[1].rect[2], (BAR_X + width - BAR_RIGHT_INSET) as f32);
             }
             let leader = with_texture(&list.quads, LEADER_ICON)[0];
             assert!(leader.x + leader.w <= runs[0].rect[0]);
@@ -472,7 +483,9 @@ mod tests {
         {
             assert!(known.contains(&texture.to_lowercase()), "textura desconhecida {texture}");
         }
-        assert!(known.contains(&STYLE_ICON.to_lowercase()));
+        for icon in crate::class_icon::ICON_TEXTURES {
+            assert!(known.contains(&icon.to_lowercase()));
+        }
     }
 
     #[test]

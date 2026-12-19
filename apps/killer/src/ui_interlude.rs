@@ -1555,7 +1555,7 @@ mod tests {
             members: vec![killer_ui::party::PartyMemberView {
                 object_id: 7,
                 name: "Luzal".into(),
-                class_name: Some("Spellsinger"),
+                class_id: 27,
                 cp: (1, 2),
                 hp: (3, 4),
                 mp: (5, 6),

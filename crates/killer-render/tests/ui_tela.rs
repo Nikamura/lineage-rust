@@ -352,10 +352,10 @@ fn captures_the_party_window_with_the_client_textures() {
     let (width, height) = PARTY_CANVAS;
     let Ok(mut headless) = Headless::new(width, height) else { return };
     let font = small_font(&mut client);
-    let member = |client: &mut Client, id, name: &str, leader, hp| PartyMemberView {
+    let member = |client: &mut Client, id, name: &str, class_id, leader, hp| PartyMemberView {
         object_id: id,
         name: name.into(),
-        class_name: Some(match id { 7 => "Spellsinger", 8 => "Prophet", _ => "Elemental Summoner" }),
+        class_id,
         cp: (80, 100),
         hp: (hp, 600),
         mp: (45, 90),
@@ -367,9 +367,9 @@ fn captures_the_party_window_with_the_client_textures() {
     };
     let view = PartyView {
         members: vec![
-            member(&mut client, 7, "Luzal", true, 300),
-            member(&mut client, 8, "Kain", false, 120),
-            member(&mut client, 9, "Sylph", false, 600),
+            member(&mut client, 7, "Luzal", 27, true, 300),
+            member(&mut client, 8, "Kain", 17, false, 120),
+            member(&mut client, 9, "Sylph", 28, false, 600),
         ],
         show_buffs: true,
         loot_rule: 0,
