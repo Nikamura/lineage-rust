@@ -14,9 +14,23 @@ static void attachWindow(void) {
     [window makeKeyAndVisible];
 }
 
-// Landscape safe-area insets are symmetric even with the cutout on the left.
-int killer_right_edge_clear(void) {
-    return gameScene.effectiveGeometry.interfaceOrientation == UIInterfaceOrientationLandscapeRight;
+// Keep this layout in sync with mobile::WindowInsets. Use window coordinates
+// directly, before winit converts the safe rectangle to screen coordinates.
+typedef struct {
+    float side;
+    float top;
+    float bottom;
+    int rightClear;
+} KillerWindowInsets;
+
+KillerWindowInsets killer_window_insets(void) {
+    UIEdgeInsets insets = gameWindow.safeAreaInsets;
+    return (KillerWindowInsets) {
+        .side = MAX(insets.left, insets.right),
+        .top = insets.top,
+        .bottom = insets.bottom,
+        .rightClear = gameScene.effectiveGeometry.interfaceOrientation == UIInterfaceOrientationLandscapeRight,
+    };
 }
 
 void killer_attach_view(void *view) {

@@ -28,6 +28,15 @@ const ON: Color = Color::from_rgb(112, 242, 174);
 const SHOT_HOLD: Duration = Duration::from_millis(450);
 const GAP: f32 = 8.;
 
+#[repr(C)]
+#[derive(Default)]
+struct WindowInsets {
+    side: f32,
+    top: f32,
+    bottom: f32,
+    right_clear: i32,
+}
+
 #[derive(Clone, Copy)]
 pub struct Layout {
     pub safe: Rect,
@@ -38,27 +47,30 @@ pub struct Layout {
 impl Layout {
     pub fn from_window(window: &Window) -> Self {
         let density = window.scale_factor() as f32;
-        // winit exposes the safe frame as inner_size on iOS. The full Metal
-        // surface stays edge-to-edge behind it. Landscape side insets match.
-        let full = window.outer_size();
-        let inner = window.inner_size();
-        let inset = full.width.saturating_sub(inner.width) as f32 / (2. * density);
+        let full = window.outer_size().to_logical::<f32>(density as f64);
         #[cfg(target_os = "ios")]
-        let right_clear = {
+        let insets = {
             unsafe extern "C" {
-                fn killer_right_edge_clear() -> i32;
+                fn killer_window_insets() -> WindowInsets;
             }
             // SAFETY: Layout is constructed on the UIKit event thread.
-            unsafe { killer_right_edge_clear() != 0 }
+            unsafe { killer_window_insets() }
         };
         #[cfg(not(target_os = "ios"))]
-        let right_clear = false;
+        let insets = WindowInsets::default();
+        Self::from_surface(full.width, full.height, density, insets)
+    }
+
+    fn from_surface(width: f32, height: f32, density: f32, insets: WindowInsets) -> Self {
+        // A landscape scene can still report portrait insets (62 above and
+        // 34 below on a 17 Pro). The cutout belongs on the short edge.
+        let portrait_insets = width > height && insets.side == 0. && insets.top > 0.;
+        let side = if portrait_insets { insets.top } else { insets.side };
+        // Reserve at most the landscape home indicator on a full-screen phone.
+        let bottom = if width > height { insets.bottom.min(21.) } else { insets.bottom };
         Self {
-            right_clear,
-            safe: Rect::from_min_max(
-                pos2(inset, 0.),
-                pos2(full.width as f32 / density - inset, inner.height as f32 / density),
-            ),
+            right_clear: insets.right_clear != 0,
+            safe: Rect::from_min_max(pos2(side, 0.), pos2(width - side, height - bottom)),
             density,
         }
     }
@@ -90,12 +102,14 @@ impl Layout {
         let right = if self.right_clear { self.safe.right() + self.safe.left() } else { self.safe.right() };
         Rect::from_center_size(
             pos2(right - GAP - CELL / 2., self.safe.center().y),
-            vec2(CELL, CELL * TABS.len() as f32),
+            vec2(CELL, (CELL * TABS.len() as f32).min(self.safe.height() - GAP)),
         )
     }
 
     fn tab(self, index: usize) -> Rect {
-        Rect::from_min_size(self.dock().min + vec2(0., CELL * index as f32), vec2(CELL, CELL))
+        let dock = self.dock();
+        let height = dock.height() / TABS.len() as f32;
+        Rect::from_min_size(dock.min + vec2(0., height * index as f32), vec2(CELL, height))
     }
 
     fn panel_area(self, id: Id) -> Rect {
@@ -153,7 +167,15 @@ impl Layout {
         match b {
             Button::Attack => (base, 37.),
             Button::Target => (base - if wrapped { vec2(0., 76.) } else { vec2(77., 0.) }, 27.),
-            Button::Pickup => (base - if wrapped { vec2(65., 76.) } else { vec2(0., 75.) }, 27.),
+            Button::Pickup => {
+                let mut center = base - if wrapped { vec2(65., 76.) } else { vec2(0., 75.) };
+                // On short viewports keep the entire Loot hit area clear of zoom.
+                let zoom = self.zoom();
+                if zoom.distance_to_pos(center) < 31. {
+                    center.x = zoom.left() - 31. - GAP;
+                }
+                (center, 27.)
+            }
         }
     }
 
@@ -1144,10 +1166,35 @@ mod tests {
     }
 
     #[test]
+    fn landscape_bar_tracks_the_surface_even_with_portrait_insets() {
+        for (side, top, bottom) in [(62., 0., 21.), (0., 62., 34.), (62., 0., 96.)] {
+            for right_clear in [0, 1] {
+                let l = Layout::from_surface(874., 402., 3., WindowInsets { side, top, bottom, right_clear });
+                assert_eq!(l.safe, phone().safe);
+                assert_eq!(l.shortcuts().bottom(), 377.);
+                assert_eq!(l.shortcuts().height(), CELL);
+                let (loot, radius) = l.action(Button::Pickup);
+                assert!(l.zoom().distance_to_pos(loot) >= radius + 4.);
+                assert_eq!(l.hit(loot, false, false), Some(Action(Button::Pickup)));
+                let last = l.shortcuts().right_center() - vec2(CELL * 1.5, 0.);
+                assert_eq!(l.hit(last, false, false), Some(Slot(11)));
+                assert_eq!(l.hit(last - vec2(0., 75.), false, false).filter(|b| matches!(b, Slot(_))), None);
+            }
+        }
+        let plain = Layout::from_surface(667., 375., 2., WindowInsets::default());
+        assert_eq!(plain.shortcuts().bottom(), 371.);
+    }
+
+    #[test]
     fn all_twelve_slots_and_seven_tabs_are_reachable_in_both_orientations() {
-        for (width, height, inset) in
-            [(568., 320., 0.), (667., 375., 0.), (812., 354., 44.), (874., 381., 62.), (956., 419., 62.)]
-        {
+        for (width, height, inset) in [
+            (568., 320., 0.),
+            (667., 375., 0.),
+            (812., 354., 44.),
+            (874., 306., 0.),
+            (874., 381., 62.),
+            (956., 419., 62.),
+        ] {
             for right_clear in [false, true] {
                 let l = Layout {
                     right_clear,
@@ -1165,7 +1212,9 @@ mod tests {
                 }
                 for (i, tab) in TABS.iter().enumerate() {
                     let rect = l.tab(i);
-                    assert_eq!(rect.size(), vec2(44., 44.));
+                    assert_eq!(rect.width(), CELL);
+                    assert!(rect.height() >= 42. && rect.height() <= CELL);
+                    assert!(l.dock().expand(0.01).contains_rect(rect));
                     assert_eq!(l.hit(rect.center(), false, false), Some(*tab));
                 }
                 let mut seen = [false; SLOTS];
