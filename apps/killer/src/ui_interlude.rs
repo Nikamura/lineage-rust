@@ -437,10 +437,14 @@ impl InterludeUi {
             .map(|(id, name)| (*id, xdat.window(name), *name))
             .chain(nested.iter().map(|(id, window)| (*id, Some(*window), window.base.name.as_str())));
         for (id, window, name) in windows {
+            // The shared party painter sizes the name and active class together.
+            if id == WindowId::PARTY_STATUS {
+                continue;
+            }
             // Use the Rust handlers on iOS. The scripted tab contents and nested
             // shortcut bar have independent desktop anchors and hit regions.
             if touch_layout && matches!(id, WindowId::MAIN | WindowId::SHORTCUT | WindowId::CHAT
-                | WindowId::SYSTEM_MSG | WindowId::INVENTORY | WindowId::TARGET | WindowId::PARTY_STATUS) {
+                | WindowId::SYSTEM_MSG | WindowId::INVENTORY | WindowId::TARGET) {
                 continue;
             }
             let Some(window) = window else {
@@ -1551,6 +1555,7 @@ mod tests {
             members: vec![killer_ui::party::PartyMemberView {
                 object_id: 7,
                 name: "Luzal".into(),
+                class_name: Some("Spellsinger"),
                 cp: (1, 2),
                 hp: (3, 4),
                 mp: (5, 6),

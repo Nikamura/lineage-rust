@@ -355,6 +355,7 @@ fn captures_the_party_window_with_the_client_textures() {
     let member = |client: &mut Client, id, name: &str, leader, hp| PartyMemberView {
         object_id: id,
         name: name.into(),
+        class_name: Some(match id { 7 => "Spellsinger", 8 => "Prophet", _ => "Elemental Summoner" }),
         cp: (80, 100),
         hp: (hp, 600),
         mp: (45, 90),

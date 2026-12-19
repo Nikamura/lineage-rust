@@ -90,11 +90,12 @@ pub const CLASS_NAMES: [(i32, &str); 89] = [
     (118, "Maestro"),
 ];
 
+pub fn known_class_name(class_id: i32) -> Option<&'static str> {
+    CLASS_NAMES.iter().find(|(id, _)| *id == class_id).map(|(_, name)| *name)
+}
+
 pub fn class_name(class_id: i32) -> String {
-    CLASS_NAMES
-        .iter()
-        .find(|(id, _)| *id == class_id)
-        .map_or_else(|| format!("Class {class_id}"), |(_, name)| name.to_string())
+    known_class_name(class_id).map_or_else(|| format!("Class {class_id}"), str::to_owned)
 }
 
 #[cfg(test)]

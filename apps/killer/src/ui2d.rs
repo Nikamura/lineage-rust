@@ -546,6 +546,7 @@ pub fn party_view(world: &World, tables: Option<&DatTables>) -> PartyView {
         .map(|m| PartyMemberView {
             object_id: m.object_id,
             name: m.name.clone(),
+            class_name: crate::lobby::classes::known_class_name(m.class_id),
             cp: (m.cp, m.max_cp),
             hp: (m.hp, m.max_hp),
             mp: (m.mp, m.max_mp),
@@ -1773,14 +1774,11 @@ impl GameUi {
         if let Some(window) = self.desktop.window_mut(WindowId::RESTART_MENU) {
             window.visible = views.restart.is_some();
         }
-        let interlude_hud = self.interlude.as_ref().is_some_and(|interlude| interlude.enabled);
         if let Some(window) = self.desktop.window_mut(WindowId::PARTY_STATUS) {
             let height = views.party.height();
             window.visible = height > 0;
-            if !interlude_hud || self.touch_layout {
-                window.rect.h = height;
-                window.grip = party::grip(height);
-            }
+            window.rect.h = height;
+            window.grip = party::grip(height);
         }
         let abnormal_interlude = self.interlude.as_ref().filter(|interlude| interlude.enabled).map(|interlude| interlude.abnormal_size(&views.abnormal));
         if let Some(window) = self.desktop.window_mut(WindowId::ABNORMAL_STATUS) {
@@ -4235,6 +4233,7 @@ impl GameUi {
                 .map(|i| PartyMemberView {
                     object_id: i,
                     name: String::new(),
+                    class_name: None,
                     cp: (0, 0),
                     hp: (0, 0),
                     mp: (0, 0),
@@ -6710,10 +6709,15 @@ pub(crate) mod tests {
         };
         world.party.leader_id = 7;
         world.party.members = vec![member(7, "Luzal"), member(8, "Kain")];
+        world.party.members[1].class_id = 17;
         world.party.spelled.insert(8, vec![PartyBuff { skill_id: 1069, level: 1, duration: 10 }]);
         let views = world_views(&world, Some(&tables), Instant::now());
         assert_eq!(views.party.members.len(), 2);
         assert!(views.party.members[0].leader && !views.party.members[1].leader);
+        assert_eq!(views.party.members[0].class_name, Some("Human Fighter"));
+        assert_eq!(views.party.members[1].class_name, Some("Prophet"));
+        world.party.members[1].class_id = 98;
+        assert_eq!(party_view(&world, None).members[1].class_name, Some("Hierophant"));
         assert_eq!(
             views.party.members[1].buffs,
             vec![BuffIcon { skill_id: 1069, level: 1, icon: Some("icon.skill1069".into()), remaining: Some(10), debuff: true, ..Default::default() }]
@@ -6726,12 +6730,12 @@ pub(crate) mod tests {
         );
         let list = ui.frame(&world, &[], &[], None, &views);
         let leader = with_texture(&list.quads, killer_ui::party::LEADER_ICON);
-        assert_eq!((leader.len(), leader[0].x, leader[0].y), (1, 12.0 + killer_ui::party::leader_icon_x(160, ui.small.measure("Luzal") as i32) as f32, 149.0));
+        assert_eq!((leader.len(), leader[0].x, leader[0].y), (1, 16.0, 149.0));
         ui.keys.sysstrings.insert(489, "Loot".into());
         ui.keys.sysstrings.insert(487, "Finders".into());
         ui.keys.sysstrings.insert(798, "Random".into());
         ui.party_cache.loot_rule = 2;
-        ui.mouse_move(66 + 5, 141 + 8 + 5);
+        ui.mouse_move(16 + 5, 141 + 8 + 5);
         let rule = killer_ui::party::LOOT_RULE_SYSSTRINGS[ui.party_cache.loot_rule as usize];
         assert_eq!(rule, 798);
         assert_eq!(ui.keys.tooltip.as_ref().map(|t| t.name.as_str()), Some("Loot : Random"));

@@ -1,5 +1,5 @@
 use crate::abnormal::{BuffIcon, DEBUFF_OVERLAY, SKILL_ICON_TEXELS};
-use crate::color::TEXT;
+use crate::color::{BUTTON_TEXT, TEXT};
 use crate::draw::DrawList;
 use crate::font::BitmapFont;
 use crate::frame::{FrameCtrl, FrameMode};
@@ -59,6 +59,7 @@ pub const CLICK_RIGHT_INSET: i32 = 10;
 pub struct PartyMemberView {
     pub object_id: i32,
     pub name: String,
+    pub class_name: Option<&'static str>,
     pub cp: (i32, i32),
     pub hp: (i32, i32),
     pub mp: (i32, i32),
@@ -130,13 +131,22 @@ pub const CLASS_GROUPS: [(i32, i32); 89] = [
     (118, 9),
 ];
 
+impl PartyMemberView {
+    fn leader_x(&self, width: i32, font: &BitmapFont) -> i32 {
+        if self.class_name.is_some() {
+            LEADER_ICON_RECT.x
+        } else {
+            leader_icon_x(width, font.measure(&ellipsize(&self.name, width, font)) as i32)
+        }
+    }
+}
+
 impl PartyView {
     pub fn leader_icon_at(&self, x: i32, y: i32, width: i32, font: &BitmapFont) -> bool {
         let w = self.size(width).0;
         let Some(index) = self.members.iter().position(|member| member.leader && !member.name.is_empty()) else { return false };
         let Some(cell) = self.cell(index.min(MAX_MEMBERS - 1), w) else { return false };
-        let name_width = font.measure(&ellipsize(&self.members[index].name, cell.w, font)) as i32;
-        let lx = cell.x + leader_icon_x(cell.w, name_width);
+        let lx = cell.x + self.members[index].leader_x(cell.w, font);
         let Rect { y: ly, w: lw, h: lh, .. } = LEADER_ICON_RECT;
         Rect::new(lx, cell.y + ly, lw, lh).contains(x, y)
     }
@@ -200,14 +210,24 @@ fn paint_member(
     );
     if member.leader && !member.name.is_empty() {
         let Rect { y: ly, w: lw, h: lh, .. } = LEADER_ICON_RECT;
-        let lx = leader_icon_x(w, font.measure(&ellipsize(&member.name, w, font)) as i32);
+        let lx = member.leader_x(w, font);
         list.draw_texture(x + lx, y + ly, lw, lh, 0, 0, lw, lh, LEADER_ICON, 1.0);
     }
     if member.name.is_empty() {
         return;
     }
-    let name = ellipsize(&member.name, w, font);
-    list.draw_text(x + w / 2 - font.measure(&name) as i32 / 2, y + NAME_Y, TEXT, &name, font);
+    if let Some(class) = member.class_name {
+        // Keep the full class visible, even with a long character name.
+        let left = if member.leader { LEADER_ICON_RECT.x + LEADER_ICON_RECT.w + 2 } else { BAR_X };
+        let right = w - BAR_RIGHT_INSET;
+        let class_x = right - font.measure(class) as i32;
+        let name = ellipsize(&member.name, class_x - left - 6, font);
+        list.draw_text(x + left, y + NAME_Y, TEXT, &name, font);
+        list.draw_text(x + class_x, y + NAME_Y, BUTTON_TEXT, class, font);
+    } else {
+        let name = ellipsize(&member.name, w, font);
+        list.draw_text(x + w / 2 - font.measure(&name) as i32 / 2, y + NAME_Y, TEXT, &name, font);
+    }
     let bar_w = w - BAR_RIGHT_INSET;
     paint_bar(list, x + BAR_X, y + CP_BAR_Y, bar_w, CP_BAR_BACK, CP_BAR, fill_width(member.cp, bar_w));
     paint_bar(list, x + BAR_X, y + HP_BAR_Y, bar_w, HP_BAR_BACK, HP_BAR, fill_width(member.hp, bar_w));
@@ -276,6 +296,7 @@ mod tests {
         PartyMemberView {
             object_id: id,
             name: name.into(),
+            class_name: None,
             cp: (50, 100),
             hp: (300, 600),
             mp: (45, 90),
@@ -335,6 +356,36 @@ mod tests {
         assert_eq!(leader_icon_x(160, 40), 49);
         assert!(painted(&PartyView::default()).is_empty());
         assert_eq!(party(9).size(PARTY_WIDTH).1, 368);
+    }
+
+    #[test]
+    fn class_and_leader_fit_beside_long_names_without_moving_the_bars() {
+        let font = font();
+        let mut view = party(2);
+        view.members[0].name = "LongPlayerName".into();
+        view.members[0].class_name = Some("Elemental Summoner");
+        view.members[1].class_name = Some("Prophet");
+        view.show_buffs = true;
+        for width in [PARTY_WIDTH, PARTY_MAX_WIDTH] {
+            let mut list = DrawList::default();
+            list.capture_text = true;
+            paint_party(&mut list, 0, 0, width, &view, &font, 1.0);
+            let runs = &list.text_runs;
+            assert_eq!(runs.len(), 4);
+            assert_eq!(runs[0].text.ends_with(".."), width == PARTY_WIDTH);
+            assert_eq!(runs[1].text, "Elemental Summoner");
+            assert_eq!(runs[3].text, "Prophet");
+            for row in runs.chunks_exact(2) {
+                assert!(row[0].rect[0] + row[0].rect[2] + 6.0 <= row[1].rect[0]);
+                assert_eq!(row[1].rect[0] + row[1].rect[2], (width - BAR_RIGHT_INSET) as f32);
+            }
+            let leader = with_texture(&list.quads, LEADER_ICON)[0];
+            assert!(leader.x + leader.w <= runs[0].rect[0]);
+            assert!(view.leader_icon_at(leader.x as i32, leader.y as i32, width, &font));
+            assert!(!view.leader_icon_at(runs[0].rect[0] as i32, NAME_Y, width, &font));
+            assert_eq!(with_texture(&list.quads, CP_BAR)[0].y, CP_BAR_Y as f32);
+            assert_eq!(with_texture(&list.quads, "Icon.skill1204")[0].x, (width + 1) as f32);
+        }
     }
 
     #[test]
