@@ -46,11 +46,23 @@ fn default_pacing() -> u64 {
     ORIGINAL_CLIENT_GAP_MS
 }
 
+fn default_chronicle() -> String {
+    "c4".to_owned()
+}
+
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ServerSection {
     pub host: String,
     pub port: u16,
+    #[serde(default = "default_chronicle")]
+    pub chronicle: String,
+}
+
+impl ServerSection {
+    pub fn parsed_chronicle(&self) -> l2_dat::Chronicle {
+        l2_dat::Chronicle::parse(&self.chronicle).unwrap_or(l2_dat::Chronicle::C4)
+    }
 }
 
 impl Profile {
@@ -68,6 +80,9 @@ impl Profile {
         let invalid = |text: &str| Err(ProfileError::Invalid(text.to_owned()));
         if self.account.trim().is_empty() {
             return invalid("a conta não pode ser vazia");
+        }
+        if l2_dat::Chronicle::parse(&self.server.chronicle).is_none() {
+            return invalid("crônica inválida (use c4, interlude ou highfive)");
         }
         let options = &self.options;
         let percents = [

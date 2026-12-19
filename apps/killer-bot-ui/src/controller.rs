@@ -21,7 +21,15 @@ use std::time::{Duration, Instant};
 pub type Connector = Box<dyn Fn(&Profile, String) -> Box<dyn Transport> + Send>;
 
 pub fn network_connector() -> Connector {
-    Box::new(|profile, password| Box::new(NetTransport::connect(profile.server.host.clone(), profile.server.port, profile.account.clone(), password)))
+    Box::new(|profile, password| {
+        Box::new(NetTransport::connect_for(
+            profile.server.parsed_chronicle(),
+            profile.server.host.clone(),
+            profile.server.port,
+            profile.account.clone(),
+            password,
+        ))
+    })
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq)]
@@ -33,7 +41,7 @@ pub enum Command {
     Say { channel: String, text: String },
     SelectSession { id: u32 },
     CloseSession { id: u32 },
-    AddAccount { host: String, port: u16, account: String, password: String, character: String, remember: bool },
+    AddAccount { host: String, port: u16, #[serde(default)] chronicle: String, account: String, password: String, character: String, remember: bool },
     ConnectSaved { label: String },
     ForgetSaved { label: String },
     RetryData,
@@ -211,7 +219,7 @@ impl Controller {
                 }
             }
             Command::CloseSession { id } => self.close(id),
-            Command::AddAccount { host, port, account, password, character, remember } => self.add(host, port, account, password, character, remember),
+            Command::AddAccount { host, port, chronicle, account, password, character, remember } => self.add(host, port, chronicle, account, password, character, remember),
             Command::ConnectSaved { label } => self.connect_saved(&label),
             Command::ForgetSaved { label } => self.forget_saved(&label),
             Command::CreateCharacter { name, race, female, mage, hair_style, hair_color, face } => match create_char::build(&name, create_char::Choice { race, female, mage, hair_style, hair_color, face }) {
@@ -612,12 +620,13 @@ impl Controller {
         })
     }
 
-    fn add(&mut self, host: String, port: u16, account: String, password: String, character: String, remember: bool) {
+    fn add(&mut self, host: String, port: u16, chronicle: String, account: String, password: String, character: String, remember: bool) {
         if host.trim().is_empty() || account.trim().is_empty() || password.is_empty() {
             self.status = "preencha servidor, conta e senha".to_owned();
             return;
         }
-        let text = format!("account = {:?}\ncharacter = {:?}\n[server]\nhost = {:?}\nport = {port}\n", account.trim(), character.trim(), host.trim());
+        let chronicle = if chronicle.trim().is_empty() { "c4" } else { chronicle.trim() };
+        let text = format!("account = {:?}\ncharacter = {:?}\n[server]\nhost = {:?}\nport = {port}\nchronicle = {:?}\n", account.trim(), character.trim(), host.trim(), chronicle);
         let profile = match Profile::parse(&text) {
             Ok(profile) => profile,
             Err(error) => {
@@ -873,7 +882,7 @@ mod tests {
     }
 
     fn add(controller: &mut Controller, account: &str) {
-        controller.apply(Command::AddAccount { host: "127.0.0.1".into(), port: 2106, account: account.into(), password: "x".into(), character: "Wender".into(), remember: false });
+        controller.apply(Command::AddAccount { host: "127.0.0.1".into(), port: 2106, chronicle: "c4".into(), account: account.into(), password: "x".into(), character: "Wender".into(), remember: false });
     }
 
     #[test]
@@ -897,7 +906,7 @@ mod tests {
     #[test]
     fn a_bad_host_reports_the_problem_without_creating_a_session() {
         let mut controller = controller();
-        controller.apply(Command::AddAccount { host: String::new(), port: 2106, account: "a".into(), password: "x".into(), character: String::new(), remember: false });
+        controller.apply(Command::AddAccount { host: String::new(), port: 2106, chronicle: "c4".into(), account: "a".into(), password: "x".into(), character: String::new(), remember: false });
         let frame = controller.frame();
         assert!(frame.sessions.is_empty());
         assert!(!frame.status.is_empty());
@@ -935,7 +944,7 @@ mod tests {
     fn a_remembered_account_is_saved_without_the_password_and_connects_again() {
         let dir = scratch("saved");
         let mut controller = Controller::new(Box::new(|_, _| Box::new(FakeTransport::default())), Box::new(MemoryStore::default()), Some(dir.clone()), None);
-        controller.apply(Command::AddAccount { host: "h".into(), port: 2106, account: "conta".into(), password: "senha-secreta".into(), character: String::new(), remember: true });
+        controller.apply(Command::AddAccount { host: "h".into(), port: 2106, chronicle: "c4".into(), account: "conta".into(), password: "senha-secreta".into(), character: String::new(), remember: true });
         let frame = controller.frame();
         assert_eq!(frame.saved.len(), 1);
         assert!(frame.saved[0].has_password && frame.saved[0].online);
@@ -973,7 +982,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("conta.toml"), "account = \"conta\"\ncharacter = \"\"\n[server]\nhost = \"h\"\nport = 1\n").unwrap();
         let mut controller = Controller::new(Box::new(|_, _| Box::new(FakeTransport::default())), Box::new(UntouchableStore), Some(dir.clone()), None);
-        controller.apply(Command::AddAccount { host: "h".into(), port: 2106, account: "outra".into(), password: "senha".into(), character: String::new(), remember: false });
+        controller.apply(Command::AddAccount { host: "h".into(), port: 2106, chronicle: "c4".into(), account: "outra".into(), password: "senha".into(), character: String::new(), remember: false });
         assert_eq!(controller.frame().sessions.len(), 1);
         assert_eq!(controller.frame().saved.len(), 1);
         let _ = std::fs::remove_dir_all(&dir);
@@ -995,7 +1004,7 @@ mod tests {
     fn options_from_the_page_are_validated_applied_and_saved_with_the_account() {
         let dir = scratch("options");
         let mut controller = Controller::new(Box::new(|_, _| Box::new(FakeTransport::default())), Box::new(MemoryStore::default()), Some(dir.clone()), None);
-        controller.apply(Command::AddAccount { host: "h".into(), port: 2106, account: "conta".into(), password: "x".into(), character: String::new(), remember: true });
+        controller.apply(Command::AddAccount { host: "h".into(), port: 2106, chronicle: "c4".into(), account: "conta".into(), password: "x".into(), character: String::new(), remember: true });
         let mut options = serde_json::to_value(killer_bot_core::options::BotOptions::default()).unwrap();
         options["follow"]["distance"] = serde_json::json!(222.0);
         controller.apply(Command::SetOptions { options: options.clone(), save: true });
@@ -1051,7 +1060,7 @@ mod tests {
             None,
             None,
         );
-        controller.apply(Command::AddAccount { host: "h".into(), port: 1, account: "conta".into(), password: "x".into(), character: String::new(), remember: false });
+        controller.apply(Command::AddAccount { host: "h".into(), port: 1, chronicle: "c4".into(), account: "conta".into(), password: "x".into(), character: String::new(), remember: false });
         controller.tick();
         let frame = controller.frame();
         assert_eq!(frame.screen, "characters");
@@ -1073,7 +1082,7 @@ mod tests {
             None,
             None,
         );
-        controller.apply(Command::AddAccount { host: "h".into(), port: 1, account: "conta".into(), password: "x".into(), character: "Wender".into(), remember: false });
+        controller.apply(Command::AddAccount { host: "h".into(), port: 1, chronicle: "c4".into(), account: "conta".into(), password: "x".into(), character: "Wender".into(), remember: false });
         controller.tick();
         controller
     }
@@ -1120,7 +1129,7 @@ mod tests {
             None,
             None,
         );
-        controller.apply(Command::AddAccount { host: "h".into(), port: 1, account: "conta".into(), password: "x".into(), character: "Wender".into(), remember: false });
+        controller.apply(Command::AddAccount { host: "h".into(), port: 1, chronicle: "c4".into(), account: "conta".into(), password: "x".into(), character: "Wender".into(), remember: false });
         controller.tick();
         let frame = controller.frame();
         let chat = &frame.world.as_ref().unwrap().chat;
@@ -1194,7 +1203,7 @@ mod tests {
             None,
             None,
         );
-        controller.apply(Command::AddAccount { host: "h".into(), port: 1, account: "conta".into(), password: "x".into(), character: "Wender".into(), remember: false });
+        controller.apply(Command::AddAccount { host: "h".into(), port: 1, chronicle: "c4".into(), account: "conta".into(), password: "x".into(), character: "Wender".into(), remember: false });
         controller.tick();
         controller.apply(Command::RunScript { text: "while true\n  use_skill 1204\n  print \"buff enviado\"\n  wait 200\nend\n".into() });
         for _ in 0..60 {

@@ -774,7 +774,17 @@ pub fn spawn_choosing_for(
 }
 
 pub fn spawn_tapped(host: String, port: u16, account: String, password: String) -> NetHandle {
-    spawn_inner(l2_dat::Chronicle::C4, host, port, account, password, true, true)
+    spawn_tapped_for(l2_dat::Chronicle::C4, host, port, account, password)
+}
+
+pub fn spawn_tapped_for(
+    chronicle: l2_dat::Chronicle,
+    host: String,
+    port: u16,
+    account: String,
+    password: String,
+) -> NetHandle {
+    spawn_inner(chronicle, host, port, account, password, true, true)
 }
 
 fn spawn_inner(

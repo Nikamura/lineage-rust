@@ -9,6 +9,7 @@ license.workspace = true
 killer-bot-script = { path = "../killer-bot-script" }
 killer-world = { path = "../killer-world" }
 killer-ui = { path = "../killer-ui" }
+l2-dat = { path = "../l2-dat" }
 l2-net = { path = "../l2-net" }
 serde = { version = "1", features = ["derive"] }
 toml = "0.8"

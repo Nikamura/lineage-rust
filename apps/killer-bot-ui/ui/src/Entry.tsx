@@ -7,17 +7,18 @@ import type { Command, Frame, Saved } from "./model";
 const KEY = "unkbot.last";
 const DEFAULT_HOST = "server.l2killer.com";
 const DEFAULT_PORT = "2106";
+const DEFAULT_CHRONICLE = "interlude";
 
-type Last = { host: string; port: string; account: string; character: string };
+type Last = { host: string; port: string; chronicle: string; account: string; character: string };
 
 function load(): Last {
   try {
     const raw = window.localStorage.getItem(KEY);
-    if (raw) return { host: DEFAULT_HOST, port: DEFAULT_PORT, account: "", character: "", ...JSON.parse(raw) };
+    if (raw) return { host: DEFAULT_HOST, port: DEFAULT_PORT, chronicle: DEFAULT_CHRONICLE, account: "", character: "", ...JSON.parse(raw) };
   } catch {
-    return { host: DEFAULT_HOST, port: DEFAULT_PORT, account: "", character: "" };
+    return { host: DEFAULT_HOST, port: DEFAULT_PORT, chronicle: DEFAULT_CHRONICLE, account: "", character: "" };
   }
-  return { host: DEFAULT_HOST, port: DEFAULT_PORT, account: "", character: "" };
+  return { host: DEFAULT_HOST, port: DEFAULT_PORT, chronicle: DEFAULT_CHRONICLE, account: "", character: "" };
 }
 
 function save(value: Last) {
@@ -43,7 +44,7 @@ export function AccountForm({ status, saved: accounts, send, onDone }: { status:
           event.preventDefault();
           if (!ready) return;
           save(saved);
-          send({ type: "addAccount", host: saved.host.trim(), port: Number(saved.port), account: saved.account.trim(), password, character: "", remember });
+          send({ type: "addAccount", host: saved.host.trim(), port: Number(saved.port), chronicle: saved.chronicle, account: saved.account.trim(), password, character: "", remember });
           setPassword("");
           onDone();
         }}
@@ -85,6 +86,14 @@ export function AccountForm({ status, saved: accounts, send, onDone }: { status:
             <label className="form-row">
               <span>{t("Porta")}</span>
               <input value={saved.port} inputMode="numeric" onChange={(event) => setSaved({ ...saved, port: event.target.value.replace(/\D/g, "") })} />
+            </label>
+            <label className="form-row">
+              <span>Chronicle</span>
+              <select value={saved.chronicle} onChange={(event) => setSaved({ ...saved, chronicle: event.target.value })}>
+                <option value="interlude">Interlude (C6)</option>
+                <option value="c4">C4</option>
+                <option value="highfive">High Five</option>
+              </select>
             </label>
           </div>
         </details>

@@ -45,7 +45,7 @@ fn one(node: &Node, object_id: i32) -> HtmlNode {
         Node::Font { color, children } => HtmlNode::Font { color: color.map(|argb| hex(argb.0)), children: convert(children, object_id) },
         Node::Link { action: raw, children } => HtmlNode::Link { action: action(raw, object_id), children: convert(children, object_id) },
         Node::Center(children) => HtmlNode::Center { children: convert(children, object_id) },
-        Node::Table { width, rows } => HtmlNode::Table { width: *width, rows: rows.iter().map(|row| row.iter().map(|cell: &Cell| HtmlCell { width: cell.width, children: convert(&cell.children, object_id) }).collect()).collect() },
+        Node::Table { width, rows, .. } => HtmlNode::Table { width: *width, rows: rows.iter().map(|row| row.iter().map(|cell: &Cell| HtmlCell { width: cell.width, children: convert(&cell.children, object_id) }).collect()).collect() },
         Node::Img { src, width, height } => HtmlNode::Img { src: src.clone(), width: *width, height: *height },
         Node::Button { value, action: raw, width, height, .. } => HtmlNode::Button { value: value.clone(), action: action(raw, object_id), width: *width, height: *height },
         Node::Edit { var, width, height, multi } => HtmlNode::Edit { var: var.clone(), width: *width, height: *height, multi: *multi },

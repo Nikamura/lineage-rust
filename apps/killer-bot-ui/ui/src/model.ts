@@ -264,7 +264,7 @@ export type Command =
   | { type: "say"; channel: ChatChannel; text: string }
   | { type: "selectSession"; id: number }
   | { type: "closeSession"; id: number }
-  | { type: "addAccount"; host: string; port: number; account: string; password: string; character: string; remember: boolean }
+  | { type: "addAccount"; host: string; port: number; chronicle?: string; account: string; password: string; character: string; remember: boolean }
   | { type: "connectSaved"; label: string }
   | { type: "forgetSaved"; label: string }
   | { type: "retryData" }
