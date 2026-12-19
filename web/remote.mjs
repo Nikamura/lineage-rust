@@ -28,3 +28,11 @@ export async function loadRemoteClient(base,fetcher=fetch) {
     }
     return entries;
 }
+
+// iPadOS can request a desktop site and identify as a Mac. Keep the choice
+// independent of the HUD so a keyboard or trackpad doesn't change storage.
+export function streamAssets(nav,search) {
+    return /iPhone|iPad|iPod/.test(nav.userAgent) ||
+        (nav.platform==='MacIntel' && nav.maxTouchPoints>1) ||
+        new URLSearchParams(search).get('stream')==='1';
+}

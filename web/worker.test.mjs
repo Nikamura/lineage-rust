@@ -135,3 +135,16 @@ test('events that arrive while the client is busy wait until it is free',()=>{
     assert.deepEqual(Array.from(state.before),['busy']);
     assert.deepEqual(Array.from(state.order),['busy','pointer']);
 });
+
+test('streamed world entry skips prepared files without a cache warning',async()=>{
+    const {state,messages,run}=worker();
+    await run(`
+        client.finish_world=(scene,trace)=>{state.direct=scene===undefined && trace===undefined;return '{"entered":true}';};
+        client.loading_stats=()=>"{}";
+        loadWorld("23_24");
+    `);
+    assert.equal(state.direct,true);
+    assert.equal(messages.some(message=>message.type==='warning'),false);
+    assert.equal(messages.some(message=>message.type==='entered'),true);
+    assert.equal(run('loading'),false);
+});

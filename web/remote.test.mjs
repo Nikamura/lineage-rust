@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {encodePath,remoteEntries,loadRemoteClient} from './remote.mjs';
+import {encodePath,remoteEntries,loadRemoteClient,streamAssets} from './remote.mjs';
 
 const manifest={files:[
     {path:'system/L2.ini',size:10,sha256:'aa'},
@@ -33,4 +33,15 @@ test('o cliente remoto exige system e o mapa do lobby',async()=>{
     await assert.rejects(loadRemoteClient('https://cdn.test',partial));
     const missing=async()=>({ok:false,status:403});
     await assert.rejects(loadRemoteClient('https://cdn.test',missing),/HTTP 403/);
+});
+
+test('Apple mobile browsers stream hosted files regardless of the HUD choice',()=>{
+    for (const userAgent of ['Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X)','Mozilla/5.0 (iPad; CPU OS 17_0)']) {
+        assert.equal(streamAssets({userAgent},'?ui=desktop'),true);
+    }
+    const mac={platform:'MacIntel',userAgent:'Mozilla/5.0 (Macintosh; Intel Mac OS X)'};
+    assert.equal(streamAssets({...mac,maxTouchPoints:5},''),true);
+    assert.equal(streamAssets({...mac,maxTouchPoints:0},'?ui=mobile'),false);
+    assert.equal(streamAssets(mac,'?stream=1&ui=mobile'),true);
+    assert.equal(streamAssets({platform:'Linux',userAgent:'Android',maxTouchPoints:5},''),false);
 });

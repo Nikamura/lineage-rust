@@ -1,5 +1,5 @@
 import {savedFolder,rememberFolder,allowFolder,folderFiles,folderFile} from './folder.mjs';
-import {loadRemoteClient} from './remote.mjs';
+import {loadRemoteClient,streamAssets} from './remote.mjs';
 import {prefetch,discardStale,openCache,learnPaths,wantedFiles} from './prefetch.mjs';
 import {upgrade} from './upgrade.mjs';
 import {config} from './config.mjs';
@@ -85,14 +85,17 @@ const audio=new BrowserAudio({available:value=>worker.postMessage({type:'audioAv
 audio.bindGestures(document);
 notice.querySelector('button').addEventListener('click',()=>{notice.hidden=true;canvas.focus();});
 
-function start(files,trusted=false) {
+let hosted=false;
+function start(files,trusted=false,streaming=false) {
     if (started) return;
     if (!navigator.gpu || !canvas.transferControlToOffscreen) {
+        hideLoading(false);
         status.hidden = false;
         status.textContent = 'This browser must support WebGPU and OffscreenCanvas. Use an up-to-date Chrome or Edge over HTTPS or localhost.';
         return;
     }
     started = true;
+    hosted=trusted;
     welcome.hidden = true;
     status.hidden = true;
     if (!loading) showLoading(LOBBY_STAGES);
@@ -114,7 +117,7 @@ function start(files,trusted=false) {
         safe.style.cssText='position:fixed;visibility:hidden;pointer-events:none;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)';
         document.body.append(safe);
     }
-    worker.postMessage({ type: 'start', ...viewSettings(), canvas: surface, files, trusted, mode, crowd, varied, scale: devicePixelRatio, preferences, settings, chronicle, gateway:document.querySelector('#gateway').value }, [surface]);
+    worker.postMessage({ type: 'start', ...viewSettings(), canvas: surface, files, trusted, streaming, mode, crowd, varied, scale: devicePixelRatio, preferences, settings, chronicle, gateway:document.querySelector('#gateway').value }, [surface]);
 }
 
 let remoteStats=null;
@@ -127,6 +130,17 @@ function requestOpened(delay) {
     openedTimer=setTimeout(()=>worker.postMessage({type:'openedRequest'}),delay);
 }
 async function refreshStale({paths=[],all=false}) {
+    if (hosted) {
+        if (all) worker.postMessage({type:'refreshAll',files:null});
+        warn('A cached game file could not be read. ');
+        const link=document.createElement('a');
+        const url=new URL(location.href);
+        url.searchParams.set('stream','1');
+        link.href=url.href;
+        link.textContent='Restart with direct downloads';
+        notice.querySelector('span').append(link);
+        return;
+    }
     if (!openedHandle) {
         if (all) worker.postMessage({type:'refreshAll',files:null});
         warn('Client files changed on disk after they were opened. Reload the page and choose the folder again.');
@@ -236,7 +250,9 @@ worker.addEventListener('message', ({ data }) => {
             return;
         }
         status.hidden = engineReady && data.type!=='error';
-        status.textContent = data.text;
+        status.textContent = data.type==='error' && /No suitable graphics adapter/i.test(data.text)
+            ? 'WebGPU could not start on this device. Try the iPhone app or a computer with WebGPU enabled.'
+            : data.text;
         if (data.type === 'error') {worker.terminate();console.error(data.text);}
     }
 });
@@ -279,7 +295,10 @@ play.addEventListener('click', async () => {
     showLoading(LOBBY_STAGES);
     stageEvent('begin','folder','reading the file list');
     try {
-        const cacheReady = openCache();
+        // Streaming keeps every entry as a URL and byte length. Never turn
+        // downloads into File snapshots or start the background upgrade.
+        const streaming=streamAssets(navigator,location.search);
+        const cacheReady = streaming ? Promise.resolve(null) : openCache();
         const [entries, cache, preload] = await Promise.all([loadRemoteClient(config.clientUrl), cacheReady, cacheReady.then(opened => opened ? preloadList() : null)]);
         stageEvent('complete','folder',`${entries.length} files`);
         let files = entries;
@@ -292,12 +311,11 @@ play.addEventListener('click', async () => {
             if (result.failures.length) console.warn('Files still remote',result.failures);
             discardStale(entries, cache).catch(() => {});
         }
-        pendingUpgrade=()=>{
-            if (!cache || !config.backgroundMB) return;
+        if (cache && config.backgroundMB) pendingUpgrade=()=>{
             upgrade(files,{cache,budgetBytes:config.backgroundMB*1048576,send:(name,file)=>worker.postMessage({type:'upgrade',name,file}),progress:p=>{upgraded=p;}})
                 .then(result=>console.info('Background download',JSON.stringify(result)));
         };
-        start(files,true);
+        start(files,true,streaming);
     } catch (error) {
         hideLoading(false);
         status.hidden = false;

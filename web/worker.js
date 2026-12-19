@@ -158,7 +158,7 @@ async function loadWorld(tile) {
     let prepared;
     try {
         stage('begin','world-prepare');
-        try {prepared=await preparation.run(tile,client.settings());}
+        try {prepared=await preparation?.run(tile,client.settings());}
         catch (error) {
             if (epoch!==loadEpoch || failed) return;
             if (staleError(error) && await refreshAll()) {
@@ -211,7 +211,7 @@ async function start(data) {
     try {client.restore_settings(data.settings || '{}');}
     catch {postMessage({type:'warning',text:'The saved settings are invalid. Using the original files for this session.'});}
     if (data.files) {
-        status('Reading the local client files…');
+        status(data.trusted?'Opening game files…':'Reading the local client files…');
         stage('begin','mount');
         const mounted=client.mount_files(data.files);
         stage('complete','mount',`${mounted} files`);
@@ -225,14 +225,18 @@ async function start(data) {
         catch (error) {postMessage({type:'warning',text:`Cursor: ${error.message || error}`});}
         mountedFiles=data.files;
         preparationArgs=[version,status,stats=>postMessage({...stats,type:'preparationStats'}),Boolean(data.trusted)];
-        preparation=new Preparation(mountedFiles,...preparationArgs);
-        setInterval(reportStale,1000);
+        // A prepared map is itself a disk-backed File from a second
+        // worker. In streaming mode build it directly in the engine.
+        if (!data.streaming) {
+            preparation=new Preparation(mountedFiles,...preparationArgs);
+            setInterval(reportStale,1000);
+        }
         client.enable_background_loading();
         if (data.mode==='demo') {
             status('Loading Giran preview…');
             if (data.crowd) client.set_demo_crowd(data.crowd,Boolean(data.varied));
             let prepared;
-            try {prepared=await preparation.run('22_22',client.settings());}
+            try {prepared=await preparation?.run('22_22',client.settings());}
             catch (error) {postMessage({type:'warning',text:`Cache unavailable: ${error.message}`});}
             await settled();
             if (prepared) client.load_prepared_tile('22_22',prepared.scene,prepared.trace);
@@ -242,7 +246,7 @@ async function start(data) {
             status('Preparing lobby…');
             stage('begin','prepare');
             let prepared;
-            try {prepared=await preparation.run('lobby',client.settings());}
+            try {prepared=await preparation?.run('lobby',client.settings());}
             catch (error) {postMessage({type:'warning',text:`Lobby cache unavailable: ${error.message}`});}
             await settled();
             stage('complete','prepare',prepared?(prepared.hit?'warm cache':'cold cache'):'no cache');
