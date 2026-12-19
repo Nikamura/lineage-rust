@@ -249,6 +249,41 @@ mod tests {
     }
 
     #[test]
+    fn oblique_dungeon_panels_cover_the_bsp_but_do_not_show_through_it() {
+        let Ok(mut gpu) = Headless::new(192, 128) else { return };
+        // The Apostate arch uses different triangulations for the wall and its backing.
+        let at = vec3(-20209.0, -248288.0, -8042.0);
+        let wall = |kind, color, size, offset| {
+            let mut vertices = quad_vertices(color, [0.0; 2]);
+            for v in &mut vertices {
+                v.position = (at + vec3(v.position[0] * size, offset, v.position[2] * size)).to_array();
+            }
+            let mut draw = draw_of(vertices, kind, false, "", 0);
+            if kind == DrawKind::Bsp {
+                draw.indices = vec![0, 1, 3, 1, 2, 3];
+            }
+            draw
+        };
+        let shell = wall(DrawKind::Bsp, [0.0, 1.0, 0.0, 1.0], 10.0, 0.0);
+        let panel = |offset| wall(DrawKind::StaticMesh, [1.0, 0.0, 0.0, 1.0], 7.5, offset);
+        for yaw in [-0.12, 0.02, 0.16] {
+            let eye = at + vec3(-11.0, -812.0, 6.0);
+            let camera = Camera {
+                eye, target: eye + vec3(yaw, 1.0, -0.025) * 812.0, fov_x_deg: 60.0, near: 10.0, far: 60000.0,
+            };
+            let mut render = |draws| {
+                gpu.upload(&Scene { zones: vec![unlit_zone()], draws, ..Default::default() }, &mut White);
+                gpu.render(&camera, &noon()).unwrap()
+            };
+            let surface = render(vec![shell.clone()]);
+            let visible = render(vec![panel(0.0)]);
+            assert_ne!(surface, visible);
+            assert!(render(vec![shell.clone(), panel(0.0)]) == visible, "backing visible at yaw {yaw}");
+            assert!(render(vec![shell.clone(), panel(1.0)]) == surface, "occluded panel visible at yaw {yaw}");
+        }
+    }
+
+    #[test]
     fn a_scene_far_from_the_origin_is_drawn_like_the_same_scene_at_it() {
         let Ok(mut gpu) = Headless::new(64, 64) else { return };
         let grid = |v: f32| (v * 64.0).round() / 64.0;

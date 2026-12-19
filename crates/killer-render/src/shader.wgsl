@@ -9,6 +9,15 @@ struct VertexInput {
 fn static_vertex(input: VertexInput) -> VertexOutput {
     var out: VertexOutput;
     out.clip = world_to_clip(input.position);
+    // The BSP backing and its decorative mesh can be coplanar but triangulated
+    // differently. Draw order alone cannot resolve their depth rounding errors.
+    if (material.kind == KIND_BSP && out.clip.w > 0.0) {
+        // Eight Depth32Float steps near 1. Limit the shift to half a world unit
+        // at distance: for depth A - B/w, the clip-space change is B*d/(w+d).
+        let w = out.clip.w;
+        let b = -camera.relative_view_proj[3].z;
+        out.clip.z += min(w * (8.0 / 16777216.0), b * 0.5 / (w + 0.5));
+    }
     out.uv = input.uv;
     out.mask_uv = input.mask_uv;
     out.color = input.color;
