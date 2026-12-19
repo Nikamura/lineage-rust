@@ -10,7 +10,7 @@
 @font-face{font-family:Inter;font-weight:500;font-display:swap;src:url(art/fonts/inter-latin-500-normal.woff2) format('woff2')}
 @font-face{font-family:Inter;font-weight:600;font-display:swap;src:url(art/fonts/inter-latin-600-normal.woff2) format('woff2')}
 :root{color-scheme:dark;--abyss:#01020a;--raise:#101528;--rim:rgba(72,149,244,.32);--hair:rgba(169,196,221,.13);--text:#eaf1f9;--body:#a9c4dd;--quiet:#8a9db4;--frost:#4895f4;--frost-hi:#75b1f8;--ink:#020a1e;--display:Cinzel,Georgia,serif;--sans:Inter,system-ui,sans-serif;--ease:cubic-bezier(.16,1,.3,1)}
-html,body{margin:0;width:100%;height:100%;overflow:hidden;background:var(--abyss);color:var(--text);font:14px var(--sans)}canvas{display:block;width:100%;height:100%;outline:none}
+html,body{margin:0;width:100%;height:100%;overflow:hidden;background:var(--abyss);color:var(--text);font:14px var(--sans)}canvas{display:block;width:100%;height:100%;outline:none;touch-action:none}
 #status{position:absolute;top:20px;left:20px;padding:14px 20px;background:#101528ee;border:1px solid var(--rim);border-radius:12px;max-width:560px;white-space:pre-wrap}#status[hidden]{display:none}
 #notice{position:absolute;left:20px;bottom:20px;max-width:480px;padding:12px;background:#101528;border:1px solid var(--rim);border-radius:10px}#notice[hidden]{display:none}#notice button{margin-left:12px;padding:4px 8px;font-size:12px}
 button{background:var(--frost);color:var(--ink);border:0;padding:15px 22px;border-radius:12px;font:600 15px var(--sans);cursor:pointer;width:fit-content}
@@ -61,6 +61,8 @@ label{display:block;margin:14px 0 6px;color:var(--body);font-size:12px}input:not
 #loading .stage{font:600 14px var(--display);letter-spacing:.14em;text-transform:uppercase;color:var(--text)}#loading .detail{min-height:1.5em;font-size:12px;color:var(--body)}
 #loading .bar{height:6px;margin:10px 0 8px;background:rgba(72,149,244,.12);border-radius:99px;overflow:hidden}#loading .bar i{display:block;height:100%;width:0;border-radius:99px;background:linear-gradient(90deg,var(--frost),var(--frost-hi));box-shadow:0 0 12px rgba(72,149,244,.6);transition:width .25s}
 #loading .steps{display:grid;grid-template-columns:1fr 1fr;gap:0 16px;margin:6px 0 0;padding:0;list-style:none;font-size:11px;color:var(--quiet)}#loading .steps li[data-state=done]{color:var(--body)}#loading .steps li[data-state=running]{color:var(--frost-hi)}
+#touch-keyboard{position:fixed;left:0;top:0;width:1px;height:1px;padding:0;border:0;opacity:0;font-size:16px;caret-color:transparent;pointer-events:none}
+#touch-keyboard-toggle{position:fixed;right:max(12px,env(safe-area-inset-right));bottom:max(12px,env(safe-area-inset-bottom));z-index:4;width:48px;height:48px;padding:0;border-radius:50%;background:#101528cc;color:var(--text);border:1px solid var(--rim);font-size:22px;line-height:1}#touch-keyboard-toggle[hidden]{display:none}
 </style>
 <canvas id="game" tabindex="0" aria-label="Lineage II game world"></canvas>
 <section id="welcome"><div class="hero" aria-hidden="true"><i></i></div><div class="shade"></div><main class="gate"><h1 class="logo">Lineage II</h1><div class="card"><p class="tag">Enter the game</p><p id="intro">Game files load on demand, with nothing to install.</p><fieldset id="hud-choice" hidden><legend>Interface</legend><select id="hud-style" aria-hidden="true" tabindex="-1"><option value="modern">Modern</option><option value="classic">Original (C4)</option></select><div class="options"><button type="button" class="option" data-style="modern" aria-pressed="true">Modern<small>New HUD look</small></button><button type="button" class="option" data-style="classic" aria-pressed="false">Original C4<small>Classic windows</small></button></div></fieldset><button id="play">Play</button><button id="reuse" hidden></button><button id="open" class="secondary">Use the client folder on this computer</button></div></main><footer class="foot"><label class="field" id="gateway-field" for="gateway"><span>Gateway</span><input id="gateway" value="ws://127.0.0.1:8081" required spellcheck="false" autocomplete="off"></label><span class="sep"></span><span class="chip" id="gpu-state" data-state="checking"><i></i><b>WebGPU</b></span><span class="meta">Lineage II</span></footer></section>
@@ -70,5 +72,5 @@ label{display:block;margin:14px 0 6px;color:var(--body);font-size:12px}input:not
 <div id="status" role="status" hidden></div>
 <div id="notice" role="alert" hidden><span></span><button type="button" aria-label="Close notice">Close</button></div>
 
-<script type="module" src="./main.js?v=lobby-1"></script>
+<script type="module" src="./main.js?v=lobby-2"></script>
 </html>

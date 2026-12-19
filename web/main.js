@@ -7,6 +7,7 @@ import {BrowserAudio} from './audio.mjs';
 import {PointerDelta,CursorBank} from './pointer.mjs';
 import {withStyle} from './hud-style.mjs';
 import {LoadingModel,LoadingView,LOBBY_STAGES,WORLD_STAGES} from './loading.mjs';
+import {attachTouchKeyboard,touchDevice} from './touch-keyboard.mjs';
 const canvas = document.querySelector('#game');
 const status = document.querySelector('#status');
 const welcome = document.querySelector('#welcome');
@@ -183,6 +184,7 @@ worker.addEventListener('message', ({ data }) => {
         ready=true;
         status.hidden=true;
         canvas.focus();
+        touchKeyboard?.show(true);
     } else if (data.type === 'ready') {
         requestOpened(2500);
         if (pendingUpgrade) {pendingUpgrade();pendingUpgrade=null;}
@@ -313,9 +315,15 @@ addEventListener('keyup', event => { keyboard(event,false); keys.delete(event.co
 addEventListener('blur', () => { keys.clear(); if (ready) {movement();worker.postMessage({type:'focus',focused:false});} });
 addEventListener('focus', () => {if (ready) worker.postMessage({type:'focus',focused:true});});
 canvas.addEventListener('contextmenu', event => event.preventDefault());
+const touchKeyboard=touchDevice() ? attachTouchKeyboard({
+    canvas,
+    inLobby:()=>!worldVisible,
+    send:(key,vk,pressed)=>{if (ready) worker.postMessage({type:'keyboard',values:[key,vk,false,pressed,false]});},
+}) : null;
 const pointerDelta=new PointerDelta();
 for (const kind of ['down','move','up','cancel','leave']) canvas.addEventListener(`pointer${kind}`, event => {
-    if (kind === 'down') {canvas.focus();canvas.setPointerCapture(event.pointerId);}
+    const keepKeyboard=touchKeyboard?.pointer(kind,event);
+    if (kind === 'down') {if (!keepKeyboard) canvas.focus();canvas.setPointerCapture(event.pointerId);}
     const [dx,dy]=pointerDelta.update(kind,event.offsetX,event.offsetY);
     if (ready) worker.postMessage({type:'pointer',values:[kind,event.offsetX,event.offsetY,dx,dy,event.buttons,event.button]});
 });
