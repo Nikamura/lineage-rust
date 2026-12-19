@@ -5,7 +5,7 @@ import {upgrade} from './upgrade.mjs';
 import {config} from './config.mjs';
 import {BrowserAudio} from './audio.mjs';
 import {PointerDelta,CursorBank} from './pointer.mjs';
-import {readStyle,withStyle} from './hud-style.mjs';
+import {withStyle} from './hud-style.mjs';
 import {LoadingModel,LoadingView,LOBBY_STAGES,WORLD_STAGES} from './loading.mjs';
 const canvas = document.querySelector('#game');
 const status = document.querySelector('#status');
@@ -16,12 +16,14 @@ const gatewayInput = document.querySelector('#gateway');
 gatewayInput.value = config.gateway;
 if (!config.gatewayEditable) document.querySelector('#gateway-field').hidden = true;
 const play = document.querySelector('#play');
+const showPerformance = new URLSearchParams(location.search).has('perf');
 if (!config.clientUrl) {play.hidden = true;document.querySelector('#intro').textContent = 'Select your C4 client folder. The files are read on your computer and are not uploaded to a server.';}
 if (gpuState) { const ok = Boolean(navigator.gpu); gpuState.dataset.state = ok ? 'ok' : 'missing'; gpuState.querySelector('b').textContent = ok ? 'WebGPU available' : 'WebGPU unavailable'; }
 const styleSelect = document.querySelector('#hud-style');
 const styleOptions = [...document.querySelectorAll('#hud-choice .option')];
 const showStyle = () => styleOptions.forEach(option => option.setAttribute('aria-pressed', String(option.dataset.style === styleSelect.value)));
-try { styleSelect.value = readStyle(localStorage.getItem('killer.hud')); } catch {}
+// Sieghardt build: always the original interface; the Modern HUD (auto-potions, Menu button) is not offered.
+styleSelect.value = 'classic';
 showStyle();
 styleOptions.forEach(option => option.addEventListener('click', () => { styleSelect.value = option.dataset.style; showStyle(); }));
 const loadingView=new LoadingView(document.querySelector('#loading'));
@@ -139,7 +141,7 @@ worker.addEventListener('message', ({ data }) => {
         remoteStats=data.stats;
     } else if (data.type === 'performance') {
 
-        if (!worldVisible) {document.querySelector('#performance').hidden=true;return;}
+        if (!worldVisible || !showPerformance) {document.querySelector('#performance').hidden=true;return;}
         const panel=document.querySelector('#performance');
         panel.hidden=false;panel.querySelector('summary').textContent=`${Math.round(data.fps)} FPS`;
         const width=panel.offsetWidth,height=panel.offsetHeight;
