@@ -362,6 +362,7 @@ impl Session {
             l2_net::game::packets::OP_INVENTORY_UPDATE if in_world => world(il::read_inventory_update(body).map(WorldEvent::InventoryUpdate)),
             l2_net::game::packets::OP_SKILL_LIST if in_world => world(il::read_skill_list(body).map(WorldEvent::SkillList)),
             l2_net::game::packets::OP_SHORT_CUT_INIT if in_world => world(il::read_short_cut_init(body).map(WorldEvent::ShortCutInit)),
+            l2_net::game::packets::OP_MULTI_SELL_LIST if in_world => world(il::read_multi_sell_list(body).map(WorldEvent::MultiSellList)),
             l2_net::game::packets::OP_SHORT_CUT_REGISTER if in_world => world(il::read_short_cut_register(body).map(WorldEvent::ShortCutRegister)),
             l2_net::game::OP_EX_PACKET if in_world && l2_net::game::read_ex_subopcode(body).ok() == Some(il::EX_CURSED_WEAPON_LIST) => {
                 world(il::read_ex_cursed_weapon_list(body).map(WorldEvent::CursedWeaponList))

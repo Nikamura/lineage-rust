@@ -623,6 +623,56 @@ pub fn read_short_cut_register(body: &[u8]) -> Result<Shortcut> {
     read_shortcut(&mut r, true)
 }
 
+/// Interlude adds two unused ints after each entry id and an augmentation id
+/// and mana int after every product and ingredient.
+pub fn read_multi_sell_list(body: &[u8]) -> Result<c4::MultiSellList> {
+    const ENTRY_SIZE: usize = 17;
+    const PRODUCT_SIZE: usize = 22;
+    const INGREDIENT_SIZE: usize = 18;
+    let mut r = Reader::new(body);
+    r.read_c()?;
+    let list_id = r.read_d()?;
+    let page = r.read_d()?;
+    let finished = r.read_d()? == 1;
+    let page_size = r.read_d()?;
+    let declared = r.read_d()?;
+    let count = counted(&r, declared, ENTRY_SIZE)?;
+    let mut entries = Vec::with_capacity(count);
+    for _ in 0..count {
+        let entry_id = r.read_d()?;
+        r.read_d()?;
+        r.read_d()?;
+        let stackable = r.read_c()?;
+        let product_count = r.read_h()?;
+        let ingredient_count = r.read_h()?;
+        let product_count = counted(&r, i32::from(product_count), PRODUCT_SIZE)?;
+        let mut products = Vec::with_capacity(product_count);
+        for _ in 0..product_count {
+            let item_id = r.read_h()? as i16;
+            let body_part = r.read_d()?;
+            let type2 = r.read_h()? as i16;
+            let count = r.read_d()?;
+            let enchant = r.read_h()? as i16;
+            r.read_d()?;
+            r.read_d()?;
+            products.push(c4::MultiSellProduct { item_id, body_part, type2, count, enchant });
+        }
+        let ingredient_count = counted(&r, i32::from(ingredient_count), INGREDIENT_SIZE)?;
+        let mut ingredients = Vec::with_capacity(ingredient_count);
+        for _ in 0..ingredient_count {
+            let item_id = r.read_h()? as i16;
+            let type2 = r.read_h()? as i16;
+            let count = r.read_d()?;
+            let enchant = r.read_h()? as i16;
+            r.read_d()?;
+            r.read_d()?;
+            ingredients.push(c4::MultiSellIngredient { item_id, type2, count, enchant });
+        }
+        entries.push(c4::MultiSellEntry { entry_id, stackable, products, ingredients });
+    }
+    Ok(c4::MultiSellList { list_id, page, finished, page_size, entries })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -702,6 +752,43 @@ mod tests {
         assert_eq!((info.title.as_str(), info.clan_id, info.heading), ("Title", 5, 4096));
         assert_eq!((info.active_class_id, info.mount_npc_id, info.enchant_effect), (12, 0, 3));
         assert_eq!(info.name_color, 0x00ff_ffff);
+    }
+
+    #[test]
+    fn multisell_entries_carry_two_c6_ints_and_augmentation_and_mana_per_item() {
+        let mut w = Writer::new();
+        w.write_c(0xd0);
+        for v in [700001, 1, 1, 40, 2] {
+            w.write_d(v);
+        }
+        for (entry, item) in [(0, 101), (1, 123)] {
+            w.write_d(entry);
+            w.write_d(0);
+            w.write_d(0);
+            w.write_c(1);
+            w.write_h(1);
+            w.write_h(1);
+            w.write_h(item);
+            w.write_d(0x80);
+            w.write_h(0);
+            w.write_d(1);
+            w.write_h(0);
+            w.write_d(0);
+            w.write_d(0);
+            w.write_h(57);
+            w.write_h(4);
+            w.write_d(204500);
+            w.write_h(0);
+            w.write_d(0);
+            w.write_d(0);
+        }
+        let body = w.into_bytes();
+        let list = read_multi_sell_list(&body).unwrap();
+        assert_eq!((list.list_id, list.page, list.finished, list.page_size), (700001, 1, true, 40));
+        assert_eq!(list.entries.iter().map(|e| e.products[0].item_id).collect::<Vec<_>>(), [101, 123]);
+        assert_eq!(list.entries[1].ingredients[0].item_id, 57);
+        assert_eq!(list.entries[1].ingredients[0].count, 204500);
+        assert!(read_multi_sell_list(&body[..body.len() - 1]).is_err());
     }
 
     #[test]
