@@ -165,7 +165,14 @@ impl DensityMapColor {
 
 fn density_map(client: &mut Client, path: &str) -> Option<DensityMap> {
     let image = alpha_map_image(client.catalog().texture_raw(path)?)?;
-    Some(DensityMap { width: image.width as usize, height: image.height as usize, alpha: image.rgba.as_chunks::<4>().0.iter().map(|px| px[3]).collect() })
+    Some(density_from_rgba(image.width as usize, image.height as usize, &image.rgba))
+}
+
+/// The density is the red channel. Interlude's density maps are DXT1, whose alpha decodes as 255 everywhere,
+/// so reading alpha put the layer's maximum on every quad, under buildings included.
+/// Palette (P8) maps keep their grey level in red as well.
+fn density_from_rgba(width: usize, height: usize, rgba: &[u8]) -> DensityMap {
+    DensityMap { width, height, alpha: rgba.as_chunks::<4>().0.iter().map(|px| px[0]).collect() }
 }
 
 fn color_map(client: &mut Client, path: &str) -> Option<DensityMapColor> {
@@ -478,6 +485,14 @@ mod tests {
         assert!(total_vertices > 0);
         eprintln!("{checked_tiles} mapas, {total_vertices} vértices conferidos; recursos indisponíveis: {unavailable:?}");
         assert!(unavailable.is_empty(), "cobertura incompleta: {unavailable:?}");
+    }
+
+    #[test]
+    fn density_comes_from_red_not_from_an_opaque_alpha() {
+        // A DXT1 map decodes to alpha 255 everywhere: only the painted red texels may place decorations.
+        let rgba = [[0, 0, 0, 255], [200, 0, 0, 255], [0, 90, 90, 255], [255, 255, 255, 255]].concat();
+        let map = density_from_rgba(2, 2, &rgba);
+        assert_eq!(map.alpha, [0, 200, 0, 255]);
     }
 
     #[test]
