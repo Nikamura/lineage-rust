@@ -97,6 +97,18 @@ impl TextureBank {
                 }
             }
         }
+        // Interlude uses ChatBack to shade unavailable items but doesn't ship
+        // it in NWindow.u. Keep the underlying icon visible on these clients.
+        if raw.is_err() && key == "nwindow.chatback" {
+            let data = Arc::new(TextureData {
+                width: 1,
+                height: 1,
+                format: TextureFormatKind::Rgba8,
+                mips: vec![vec![0, 0, 0, 128]],
+            });
+            self.textures.insert(key, data.clone());
+            return data;
+        }
         if let Err(why) = &raw
             && self.warned.insert(key.clone())
         {
@@ -387,6 +399,17 @@ mod tests {
         assert_eq!(data.mips[0][3], 7);
         let rgba = RawTexture { format: TextureFormat::Rgba8, palette: None, mips: vec![RawMip { width: 1, height: 1, data: vec![1, 2, 3, 9] }] };
         assert_eq!(alpha_map_image(rgba).unwrap().rgba, [3, 2, 1, 9]);
+    }
+
+    #[test]
+    fn missing_chat_back_is_a_translucent_black_overlay() {
+        let mut catalog = Catalog::open(&std::env::temp_dir().join("killer-assets-no-nwindow"));
+        let mut bank = TextureBank::new();
+        let shade = bank.texture(&mut catalog, "NWindow.ChatBack");
+        assert_eq!((shade.width, shade.height, shade.format), (1, 1, TextureFormatKind::Rgba8));
+        assert_eq!(shade.mips[0], [0, 0, 0, 128]);
+        assert!(Arc::ptr_eq(&shade, &bank.texture(&mut catalog, "nwindow.chatback")));
+        assert!(bank.missing().next().is_none());
     }
 
     #[test]

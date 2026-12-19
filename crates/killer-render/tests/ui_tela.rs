@@ -531,3 +531,44 @@ fn captures_the_skill_window_with_the_cool_time_frames_and_the_end_flash() {
     save("ui-skills-cooltime.png", canvas, &rgba);
     assert_ne!(pixel_in(&rgba, canvas.0, 266 + 9 + 16, 5 + 40 + 16), CLEAR_RGBA);
 }
+
+#[test]
+fn private_buy_shop_dims_the_icon_when_the_visitor_has_no_stock() {
+    use killer_ui::item_grid::GridEntry;
+    use killer_ui::shop::{PRIVATE_SIZE, PrivateWindow, ShopEntry, ShopMode, ShopView};
+
+    let Some(mut client) = client() else { return };
+    let (width, height) = (PRIVATE_SIZE.0 as u32, PRIVATE_SIZE.1 as u32);
+    let Ok(mut headless) = Headless::new(width, height) else { return };
+    let font = small_font(&mut client);
+    let strings = l2_dat::sysstring::read(&client.read_system_file("sysstring-e.dat").unwrap()).unwrap();
+    let mut shop = ShopView::with_sysstrings(|id| strings.iter().find(|s| s.id == id).map(|s| s.text.clone()));
+    let icon = "icon.etc_branch_gold_i00";
+    let shaft = |stock| ShopEntry {
+        grid: GridEntry { item_id: 2013, icon: icon.into(), ..Default::default() },
+        stock,
+        wanted: 1,
+        ..Default::default()
+    };
+    shop.open(ShopMode::Sell, 1, 0, vec![shaft(0), shaft(1)]);
+    shop.private_window = PrivateWindow::Buy;
+    shop.use_private_buy_grids();
+    let mut list = DrawList::default();
+    shop.private_paint(&mut list, 0, 0, &font, 1.0);
+    let rgba = render_list(&mut client, &mut headless, &list);
+    let icons: Vec<_> = list.quads.iter().filter(|q| q.texture == icon).collect();
+    assert_eq!(icons.len(), 2);
+    let mut dimmed = 0;
+    for y in 0..32 {
+        for x in 0..32 {
+            let pixel = |i: usize| pixel_in(&rgba, width, icons[i].x as u32 + x, icons[i].y as u32 + y);
+            let [r, g, b, _] = pixel(0);
+            let [sr, sg, sb, _] = pixel(1);
+            assert!(r <= sr && g <= sg && b <= sb);
+            if r > 0 && r < sr && g > 0 && g < sg {
+                dimmed += 1;
+            }
+        }
+    }
+    assert!(dimmed > 100, "expected the shaded shaft to remain visible, got {dimmed} dimmed pixels");
+}
