@@ -26,12 +26,25 @@ pub struct Touches {
     device: Option<DeviceId>,
     camera: bool,
     pinch: Option<f64>,
+    world_input: bool,
+    zooming: bool,
+    zoom_delta: f32,
     scale: f64,
     direct: bool,
     direct_finger: Option<u64>,
 }
 
 impl Touches {
+    #[cfg(any(target_os = "ios", test))]
+    pub fn set_world_input(&mut self, enabled: bool) {
+        self.world_input = enabled;
+    }
+
+    #[cfg(any(target_os = "ios", test))]
+    pub fn take_zoom(&mut self) -> f32 {
+        std::mem::take(&mut self.zoom_delta)
+    }
+
     pub fn set_direct(&mut self, direct: bool) {
         self.direct = direct;
     }
@@ -90,8 +103,13 @@ impl Touches {
                         self.single = Single::Idle;
                         self.primary = None;
                         self.down_at = None;
-                        out.push(moved(device_id, self.center()));
-                        out.push(button(device_id, ElementState::Pressed, MouseButton::Right));
+                        // A synthetic right release resets the game camera. Keep
+                        // world pinches separate from desktop mouse gestures.
+                        self.zooming = self.world_input;
+                        if !self.zooming {
+                            out.push(moved(device_id, self.center()));
+                            out.push(button(device_id, ElementState::Pressed, MouseButton::Right));
+                        }
                         self.camera = true;
                         self.pinch = self.spread();
                     }
@@ -103,7 +121,12 @@ impl Touches {
                     return out;
                 }
                 self.fingers.insert(touch.id, touch.location);
-                if self.camera {
+                if self.zooming {
+                    if let (Some(before), Some(now)) = (self.pinch, self.spread()) {
+                        self.zoom_delta += ((before - now) * 3.0 / self.scale.max(1.0)) as f32;
+                        self.pinch = Some(now);
+                    }
+                } else if self.camera {
                     out.push(moved(device_id, self.center()));
                     if let (Some(before), Some(now)) = (self.pinch, self.spread()) {
                         let ticks = ((now - before) / PINCH_PIXELS_PER_TICK) as f32;
@@ -129,8 +152,11 @@ impl Touches {
                     return out;
                 }
                 if self.camera {
-                    out.push(moved(device_id, touch.location));
-                    out.push(button(device_id, ElementState::Released, MouseButton::Right));
+                    if !self.zooming {
+                        out.push(moved(device_id, touch.location));
+                        out.push(button(device_id, ElementState::Released, MouseButton::Right));
+                    }
+                    self.zooming = false;
                     self.camera = false;
                     self.pinch = None;
                     self.primary = None;
@@ -313,6 +339,25 @@ mod tests {
         let now = Instant::now();
         touches.handle(touch(1, TouchPhase::Started, 10.0, 20.0), now);
         assert!(touches.handle(touch(1, TouchPhase::Cancelled, 10.0, 20.0), now).is_empty());
+    }
+
+    #[test]
+    fn world_pinch_is_in_points_and_never_resets_the_camera_on_release() {
+        for scale in [1., 2., 3.] {
+            let mut touches = Touches::default();
+            touches.set_world_input(true);
+            touches.set_scale(scale);
+            let now = Instant::now();
+            let mut send = |id, phase, x| touches.handle(touch(id, phase, x * scale, 160. * scale), now);
+            send(1, TouchPhase::Started, 300.);
+            assert!(send(2, TouchPhase::Started, 580.).is_empty());
+            assert!(send(2, TouchPhase::Moved, 480.).is_empty());
+            assert!(send(1, TouchPhase::Moved, 340.).is_empty());
+            assert!(send(2, TouchPhase::Ended, 480.).is_empty());
+            assert!(send(1, TouchPhase::Ended, 340.).is_empty());
+            assert_eq!(touches.take_zoom(), 420.);
+            assert_eq!(touches.take_zoom(), 0.);
+        }
     }
 
     #[test]

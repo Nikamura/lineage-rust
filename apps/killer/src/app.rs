@@ -2008,6 +2008,12 @@ impl App {
         if self.demo && self.net.is_none() && self.world.me.is_none() {
             self.world = characters::demo_world(camera.target, camera.facing(), self.demo_crowd);
             ui_keys::demo_fill(&mut self.world);
+            #[cfg(target_os = "ios")]
+            {
+                use l2_net::game::{InventoryItem, Shortcut, ShortcutKind};
+                self.world.inventory.items.push(InventoryItem { item_id: 1835, object_id: 109, count: 100, ..Default::default() });
+                self.world.shortcuts.push(Shortcut { slot: 4, kind: ShortcutKind::Item { object_id: 109 }, character_type: 1 });
+            }
             if let Some(ui) = self.game_ui.as_mut() {
                 let windows = std::env::var("KILLER_DEMO_WINDOWS").unwrap_or_default();
                 if (!self.interlude_hud && !cfg!(target_os = "ios")) || windows.split(',').map(str::trim).any(|name| name == "inventory") {
@@ -3341,6 +3347,12 @@ impl App {
         let commands = self.game_ui.as_mut().map(GameUi::take_commands).unwrap_or_default();
         for command in commands {
             match command {
+                #[cfg(target_os = "ios")]
+                UiCommand::Net(NetCommand::AutoSoulShot { item_id, enable }) if self.demo && self.net.is_none() => {
+                    self.world.apply_world(&killer_world::WorldEvent::AutoSoulShot(l2_net::game::AutoSoulShot {
+                        values: [item_id, i32::from(enable)],
+                    }));
+                }
                 UiCommand::Net(command) => {
                     log::debug!("janela: {command:?}");
                     self.send(command);
@@ -3797,6 +3809,7 @@ impl App {
             if let Some(stage) = &self.stage {
                 if !ui.chat_focused() { self.mobile.chat = false; }
                 crate::mobile::Layout::from_window(&stage.window).arrange(ui, self.ui_scale, self.mobile.chat);
+                self.mobile.tick_shot(ui, &self.world, Instant::now());
                 if self.mobile.busy(ui) { self.joystick.reset(); }
             }
             let wanted = ui.take_zone_texture_requests();
@@ -3978,6 +3991,16 @@ impl App {
                     let name = self.tables.as_ref().map_or_else(|| entity.name.clone(), |tables| characters::display_name(entity, tables));
                     ui2d::target_view(&self.world, entity, name, self.tables.as_deref())
                 }).or_else(|| ui2d::static_target_view(&self.world, self.tables.as_deref()));
+                #[cfg(target_os = "ios")]
+                {
+                    let layout = crate::mobile::Layout::from_window(&stage.window);
+                    // Keep the marker independent of name visibility and fallback model scale.
+                    let anchor = self.world.targeted().and_then(|e| {
+                        characters::project(&camera, ui_space, e.position + Vec3::Z * e.collision_height)
+                            .or_else(|| characters::project(&camera, ui_space, e.position))
+                    }).map(|[x, y]| egui::pos2(x, y) * (self.ui_scale / layout.density));
+                    self.mobile.paint_target(&stage.egui.ctx, layout, ui, target.as_ref(), anchor);
+                }
                 self.profile.lap("rótulos", Instant::now());
                 let mut views = ui2d::world_views(&self.world, self.tables.as_deref(), Instant::now());
                 if let Some(view) = self.world_view.as_ref() {
@@ -4433,6 +4456,8 @@ impl ApplicationHandler for App {
                 }
                 self.touches.set_direct(self.lobby_c4_active());
                 let in_world = self.screen == Screen::World && self.world_view.is_some() && !self.lobby_c4_active();
+                #[cfg(target_os = "ios")]
+                self.touches.set_world_input(in_world && !self.game_ui.as_ref().is_some_and(|ui| self.mobile.busy(ui)));
                 let touches = match (&self.stage, in_world) {
                     (Some(stage), true) => {
                         let size = crate::gpu::surface_size(&stage.window);
@@ -4442,13 +4467,24 @@ impl ApplicationHandler for App {
                         let bypass_stick = if let Some(ui) = self.game_ui.as_mut() {
                             let busy = self.mobile.busy(ui);
                             let layout = crate::mobile::Layout::from_window(&stage.window);
-                            let (consumed, fired) = self.mobile.control(layout, touch, busy);
+                            let (consumed, fired) = self.mobile.control(layout, touch, busy, ui);
                             if let Some(control) = fired {
-                                self.mobile.activate(control, ui, &self.world, self.demo && self.net.is_none());
-                                self.run_ui_commands();
+                                use crate::mobile::Control;
+                                match control {
+                                    Control::ZoomOut | Control::ZoomIn => {
+                                        if let Some(view) = &mut self.world_view {
+                                            view.camera.touch_zoom(if control == Control::ZoomOut { 140. } else { -140. });
+                                        }
+                                    }
+                                    Control::ClearTarget if self.demo && self.net.is_none() => self.world.target = None,
+                                    _ => {
+                                        self.mobile.activate(control, ui, &self.world, self.demo && self.net.is_none());
+                                        self.run_ui_commands();
+                                    }
+                                }
                             }
                             if consumed { return; }
-                            busy
+                            busy || (touch.phase == winit::event::TouchPhase::Started && !layout.on_stick(touch))
                         } else { false };
                         #[cfg(not(target_os = "ios"))]
                         let bypass_stick = {
@@ -4472,6 +4508,13 @@ impl ApplicationHandler for App {
                 for touch in touches {
                     for event in self.touches.handle(touch, Instant::now()) {
                         self.dispatch(event);
+                    }
+                    #[cfg(target_os = "ios")]
+                    {
+                        let amount = self.touches.take_zoom();
+                        if amount != 0. && let Some(view) = &mut self.world_view {
+                            view.camera.touch_zoom(amount);
+                        }
                     }
                 }
             }

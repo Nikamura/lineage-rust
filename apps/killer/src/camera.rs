@@ -604,7 +604,21 @@ impl OrbitCamera {
             return;
         }
         let bind = if notches > 0.0 { self.settings.wheel_up } else { self.settings.wheel_down };
-        let amount = bind * notches.abs();
+        self.adjust_zoom(bind * notches.abs(), pawn_radius);
+    }
+
+    /// Positive distances pull the camera back, independent of desktop key bindings.
+    #[cfg(any(target_os = "ios", test))]
+    pub fn touch_zoom(&mut self, amount: f32) {
+        if self.special.active() || self.default_move.disable_zoom || !amount.is_finite() {
+            return;
+        }
+        // Some Interlude clients cap zoom at 250, just above the starting view.
+        self.settings.max_zoom = self.settings.max_zoom.max(ENGINE_CLASS_MAX_ZOOM);
+        self.adjust_zoom(amount, None);
+    }
+
+    fn adjust_zoom(&mut self, amount: f32, pawn_radius: Option<f32>) {
         if amount == 0.0 {
             return;
         }
@@ -884,6 +898,25 @@ mod tests {
             let t = (x - from.x) / dir.x * dir.length();
             (dir.x != 0.0 && t >= 0.0 && t <= dir.length()).then_some(Hit { distance: t, terrain })
         }
+    }
+
+    #[test]
+    fn touch_zoom_ignores_mouse_binds_and_respects_camera_locks() {
+        let settings = CameraSettings { max_zoom: 250., wheel_up: 20., wheel_down: -20., ..Default::default() };
+        let mut camera = OrbitCamera::behind(Vec3::ZERO, 0, settings);
+        let start = camera.zoom;
+        camera.touch_zoom(420.);
+        assert_eq!(camera.zoom, start + 420.);
+        camera.touch_zoom(-420.);
+        assert_eq!(camera.zoom, start);
+        camera.touch_zoom(2000.);
+        assert_eq!(camera.zoom, ENGINE_CLASS_MAX_ZOOM);
+        camera.default_move.disable_zoom = true;
+        camera.touch_zoom(-2000.);
+        assert_eq!(camera.zoom, ENGINE_CLASS_MAX_ZOOM);
+        camera.default_move.disable_zoom = false;
+        camera.touch_zoom(-2000.);
+        assert_eq!(camera.zoom, settings.min_zoom);
     }
 
     #[test]

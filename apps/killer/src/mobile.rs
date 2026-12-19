@@ -6,9 +6,11 @@ use killer_ui::{
     draw::DrawList,
     keys::{Effect, Hooked, MainTab},
     lobby_login::{Field, LoginScreen},
+    target::{TargetKind, TargetView},
     window::WindowId as Id,
 };
 use killer_world::World;
+use std::time::{Duration, Instant};
 use winit::{
     event::{Touch, TouchPhase},
     window::Window,
@@ -18,7 +20,9 @@ const INK: Color = Color::from_rgba_premultiplied(11, 19, 26, 235);
 const GOLD: Color = Color::from_rgb(229, 198, 139);
 const IVORY: Color = Color::from_rgb(253, 244, 215);
 const EDGE: Color = Color::from_rgb(149, 123, 80);
-const DOCK: f32 = 52.;
+const DOCK: f32 = 44.;
+const ON: Color = Color::from_rgb(112, 242, 174);
+const SHOT_HOLD: Duration = Duration::from_millis(450);
 const GAP: f32 = 8.;
 
 #[derive(Clone, Copy)]
@@ -68,27 +72,44 @@ impl Layout {
     }
 
     fn dock(self) -> Rect {
-        let width = (self.safe.width() - 246.).clamp(44. * 7., 364.);
+        let width = 44. * TABS.len() as f32;
         Rect::from_center_size(pos2(self.safe.center().x, self.safe.bottom() - DOCK / 2. - 4.), vec2(width, DOCK))
     }
 
     // Half a twelve-slot game page fits at 44 points per thumb target.
     fn shortcuts(self) -> Rect {
-        Rect::from_center_size(self.dock().center_top() - vec2(0., 29.), vec2(352., 44.))
+        Rect::from_center_size(self.dock().center_top() - vec2(0., 26.), vec2(352., 44.))
     }
 
     fn action(self, b: Button) -> (Pos2, f32) {
         let compact = self.safe.width() < 710.;
-        let base = self.safe.right_bottom() - vec2(if compact { 42. } else { 58. }, 59.);
+        let outset = self.safe.left().min(38.);
+        let base = self.safe.right_bottom() - vec2(if compact { 42. } else { 54. } - outset, 55.);
         match b {
             Button::Attack => (base, 37.),
             Button::Target => (base - if compact { vec2(34., 75.) } else { vec2(79., 0.) }, 27.),
-            Button::Pickup => (base - if compact { vec2(0., 138.) } else { vec2(0., 78.) }, 27.),
+            Button::Pickup => (base - vec2(outset, if compact { 138. } else { 78. }), 27.),
         }
     }
 
     fn stick(self) -> Pos2 {
-        self.safe.left_bottom() + vec2(if self.safe.width() < 680. { 60. } else { 74. }, -83.)
+        pos2(if self.safe.width() < 680. { 60. } else { 82. }, self.safe.bottom() - 72.)
+    }
+
+    pub fn on_stick(self, touch: Touch) -> bool {
+        let p = pos2(touch.location.x as f32, touch.location.y as f32) / self.density;
+        p.distance(self.stick()) <= 70.
+    }
+
+    fn target(self) -> Rect {
+        let w = (self.safe.width() - 330.).clamp(212., 274.);
+        Rect::from_center_size(self.safe.center_top() + vec2(0., 38.), vec2(w, 60.))
+    }
+
+    fn zoom(self) -> Rect {
+        let y = 14. + 102. * self.scale(None, None) / self.density;
+        let x = if self.safe.width() < 710. { 170. } else { 96. - self.safe.left().min(18.) };
+        Rect::from_min_size(self.safe.right_top() + vec2(-x, y), vec2(88., 44.))
     }
 
     fn chat_close(self) -> Rect {
@@ -105,6 +126,10 @@ impl Layout {
             return TABS.get(index.min(TABS.len() - 1)).copied();
         }
         if !busy {
+            let zoom = self.zoom();
+            if zoom.contains(p) {
+                return Some(if p.x < zoom.center().x { ZoomOut } else { ZoomIn });
+            }
             let strip = self.shortcuts();
             if strip.contains(p) {
                 return Some(match ((p.x - strip.left()) / 44.) as usize {
@@ -130,11 +155,15 @@ impl Layout {
         let x = (safe.left() * units).ceil() as i32;
         let y = (safe.top() * units).ceil() as i32;
         let right = (safe.right() * units).floor() as i32;
+        // The camera cutout is halfway down the short edge. Only the middle
+        // controls and full-height dialogs need the entire horizontal inset.
+        let corner = ((GAP + self.safe.left().min(14.)) * units).ceil() as i32;
+        let far_corner = ((self.safe.right() + self.safe.left() - GAP) * units).floor() as i32;
         let bottom = ((self.dock().top() - GAP) * units).floor() as i32;
         let mid = (x + right) / 2;
         let drag = ui.desktop.dragging();
 
-        let status_w = ui.desktop.window(Id::STATUS).map_or(0, |w| w.rect.w);
+        let buff_h = ui.desktop.window(Id::ABNORMAL_STATUS).filter(|w| w.visible).map_or(0, |w| w.rect.h);
         let status_h = ui.desktop.window(Id::STATUS).map_or(0, |w| w.rect.h);
         for window in &mut ui.desktop.windows {
             let id = window.id;
@@ -153,24 +182,21 @@ impl Layout {
                     r.y = y;
                 }
                 Id::STATUS => {
-                    r.x = x;
+                    r.x = corner;
                     r.y = y;
                 }
                 Id::ABNORMAL_STATUS => {
-                    r.x = x + status_w + 4;
-                    r.y = y;
-                }
-                Id::TARGET => {
-                    r.x = x;
+                    r.x = if (y + status_h + 4 + r.h) as f32 <= self.safe.height() * 0.36 * units { corner } else { x };
                     r.y = y + status_h + 4;
                 }
+                Id::TARGET => window.visible = false,
                 Id::RADAR => {
-                    r.x = right - r.w;
+                    r.x = far_corner - r.w;
                     r.y = y;
                 }
                 Id::PARTY_STATUS => {
                     r.x = x;
-                    r.y = y + status_h + 62;
+                    r.y = y + status_h + buff_h + 9;
                 }
                 Id::SHORTCUT => window.visible = false,
                 Id::INVENTORY | Id::MAIN | Id::BOARD | Id::SYSTEM_MENU | Id::MAP_COVER if window.visible => {
@@ -211,10 +237,16 @@ pub enum Control {
     Board,
     Map,
     Menu,
+    ToggleShot(i32),
+    Consumed,
     Slot(usize),
     Previous,
     Next,
     Action(Button),
+    ZoomIn,
+    ZoomOut,
+    ClearTarget,
+    TargetPanel,
 }
 use Control::*;
 const TABS: [Control; 7] = [Chat, Hero, Bag, Skills, Board, Map, Menu];
@@ -229,7 +261,7 @@ impl Control {
             Board => "Board",
             Map => "Map",
             Menu => "Menu",
-            Slot(_) | Previous | Next => "",
+            ToggleShot(_) | Consumed | Slot(_) | Previous | Next | ZoomIn | ZoomOut | ClearTarget | TargetPanel => "",
             Action(Button::Target) => "Target",
             Action(Button::Pickup) => "Loot",
             Action(Button::Attack) => "Attack",
@@ -253,6 +285,8 @@ impl Control {
 pub struct Mobile {
     held: Option<(u64, Control)>,
     pub chat: bool,
+    target_visible: bool,
+    shot_hold: Option<(i32, Instant)>,
     second_half: bool,
     pub editing: bool,
     login_press: Option<(u64, LoginHit)>,
@@ -265,21 +299,59 @@ impl Mobile {
         self.chat || ui.desktop.windows.iter().any(|w| w.visible && panel(w.id) && w.rect.w > 60 && w.rect.h > 60)
     }
 
-    pub fn control(&mut self, layout: Layout, t: Touch, busy: bool) -> (bool, Option<Control>) {
+    pub fn control(&mut self, layout: Layout, t: Touch, busy: bool, ui: &GameUi) -> (bool, Option<Control>) {
         let p = pos2(t.location.x as f32, t.location.y as f32) / layout.density;
-        let hit = layout.hit(p, self.chat, busy);
+        let card = layout.target();
+        let hit = if self.target_visible && !self.chat && !busy && card.contains(p) {
+            Some(if p.x >= card.right() - 44. { ClearTarget } else { TargetPanel })
+        } else {
+            layout.hit(p, self.chat, busy)
+        };
         match (self.held, t.phase) {
             (None, TouchPhase::Started) => {
                 self.held = hit.map(|b| (t.id, b));
+                self.shot_hold = hit.and_then(|b| self.shot_item(ui, b)).map(|item| (item, Instant::now()));
                 (hit.is_some(), None)
             }
             (Some((id, b)), phase) if id == t.id => {
+                let mut fired = (phase == TouchPhase::Ended && hit == Some(b)).then_some(b);
+                if let Some((item, start)) = self.shot_hold {
+                    if hit != Some(b) || self.shot_item(ui, b) != Some(item) {
+                        self.held = Some((id, Consumed));
+                        self.shot_hold = None;
+                        fired = None;
+                    } else if fired.is_some() && start.elapsed() >= SHOT_HOLD {
+                        // The touch can end between two rendered frames.
+                        fired = Some(ToggleShot(item));
+                    }
+                }
                 if matches!(phase, TouchPhase::Ended | TouchPhase::Cancelled) {
                     self.held = None;
+                    self.shot_hold = None;
                 }
-                (true, (phase == TouchPhase::Ended && hit == Some(b)).then_some(b))
+                (true, fired)
             }
             _ => (false, None),
+        }
+    }
+
+    fn shot_item(&self, ui: &GameUi, control: Control) -> Option<i32> {
+        let Slot(i) = control else { return None };
+        let id = ui.shortcut.slot(self.first_slot(ui) + i)?.item_id;
+        is_shot(id).then_some(id)
+    }
+
+    pub fn tick_shot(&mut self, ui: &mut GameUi, world: &World, now: Instant) {
+        let (Some((finger, control)), Some((item, start))) = (self.held, self.shot_hold) else { return };
+        let valid = !self.busy(ui) && !ui.keys.hidden && self.shot_item(ui, control) == Some(item);
+        if valid && now.saturating_duration_since(start) < SHOT_HOLD {
+            return;
+        }
+        // Keep ownership through release so it cannot also use the item or tap the world.
+        self.held = Some((finger, Consumed));
+        self.shot_hold = None;
+        if valid {
+            self.activate(ToggleShot(item), ui, world, false);
         }
     }
 
@@ -346,6 +418,11 @@ impl Mobile {
             Board => Effect::Board,
             Map => Effect::Minimap,
             Menu => Effect::SystemMenu,
+            Consumed => return,
+            ToggleShot(id) => {
+                toggle_shot(ui, world, id);
+                return;
+            }
             Slot(i) => {
                 let index = self.first_slot(ui) + i;
                 ui.shortcut.use_slot(index);
@@ -363,6 +440,8 @@ impl Mobile {
                 ui.keys.drain_bar(&mut ui.shortcut, world);
                 return;
             }
+            ClearTarget => Effect::TargetCancel,
+            ZoomIn | ZoomOut | TargetPanel => return,
             Action(button) => {
                 ui.keys.run_macro_text_command(world, button.command());
                 return;
@@ -426,12 +505,100 @@ impl Mobile {
                 if let Some(cool) = slot.cool {
                     killer_ui::cooltime::paint(list, x, y, size, cool);
                 }
-                let tint = if held || slot.disabled { Color::from_black_alpha(112) } else { Color::TRANSPARENT };
-                plate(&p, r.shrink(1.), 4, tint, if slot.toggled || held { IVORY } else { GOLD });
+                let auto = is_shot(slot.item_id) && slot.disabled;
+                let tint =
+                    if held || (slot.disabled && !auto) { Color::from_black_alpha(112) } else { Color::TRANSPARENT };
+                plate(
+                    &p,
+                    r.shrink(1.),
+                    4,
+                    tint,
+                    if auto {
+                        ON
+                    } else if slot.toggled || held {
+                        IVORY
+                    } else {
+                        GOLD
+                    },
+                );
+                if held && let Some((_, start)) = self.shot_hold {
+                    let fraction = (start.elapsed().as_secs_f32() / SHOT_HOLD.as_secs_f32()).min(1.);
+                    let from = c - vec2(17., 15.);
+                    p.line_segment([from, from + vec2(34. * fraction, 0.)], Stroke::new(3., ON));
+                }
+                if auto {
+                    let at = c + vec2(0., 11.);
+                    p.rect_filled(Rect::from_center_size(at, vec2(29., 14.)), 4, INK);
+                    label(&p, at, "ON", 11., ON);
+                }
             } else {
                 plate(&p, r.shrink(2.), 6, Color::from_black_alpha(140), EDGE);
                 label(&p, c, &(index % 12 + 1).to_string(), 12., Color::from_white_alpha(160));
             }
+        }
+    }
+
+    pub fn paint_target(
+        &mut self,
+        ctx: &Context,
+        l: Layout,
+        ui: &GameUi,
+        target: Option<&TargetView>,
+        anchor: Option<Pos2>,
+    ) {
+        self.target_visible = target.is_some() && !self.busy(ui) && !ui.keys.hidden;
+        let Some(t) = target.filter(|_| self.target_visible) else { return };
+        let p = painter(ctx);
+        let card = l.target();
+        let hp = health(t.hp);
+        let accent = if t.kind == TargetKind::Monster { Color::from_rgb(255, 143, 105) } else { GOLD };
+        if let Some(point) = anchor {
+            let mut tip = point - vec2(0., 23.);
+            if (card.left() - 32. ..=card.right() + 32.).contains(&tip.x) {
+                tip.y = tip.y.max(card.bottom() + 28.);
+            }
+            if l.safe.contains(tip) {
+                let arrow = vec![tip - vec2(10., 11.), tip, tip + vec2(10., -11.)];
+                p.add(Shape::line(arrow.clone(), Stroke::new(7., Color::BLACK)));
+                p.add(Shape::line(arrow, Stroke::new(3.5, accent)));
+                if let Some((_, _, fraction)) = hp {
+                    hp_bar(&p, Rect::from_center_size(tip - vec2(0., 19.), vec2(64., 6.)), fraction);
+                }
+            }
+        }
+        plate(&p, card, 12, INK, accent);
+        let close = card.right_center() - vec2(22., 0.);
+        for slope in [-1., 1.] {
+            let d = vec2(6., 6. * slope);
+            p.line_segment([close - d, close + d], Stroke::new(1.8, GOLD));
+        }
+        let left = card.left() + 12.;
+        let right = card.right() - 44.;
+        let y = card.top() + 16.;
+        icon(&p, pos2(left + 8., y), Action(Button::Target), accent, 0.9);
+        let name = if !t.name.trim().is_empty() {
+            t.name.as_str()
+        } else if t.kind == TargetKind::Monster {
+            "Monster"
+        } else {
+            "Selected target"
+        };
+        let clip = Rect::from_min_max(pos2(left + 22., card.top()), pos2(right, y + 12.));
+        p.with_clip_rect(clip).text(
+            clip.left_top() + vec2(0., 16.),
+            Align2::LEFT_CENTER,
+            name,
+            FontId::proportional(15.),
+            IVORY,
+        );
+        let bar = Rect::from_min_max(pos2(left, card.top() + 31.), pos2(right, card.bottom() - 8.));
+        if let Some((current, max, fraction)) = hp {
+            hp_bar(&p, bar, fraction);
+            let text = format!("HP   {current} / {max}    {:.0}%", fraction * 100.);
+            label(&p, bar.center() + vec2(0., 1.), &text, 12., Color::BLACK);
+            label(&p, bar.center(), &text, 12., Color::WHITE);
+        } else {
+            label(&p, bar.center(), "HP unavailable", 12., GOLD);
         }
     }
 
@@ -459,10 +626,24 @@ impl Mobile {
                 plate(&p, Rect::from_center_size(c, vec2(width - 6., DOCK - 6.)), 9, Color::from_rgb(86, 61, 34), GOLD);
             }
             icon(&p, c - vec2(0., 7.), b, if active { IVORY } else { GOLD }, 1.);
-            label(&p, c + vec2(0., 12.), b.label(), 11., IVORY);
+            label(&p, c + vec2(0., 11.), b.label(), 11., IVORY);
         }
         if self.busy(ui) {
             return;
+        }
+        let zoom = l.zoom();
+        plate(&p, zoom, 12, INK, EDGE);
+        p.line_segment([zoom.center_top() + vec2(0., 9.), zoom.center_bottom() - vec2(0., 9.)], Stroke::new(1., EDGE));
+        for (button, offset) in [(ZoomOut, -22.), (ZoomIn, 22.)] {
+            let at = zoom.center() + vec2(offset, 0.);
+            let pen = Stroke::new(2., GOLD);
+            if self.held.is_some_and(|(_, b)| b == button) {
+                p.circle_filled(at, 17., Color::from_rgb(86, 61, 34));
+            }
+            p.line_segment([at - vec2(7., 0.), at + vec2(7., 0.)], pen);
+            if button == ZoomIn {
+                p.line_segment([at - vec2(0., 7.), at + vec2(0., 7.)], pen);
+            }
         }
         for button in Button::ALL {
             let (c, r) = l.action(button);
@@ -504,8 +685,47 @@ impl Mobile {
     }
 }
 
+fn is_shot(id: i32) -> bool {
+    killer_ui::shortcut::is_soulshot_item(id) || matches!(id, 20332..=20334)
+}
+
+fn shot_on(world: &World, id: i32) -> bool {
+    world.combat.auto_soulshots.get(&id).copied().unwrap_or(false)
+}
+
+fn toggle_shot(ui: &mut GameUi, world: &World, id: i32) {
+    if is_shot(id) && world.inventory.items.iter().any(|item| item.item_id == id && item.count > 0) {
+        ui.keys.send(killer_world::NetCommand::AutoSoulShot { item_id: id, enable: !shot_on(world, id) });
+    }
+}
+
+fn health(hp: Option<(i32, i32)>) -> Option<(i32, i32, f32)> {
+    let (value, max) = hp.filter(|&(_, max)| max > 0)?;
+    let value = value.clamp(0, max);
+    Some((value, max, value as f32 / max as f32))
+}
+
+fn hp_bar(p: &Painter, bar: Rect, fraction: f32) {
+    plate(p, bar, 4, Color::from_rgb(45, 18, 19), EDGE);
+    let mut fill = bar.shrink(1.);
+    fill.max.x = fill.min.x + fill.width() * fraction;
+    if fill.width() > 0. {
+        p.rect_filled(fill, 3, Color::from_rgb(181, 43, 42));
+        p.line_segment(
+            [fill.left_top() + vec2(0., 1.), fill.right_top() + vec2(0., 1.)],
+            Stroke::new(1., Color::from_rgb(246, 100, 75)),
+        );
+    }
+}
+
 fn painter(ctx: &Context) -> Painter {
-    ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("mobile")))
+    // egui clips layer painters to the safe area by default. Layout already
+    // avoids the cutout, so allow corner controls to use the whole viewport.
+    egui::Painter::new(
+        ctx.clone(),
+        egui::LayerId::new(egui::Order::Foreground, egui::Id::new("mobile")),
+        ctx.viewport_rect(),
+    )
 }
 fn label(p: &Painter, c: Pos2, s: &str, size: f32, color: Color) {
     p.text(c, Align2::CENTER_CENTER, s, FontId::proportional(size), color);
@@ -522,7 +742,7 @@ fn icon(p: &Painter, c: Pos2, b: Control, color: Color, s: f32) {
         p.add(Shape::line(pts.iter().map(|&(x, y)| at(x, y)).collect(), pen));
     };
     match b {
-        Slot(_) | Previous | Next => {}
+        ToggleShot(_) | Consumed | Slot(_) | Previous | Next | ZoomIn | ZoomOut | ClearTarget | TargetPanel => {}
         Chat => {
             path(&[(-9., -7.), (9., -7.), (9., 5.), (0., 5.), (-5., 9.), (-5., 5.), (-9., 5.), (-9., -7.), (-8., -7.)])
         }
@@ -836,17 +1056,48 @@ mod tests {
     }
 
     #[test]
+    fn hp_uses_the_server_values_and_distinguishes_zero_from_unknown() {
+        assert_eq!(health(Some((30, 80))), Some((30, 80, 0.375)));
+        assert_eq!(health(Some((0, 80))), Some((0, 80, 0.)));
+        assert_eq!(health(Some((91, 80))), Some((80, 80, 1.)));
+        assert_eq!(health(Some((30, 0))), None);
+        assert_eq!(health(None), None);
+    }
+
+    #[test]
+    fn clear_button_is_only_active_when_a_target_is_visible() {
+        let l = phone();
+        let p = l.target().right_center() - vec2(22., 0.);
+        let mut m = Mobile::default();
+        let ui = fixture_ui((940, 420));
+        for (visible, busy, expected) in [(false, false, None), (true, true, None), (true, false, Some(ClearTarget))] {
+            m.target_visible = visible;
+            m.control(l, touch(p, TouchPhase::Started), busy, &ui);
+            assert_eq!(m.control(l, touch(p, TouchPhase::Ended), busy, &ui).1, expected);
+        }
+        assert!(!l.on_stick(touch(pos2(300., 180.), TouchPhase::Started)));
+        assert!(l.on_stick(touch(l.stick(), TouchPhase::Started)));
+    }
+
+    #[test]
     fn controls_are_separate_and_tappable_in_landscape() {
         for (width, height) in [(568., 320.), (620., 340.), (667., 375.), (710., 375.), (750., 381.), (1024., 748.)] {
             let l = Layout { safe: Rect::from_min_size(Pos2::ZERO, vec2(width, height)), density: 2. };
-            assert!(l.dock().width() / 7. >= 44.);
+            assert!(l.dock().width() / TABS.len() as f32 >= 44.);
+            assert!(l.safe.contains_rect(l.zoom()) && !l.target().intersects(l.zoom()));
+            for (dx, action) in [(-22., ZoomOut), (22., ZoomIn)] {
+                let at = l.zoom().center() + vec2(dx, 0.);
+                assert_eq!(l.hit(at, false, false), Some(action));
+                assert_eq!(l.hit(at, false, true), None);
+            }
             for (i, b) in TABS.into_iter().enumerate() {
-                let p = l.dock().left_center() + vec2(l.dock().width() / 7. * (i as f32 + 0.5), 0.);
+                let p = l.dock().left_center() + vec2(l.dock().width() / TABS.len() as f32 * (i as f32 + 0.5), 0.);
                 assert_eq!(l.hit(p, false, true), Some(b));
             }
             for b in Button::ALL {
                 let (p, r) = l.action(b);
                 assert!(l.safe.contains_rect(Rect::from_center_size(p, vec2(2. * r, 2. * r))));
+                assert!(l.zoom().distance_to_pos(p) >= r + 4.);
                 assert!(l.dock().distance_to_pos(p) >= r && l.shortcuts().distance_to_pos(p) >= r);
                 assert_eq!(l.hit(p, false, false), Some(Action(b)));
                 assert_eq!(l.hit(p, false, true), None);
@@ -867,14 +1118,15 @@ mod tests {
     fn buttons_consume_canceled_and_sliding_touches_without_firing() {
         let l = phone();
         let mut m = Mobile::default();
+        let ui = fixture_ui((940, 420));
         let p = l.action(Button::Attack).0;
         for (phase, q, fire) in [
             (TouchPhase::Cancelled, p, None),
             (TouchPhase::Ended, l.safe.center(), None),
             (TouchPhase::Ended, p, Some(Action(Button::Attack))),
         ] {
-            assert_eq!(m.control(l, touch(p, TouchPhase::Started), false), (true, None));
-            assert_eq!(m.control(l, touch(q, phase), false), (true, fire));
+            assert_eq!(m.control(l, touch(p, TouchPhase::Started), false, &ui), (true, None));
+            assert_eq!(m.control(l, touch(q, phase), false, &ui), (true, fire));
         }
     }
 
@@ -961,6 +1213,78 @@ mod tests {
             c,
             crate::ui_keys::UiCommand::Net(killer_world::NetCommand::ShortcutReg { slot: 18, id: 5, .. })
         )));
+    }
+
+    #[test]
+    fn shot_tap_uses_once_and_holding_toggles_once_per_gesture() {
+        use crate::ui_keys::UiCommand;
+        use killer_ui::shortcut::SlotKind;
+        use killer_world::{NetCommand, WorldEvent};
+        let mut m = Mobile::default();
+        let mut ui = fixture_ui((940, 420));
+        let mut world = World::default();
+        world.inventory.items.push(l2_net::game::InventoryItem {
+            object_id: 555,
+            item_id: 1463,
+            count: 40,
+            ..Default::default()
+        });
+        ui.shortcut.set_page(0);
+        ui.shortcut.slots[0].kind = Some(SlotKind::Item { object_id: 555 });
+        ui.shortcut.slots[0].item_id = 1463;
+        world.shortcuts.push(l2_net::game::Shortcut {
+            slot: 0,
+            kind: l2_net::game::ShortcutKind::Item { object_id: 555 },
+            character_type: 1,
+        });
+        let l = phone();
+        let p = l.shortcuts().left_center() + vec2(66., 0.);
+        let start = touch(p, TouchPhase::Started);
+        let release = touch(p, TouchPhase::Ended);
+        m.control(l, start, false, &ui);
+        let tap = m.control(l, release, false, &ui).1.unwrap();
+        m.activate(tap, &mut ui, &world, false);
+        assert!(matches!(
+            ui.keys.take_commands().as_slice(),
+            [UiCommand::Net(NetCommand::UseItem { object_id: 555, .. })]
+        ));
+        for expected in [true, false] {
+            m.control(l, start, false, &ui);
+            let time = m.shot_hold.unwrap().1;
+            m.tick_shot(&mut ui, &world, time + SHOT_HOLD - Duration::from_millis(1));
+            assert!(ui.keys.take_commands().is_empty());
+            m.tick_shot(&mut ui, &world, time + SHOT_HOLD);
+            m.tick_shot(&mut ui, &world, time + SHOT_HOLD * 2);
+            assert_eq!(m.control(l, release, false, &ui), (true, None));
+            assert!(
+                matches!(ui.keys.take_commands().as_slice(), [UiCommand::Net(NetCommand::AutoSoulShot { item_id: 1463, enable })] if *enable == expected)
+            );
+            assert_ne!(shot_on(&world, 1463), expected);
+            world.apply_world(&WorldEvent::AutoSoulShot(l2_net::game::AutoSoulShot {
+                values: [1463, i32::from(expected)],
+            }));
+        }
+        m.control(l, start, false, &ui);
+        m.control(l, touch(l.safe.center(), TouchPhase::Moved), false, &ui);
+        m.tick_shot(&mut ui, &world, Instant::now() + SHOT_HOLD);
+        assert_eq!(m.control(l, release, false, &ui), (true, None));
+        assert!(ui.keys.take_commands().is_empty());
+    }
+
+    #[test]
+    fn landscape_corners_use_the_screen_beyond_the_camera_inset() {
+        let l = phone();
+        let mut ui = fixture_ui((940, 420));
+        let scale = l.scale(None, None);
+        l.arrange(&mut ui, scale, false);
+        let unit = scale / l.density;
+        let status = ui.desktop.window(Id::STATUS).unwrap().rect;
+        let radar = ui.desktop.window(Id::RADAR).unwrap().rect;
+        assert!((status.x as f32 * unit - GAP - 14.).abs() <= 1.);
+        assert!(((radar.x + radar.w) as f32 * unit - (874. - GAP)).abs() <= 1.);
+        assert!(l.stick().x < 100.);
+        assert!(l.action(Button::Attack).0.x > 780.);
+        assert!(l.action(Button::Pickup).0.x + 27. <= l.safe.right());
     }
 
     #[test]
