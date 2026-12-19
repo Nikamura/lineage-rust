@@ -195,6 +195,7 @@ pub struct SelectScreen {
     pub pressed: Option<Hit>,
     pub stop_voices: bool,
     pub host: Option<HostLayout>,
+    pub touch_margin: Option<i32>,
 }
 
 impl SelectScreen {
@@ -212,11 +213,12 @@ impl SelectScreen {
             pressed: None,
             stop_voices: false,
             host: None,
+            touch_margin: None,
         }
     }
 
     fn combo_origin(&self) -> (i32, i32) {
-        if self.host.is_some() { (0, 0) } else { (SELECT_RECT.x, SELECT_RECT.y) }
+        if self.host.is_some() { (0, 0) } else if let Some(x) = self.touch_margin { (x, 8) } else { (SELECT_RECT.x, SELECT_RECT.y) }
     }
 
     pub fn start_origin(&self) -> (i32, i32) {
@@ -224,7 +226,7 @@ impl SelectScreen {
     }
 
     pub fn function_origin(&self) -> (i32, i32) {
-        (self.screen.0 - FUNCTION_MARGIN.0, self.screen.1 - FUNCTION_MARGIN.1)
+        (self.screen.0 - self.touch_margin.map_or(FUNCTION_MARGIN.0, |m| m + FUNCTION_SIZE.0), self.screen.1 - FUNCTION_MARGIN.1)
     }
 
     pub fn dialog_origin(&self) -> (i32, i32) {
@@ -447,7 +449,7 @@ impl SelectScreen {
     }
 
     fn paint_select(&self, list: &mut DrawList, font: &BitmapFont) {
-        let (ox, oy) = (SELECT_RECT.x, SELECT_RECT.y);
+        let (ox, oy) = self.combo_origin();
         list.draw_texture(ox, oy, SELECT_RECT.w, SELECT_RECT.h, 0, 0, SELECT_RECT.w, SELECT_RECT.h, SELECT_BACK, 1.0);
         list.draw_text(ox + NAME_LABEL_POS.0, oy + NAME_LABEL_POS.1, Argb(0xffa3a3a3), &self.texts.name, font);
         list.draw_text(ox + LEVEL_LABEL_POS.0, oy + LEVEL_LABEL_POS.1, Argb(0xffa3a3a3), &self.texts.level, font);
@@ -548,6 +550,15 @@ mod tests {
 
     fn screen() -> SelectScreen {
         SelectScreen::new((1024, 768), texts())
+    }
+
+    #[test]
+    fn touch_margins_move_both_the_combo_and_the_create_button() {
+        let mut screen = screen();
+        screen.touch_margin = Some(70);
+        assert_eq!(screen.hit(70 + COMBO_RECT.x + 2, 8 + COMBO_RECT.y + 2), Some(Hit::Combo));
+        let x = 1024 - 70 - FUNCTION_SIZE.0;
+        assert_eq!(screen.hit(x + CREATE_RECT.x + 3, 768 - FUNCTION_MARGIN.1 + CREATE_RECT.y + 3), Some(Hit::Create));
     }
 
     #[test]

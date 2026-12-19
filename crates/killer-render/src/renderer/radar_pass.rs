@@ -24,6 +24,7 @@ struct RadarDraw {
 
 pub(super) struct RadarGpu {
     pub(super) meshes: Vec<Option<GpuCharacter>>,
+    origin: Option<(u32, u32)>,
     locals: Vec<Mat4>,
     loaded: bool,
     steps: Vec<RadarStep>,
@@ -36,7 +37,7 @@ pub(super) struct RadarGpu {
 impl RadarGpu {
     pub(super) fn new(device: &wgpu::Device) -> Self {
         let environment = device.create_buffer(&wgpu::BufferDescriptor { label: Some("ambiente do radar"), size: size_of::<EnvironmentUniform>() as u64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
-        Self { meshes: (0..RadarMesh::ALL.len()).map(|_| None).collect(), locals: vec![Mat4::IDENTITY; RadarMesh::ALL.len()], loaded: false, steps: Vec::new(), objects: None, cameras: Vec::new(), environment, clears: None }
+        Self { origin: None, meshes: (0..RadarMesh::ALL.len()).map(|_| None).collect(), locals: vec![Mat4::IDENTITY; RadarMesh::ALL.len()], loaded: false, steps: Vec::new(), objects: None, cameras: Vec::new(), environment, clears: None }
     }
 }
 
@@ -84,6 +85,11 @@ impl Renderer {
         self.radar.loaded = true;
     }
 
+    /// Override the desktop top-right anchor in logical UI coordinates.
+    pub fn set_radar_origin(&mut self, origin: (u32, u32)) {
+        self.radar.origin = Some(origin);
+    }
+
     pub fn set_radar(&mut self, steps: Vec<RadarStep>) {
         self.radar.steps = steps;
     }
@@ -97,6 +103,7 @@ impl Renderer {
         let proj = projection(aspect);
         let scale = (size.0 as f32 / screen.0 as f32, size.1 as f32 / screen.1 as f32);
         let [x, y, w, h] = viewport(screen);
+        let (x, y) = self.radar.origin.unwrap_or((x, y));
         let rect = [x as f32 * scale.0, y as f32 * scale.1, w as f32 * scale.0, h as f32 * scale.1];
         let rect = [rect[0].min(size.0 as f32), rect[1].min(size.1 as f32), rect[2].min(size.0 as f32 - rect[0].min(size.0 as f32)), rect[3].min(size.1 as f32 - rect[1].min(size.1 as f32))];
         if rect[2] <= 0.0 || rect[3] <= 0.0 {

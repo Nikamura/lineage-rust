@@ -231,14 +231,29 @@ pub struct ServerSelect {
     pub help_bar_pressed: Option<crate::scroll::ScrollHit>,
     pub pending_pings: usize,
     pub ascending: [bool; 5],
+    pub landscape: bool,
 }
 
 impl ServerSelect {
     pub fn new(screen: (i32, i32), labels: ServerLabels) -> ServerSelect {
-        ServerSelect { screen, labels, entries: Vec::new(), selected: None, last_server: None, locked: false, timer_ms: 0, first_row: 0, pressed: None, help_lines: Vec::new(), help_height: 0, help_scroll: 0, help_step: 0, help_pressed: None, help_bar: crate::scroll::ScrollWnd::new(HELP_RECT.w, HELP_RECT.h), help_bar_pressed: None, pending_pings: 0, ascending: [true; 5] }
+        ServerSelect { screen, labels, entries: Vec::new(), selected: None, last_server: None, locked: false, timer_ms: 0, first_row: 0, pressed: None, help_lines: Vec::new(), help_height: 0, help_scroll: 0, help_step: 0, help_pressed: None, help_bar: crate::scroll::ScrollWnd::new(HELP_RECT.w, HELP_RECT.h), help_bar_pressed: None, pending_pings: 0, ascending: [true; 5], landscape: false }
+    }
+
+    // Keep help scrolling and link hit testing relative to the same origin as painting.
+    fn help_origin(&self) -> (i32, i32) {
+        let (x, y) = self.origin();
+        if self.landscape { (x + SELECT_SIZE.0 + 12, y - INFO_TOP) } else { (x, y) }
+    }
+
+    fn row_height(&self) -> i32 {
+        if self.landscape && self.entries.len() <= Self::visible_rows() / 2 { ROW_HEIGHT * 2 } else { ROW_HEIGHT }
     }
 
     pub fn origin(&self) -> (i32, i32) {
+        if self.landscape {
+            let width = if self.help_lines.is_empty() { SELECT_SIZE.0 } else { SELECT_SIZE.0 + INFO_SIZE.0 + 12 };
+            return ((self.screen.0 - width) / 2, (self.screen.1 - SELECT_SIZE.1) / 2);
+        }
         (self.screen.0 / 2 - CONTAINER_SIZE.0 / 2, self.screen.1 / 2 - CONTAINER_SIZE.1 / 2)
     }
 
@@ -297,7 +312,7 @@ impl ServerSelect {
         }
         let rows = Rect::new(LIST_RECT.x, LIST_RECT.y + HEADER_HEIGHT, LIST_RECT.w, LIST_RECT.h - HEADER_HEIGHT);
         if rows.contains(x, y) {
-            let index = self.first_row + ((y - rows.y) / ROW_HEIGHT) as usize;
+            let index = self.first_row + ((y - rows.y) / self.row_height()) as usize;
             if index < self.entries.len() {
                 return Some(Hit::Row(index));
             }
@@ -328,7 +343,7 @@ impl ServerSelect {
     }
 
     pub fn help_bar_down(&mut self, x: i32, y: i32) -> bool {
-        let origin = self.origin();
+        let origin = self.help_origin();
         let (lx, ly) = (x - origin.0 - HELP_RECT.x, y - origin.1 - HELP_RECT.y);
         if self.help_height <= HELP_RECT.h {
             return false;
@@ -347,7 +362,7 @@ impl ServerSelect {
         if !self.help_bar.slider.dragging {
             return false;
         }
-        let origin = self.origin();
+        let origin = self.help_origin();
         if let Some(position) = self.help_bar.slider.mouse_move(y - origin.1 - HELP_RECT.y - crate::scroll::BUTTON_SIZE) {
             self.help_scroll = position.clamp(0, (self.help_height - HELP_RECT.h).max(0));
         }
@@ -356,7 +371,7 @@ impl ServerSelect {
 
     pub fn help_bar_up(&mut self, x: i32, y: i32) -> bool {
         let Some(pressed) = self.help_bar_pressed.take() else { return false };
-        let origin = self.origin();
+        let origin = self.help_origin();
         let hit = self.help_bar.hit(HELP_RECT.w, HELP_RECT.h, x - origin.0 - HELP_RECT.x, y - origin.1 - HELP_RECT.y);
         self.help_bar.up_pressed = false;
         self.help_bar.down_pressed = false;
@@ -372,7 +387,7 @@ impl ServerSelect {
     }
 
     fn help_point(&self, x: i32, y: i32) -> Option<(i32, i32)> {
-        let origin = self.origin();
+        let origin = self.help_origin();
         let (x, y) = (x - origin.0, y - origin.1);
         HELP_RECT.contains(x, y).then_some((x - HELP_RECT.x, y - HELP_RECT.y))
     }
@@ -501,6 +516,10 @@ impl ServerSelect {
         TextButton::new(QUALITY_RECT, BUTTON_NORMAL, BUTTON_DOWN, &self.labels.quality).paint(list, ox, oy, pressed(Hit::Quality), font);
         TextButton::new(OK_RECT, BUTTON_NORMAL, BUTTON_DOWN, &self.labels.ok).paint(list, ox, oy, pressed(Hit::Ok), font);
         TextButton::new(CANCEL_RECT, BUTTON_NORMAL, BUTTON_DOWN, &self.labels.cancel).paint(list, ox, oy, pressed(Hit::Cancel), font);
+        if self.landscape && self.help_lines.is_empty() {
+            return;
+        }
+        let (ox, oy) = self.help_origin();
         list.draw_texture(ox, oy + INFO_TOP, INFO_SIZE.0, INFO_SIZE.1, 0, 0, INFO_SIZE.0, INFO_SIZE.1, INFO_BACK, 1.0);
         paint_html_lines(list, ox + HELP_RECT.x, oy + HELP_RECT.y, (HELP_RECT.w, HELP_RECT.h), &self.help_lines, self.help_scroll, font, 1.0);
         if self.help_height > HELP_RECT.h {
@@ -545,15 +564,17 @@ impl ServerSelect {
     fn paint_rows(&self, list: &mut DrawList, font: &BitmapFont, ox: i32, oy: i32) {
         let top = oy + LIST_RECT.y + HEADER_HEIGHT;
         for (offset, entry) in self.entries.iter().enumerate().skip(self.first_row).take(Self::visible_rows()) {
-            let y = top + (offset - self.first_row) as i32 * ROW_HEIGHT;
+            let height = self.row_height();
+            let y = top + (offset - self.first_row) as i32 * height;
             if offset % 2 == 1 {
-                list.draw_texture(ox + LIST_RECT.x, y - 1, LIST_RECT.w, 16, 0, 0, 8, 16, STRIPE, 1.0);
+                list.draw_texture(ox + LIST_RECT.x, y - 1, LIST_RECT.w, height - 1, 0, 0, 8, 16, STRIPE, 1.0);
             }
             if self.selected == Some(offset) {
                 let x = ox + LIST_RECT.x;
-                list.draw_texture(x, y, LIST_RECT.w - 32, 16, 0, 0, 16, 13, SELECT, 1.0);
-                list.draw_texture(x + LIST_RECT.w - 32, y, 32, 16, 0, 0, 32, 13, SELECT_END, 1.0);
+                list.draw_texture(x, y, LIST_RECT.w - 32, height - 1, 0, 0, 16, 13, SELECT, 1.0);
+                list.draw_texture(x + LIST_RECT.w - 32, y, 32, height - 1, 0, 0, 32, 13, SELECT_END, 1.0);
             }
+            let y = y + (height - ROW_HEIGHT) / 2;
             let mut x = ox + LIST_RECT.x;
             for (index, ((text, color), width)) in self.cells(entry).into_iter().zip(COLUMN_WIDTHS).enumerate() {
                 if !text.is_empty() {
@@ -584,6 +605,23 @@ mod tests {
 
     fn select() -> ServerSelect {
         ServerSelect::new((1024, 768), ServerLabels::from_sysstrings(|id| Some(format!("s{id}"))))
+    }
+
+    #[test]
+    fn landscape_rows_and_help_follow_the_visible_panels() {
+        let mut screen = select();
+        screen.landscape = true;
+        screen.screen = (700, 360);
+        screen.entries = vec![entry(1, 1, 10, 1, 0, 9999), entry(2, 1, 10, 1, 0, 9999)];
+        let (x, y) = screen.origin();
+        assert_eq!(x, (700 - SELECT_SIZE.0) / 2);
+        let top = y + LIST_RECT.y + HEADER_HEIGHT;
+        assert_eq!(screen.hit(x + 20, top + 32), Some(Hit::Row(0)));
+        assert_eq!(screen.hit(x + 20, top + 36), Some(Hit::Row(1)));
+        screen.set_help("Information", &font());
+        let (x, y) = screen.origin();
+        assert_eq!(screen.help_point(x + SELECT_SIZE.0 + 12 + 9, y + 9), Some((2, 2)));
+        assert_eq!(screen.help_point(x + 9, y + 9), None);
     }
 
     #[test]

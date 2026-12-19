@@ -436,6 +436,12 @@ impl InterludeUi {
             .map(|(id, name)| (*id, xdat.window(name), *name))
             .chain(nested.iter().map(|(id, window)| (*id, Some(*window), window.base.name.as_str())));
         for (id, window, name) in windows {
+            // Use the Rust handlers on iOS. The scripted tab contents and nested
+            // shortcut bar have independent desktop anchors and hit regions.
+            if cfg!(target_os = "ios") && matches!(id, WindowId::MAIN | WindowId::SHORTCUT | WindowId::CHAT
+                | WindowId::SYSTEM_MSG | WindowId::INVENTORY | WindowId::TARGET | WindowId::PARTY_STATUS) {
+                continue;
+            }
             let Some(window) = window else {
                 log::warn!("interface.xdat: sem a janela {name}");
                 continue;

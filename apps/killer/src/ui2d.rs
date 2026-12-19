@@ -1770,7 +1770,7 @@ impl GameUi {
         if let Some(window) = self.desktop.window_mut(WindowId::PARTY_STATUS) {
             let height = views.party.height();
             window.visible = height > 0;
-            if !interlude_hud {
+            if !interlude_hud || cfg!(target_os = "ios") {
                 window.rect.h = height;
                 window.grip = party::grip(height);
             }
@@ -2019,14 +2019,25 @@ impl GameUi {
         button_map.clear();
         let style = |id: WindowId| killer_ui::window_owner::original_registration(id).map(|registration| registration.flags_argument);
         let front = self.desktop.windows.iter().rev().find(|w| w.visible && style(w.id).is_some_and(|flags| flags & 0x800000 != 0)).or_else(|| self.desktop.windows.iter().rev().find(|w| w.visible)).map(|w| w.id);
+        #[cfg(target_os = "ios")]
+        let chat_open = self.desktop.window(WindowId::CHAT).is_some_and(|w| w.visible);
+        #[cfg(target_os = "ios")]
+        if chat_open || self.desktop.windows.iter().any(|w| w.visible && matches!(w.id, WindowId::MAIN
+            | WindowId::INVENTORY | WindowId::SYSTEM_MENU | WindowId::MAP_COVER | WindowId::BOARD | WindowId::OPTION)) {
+            list.draw_fill(0, 0, self.desktop.size.0, self.desktop.size.1, Argb(0x86040a12));
+        }
         for window in &self.desktop.windows {
+            #[cfg(target_os = "ios")]
+            if chat_open && matches!(window.id, WindowId::STATUS | WindowId::ABNORMAL_STATUS | WindowId::TARGET | WindowId::PARTY_STATUS) {
+                continue;
+            }
             if window.id == WindowId::PARTY_MATCH && self.shortcut.modern.is_none() {
                 self.keys.minimized.paint(&mut list, &self.small, self.desktop.size.0);
             }
             if !window.visible { continue; }
             if self.shortcut.modern.is_some() && (matches!(window.id, WindowId::STATUS | WindowId::CHAT | WindowId::SYSTEM_MSG | WindowId::SHORTCUT) || crate::ui_modern_windows::supports(window.id)) { continue; }
             let first = list.buttons.len();
-            list.transparent = self.options.transparency && front != Some(window.id) && style(window.id).is_some_and(|flags| flags & 0x80000 == 0);
+            list.transparent = !cfg!(target_os = "ios") && self.options.transparency && front != Some(window.id) && style(window.id).is_some_and(|flags| flags & 0x80000 == 0);
             self.paint_window(&mut list,window,world,chat,target,views);
             list.transparent = false;
             button_map.extend(list.buttons[first..].iter().map(|button| (window.id, *button)));
@@ -3062,7 +3073,7 @@ impl GameUi {
         self.apply_hooked(&Hooked { effects: vec![effect], handled: true }, world);
     }
 
-    fn apply_hooked(&mut self, hooked: &Hooked, world: &World) {
+    pub(crate) fn apply_hooked(&mut self, hooked: &Hooked, world: &World) {
         if hooked.effects.iter().any(|effect|matches!(effect,Effect::CloseAll)) {
             self.modern_menu_open=false;
             self.modern_system_open=false;
@@ -3977,6 +3988,10 @@ impl GameUi {
     }
 
     pub fn mouse_up_in(&mut self, world: &World) -> Option<String> {
+        self.release_over(world, None)
+    }
+
+    pub(crate) fn release_over(&mut self, world: &World, shortcut_slot: Option<usize>) -> Option<String> {
         if let Some(interlude) = self.interlude.as_mut() {
             interlude.end_drag_generic();
         }
@@ -4034,7 +4049,10 @@ impl GameUi {
             self.shortcut.press_page_button(button);
             self.fit_shortcut_window();
         }
-        let over = self.window_under(self.cursor.0, self.cursor.1);
+        let over = shortcut_slot.map(|slot| {
+            let r = self.shortcut.slot_rect(slot);
+            (WindowId::SHORTCUT, r.x + r.w/2, r.y + r.h/2)
+        }).or_else(|| self.window_under(self.cursor.0, self.cursor.1));
         if self.drop_shortcut_on_macro_line(over, world) {
             self.shortcut.cancel_drag();
         } else {

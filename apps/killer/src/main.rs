@@ -10,6 +10,8 @@ mod ignored;
 mod joystick;
 mod interlude_script;
 mod touch_hud;
+#[cfg(any(target_os = "ios", test))]
+mod mobile;
 mod ui_interlude;
 mod input;
 mod loader;

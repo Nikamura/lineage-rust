@@ -191,6 +191,7 @@ pub struct CreateScreen {
     pub texts: CreateTexts,
     pub name: TextInput,
     pub name_focus: bool,
+    pub touch_margin: Option<i32>,
     pub controls: [SelectCtrl; 6],
     pub description: String,
     pub rotate_visible: bool,
@@ -227,7 +228,7 @@ impl CreateScreen {
             SelectCtrl::new(CONTROL_RECTS[5], &FACE_ITEMS, false),
         ];
         let description = texts.class_info.first().cloned().unwrap_or_default();
-        CreateScreen { screen, texts, name: TextInput::default(), name_focus: true, controls, description, rotate_visible: false, zoomed: false, pressed: None, language_type: 1, camera_step: 0 }
+        CreateScreen { screen, texts, name: TextInput::default(), name_focus: true, touch_margin: None, controls, description, rotate_visible: false, zoomed: false, pressed: None, language_type: 1, camera_step: 0 }
     }
 
     pub fn round_height(&self) -> i32 {
@@ -243,8 +244,12 @@ impl CreateScreen {
         Rect::new((self.screen.0 - ROUND_BUTTON) / 2, self.round_height() - 100, ROUND_BUTTON, ROUND_BUTTON)
     }
 
+    fn setup_origin(&self) -> (i32, i32) {
+        self.touch_margin.map_or((SETUP_RECT.x, SETUP_RECT.y), |x| (x, 8))
+    }
+
     pub fn function_origin(&self) -> (i32, i32) {
-        (self.screen.0 - FUNCTION_MARGIN.0, self.screen.1 - FUNCTION_MARGIN.1)
+        (self.screen.0 - self.touch_margin.map_or(FUNCTION_MARGIN.0, |m| m + FUNCTION_SIZE.0), self.screen.1 - FUNCTION_MARGIN.1)
     }
 
     pub fn clear_all(&mut self) {
@@ -475,7 +480,8 @@ impl CreateScreen {
         if PREVIOUS_RECT.offset(function.0, function.1).contains(x, y) {
             return Some(Hit::Previous);
         }
-        let (lx, ly) = (x - SETUP_RECT.x, y - SETUP_RECT.y);
+        let (ox, oy) = self.setup_origin();
+        let (lx, ly) = (x - ox, y - oy);
         if NAME_EDIT_RECT.contains(lx, ly) {
             return Some(Hit::Name);
         }
@@ -484,6 +490,10 @@ impl CreateScreen {
                 continue;
             }
             let (cx, cy) = (lx - control.rect.x, ly - control.rect.y);
+            // On touch, the value and the left arrow both step backwards.
+            if self.touch_margin.is_some() && (-3..21).contains(&cy) && (0..control.rect.w + 12).contains(&cx) {
+                return Some(if cx < control.next_rect().x - 1 { Hit::Prev(index) } else { Hit::Next(index) });
+            }
             if control.prev_rect().contains(cx, cy) {
                 return Some(Hit::Prev(index));
             }
@@ -496,6 +506,9 @@ impl CreateScreen {
 
     pub fn mouse_down(&mut self, x: i32, y: i32) -> Vec<CreateAction> {
         self.pressed = self.hit(x, y);
+        if self.touch_margin.is_some() {
+            self.name_focus = self.pressed == Some(Hit::Name);
+        }
         match self.pressed {
             Some(Hit::Name) => self.name_focus = true,
             Some(Hit::Turn(right)) => return vec![CreateAction::Turn(if right { -TURN_RATE } else { TURN_RATE })],
@@ -572,7 +585,7 @@ impl CreateScreen {
     }
 
     fn paint_setup(&self, list: &mut DrawList, font: &BitmapFont) {
-        let (ox, oy) = (SETUP_RECT.x, SETUP_RECT.y);
+        let (ox, oy) = self.setup_origin();
         list.draw_texture(ox, oy, SETUP_RECT.w, SETUP_RECT.h, 0, 0, SETUP_RECT.w, SETUP_RECT.h, BACK, 1.0);
         for (index, y) in LABEL_Y.iter().enumerate() {
             list.draw_text(ox + LABEL_X, oy + y, TEXT, &self.texts.labels[index], font);
@@ -606,7 +619,7 @@ impl CreateScreen {
     }
 
     fn paint_info(&self, list: &mut DrawList, font: &BitmapFont) {
-        let (ox, oy) = (INFO_RECT.x, INFO_RECT.y);
+        let (ox, oy) = self.touch_margin.map_or((INFO_RECT.x, INFO_RECT.y), |m| (self.screen.0 - m - INFO_RECT.w, 8));
         list.draw_texture(ox, oy, INFO_RECT.w, INFO_RECT.h, 0, 0, INFO_RECT.w, INFO_RECT.h, BACK, 1.0);
         for row in INFO_STRIPE_ROWS {
             list.draw_texture(ox + 5, oy + row * 15 + 5, INFO_RECT.w - 10, 15, 0, 0, 8, 15, STRIPE, 1.0);
@@ -627,6 +640,17 @@ mod tests {
     fn font() -> BitmapFont {
         let glyphs: Vec<[i32; 4]> = (0..95).map(|i| [i * 7, 6, 0, 13]).collect();
         BitmapFont::new("f".into(), Glyphs::parse(&gly(&[(0x20, &glyphs)], (1024, 128))).unwrap())
+    }
+
+    #[test]
+    fn touch_name_focus_follows_the_inset_field_and_dismisses_outside() {
+        let mut screen = screen();
+        screen.touch_margin = Some(85);
+        screen.mouse_down(85 + NAME_EDIT_RECT.x + 5, 8 + NAME_EDIT_RECT.y + 5);
+        assert!(screen.name_focus);
+        screen.mouse_down(500, 300);
+        assert!(!screen.name_focus);
+        assert_eq!(screen.function_origin().0, 1024 - 85 - FUNCTION_SIZE.0);
     }
 
     #[test]

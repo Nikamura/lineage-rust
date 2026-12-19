@@ -244,6 +244,15 @@ impl LobbyC4 {
         self.apply_h5_host();
     }
 
+    #[cfg(target_os = "ios")]
+    pub fn set_touch_layout(&mut self, margin: i32) {
+        if self.h5.is_none() {
+            self.select.touch_margin = Some(margin);
+            self.create.touch_margin = Some(margin);
+            self.servers.landscape = true;
+        }
+    }
+
     pub fn take_help_request(&mut self) -> Option<String> {
         self.help_request.take()
     }
@@ -390,6 +399,9 @@ impl LobbyC4 {
             LobbyScreen::Create => {
                 if entered {
                     self.create.reset();
+                    if self.create.touch_margin.is_some() {
+                        self.create.name_focus = false;
+                    }
                 }
                 if let Some(code) = lobby.create_failure.take() {
                     if let Some(id) = self.create.fail(code, false) {
@@ -541,8 +553,12 @@ impl LobbyC4 {
                 self.key_crypt.paint(&mut list, font);
             }
             LobbyScreen::Servers => {
-                self.login.paint_backdrop(&mut list, font);
-                self.paint_h5_menu(&mut list, font);
+                if self.servers.landscape {
+                    self.login.paint_message(&mut list, font, self.size.0, self.size.1);
+                } else {
+                    self.login.paint_backdrop(&mut list, font);
+                    self.paint_h5_menu(&mut list, font);
+                }
                 self.servers.paint(&mut list, font);
             }
             LobbyScreen::Characters => {
@@ -799,11 +815,21 @@ impl LobbyC4 {
                     }
                 }
             }
+            LobbyScreen::Create if self.create.touch_margin.is_some() && matches!(key, InputKey::Escape | InputKey::Enter) => {
+                self.create.name_focus = false;
+            }
             LobbyScreen::Create => self.create.key(key),
         }
     }
 
-    fn login_action(&mut self, action: LoginAction, lobby: &mut Lobby) {
+    #[cfg(target_os = "ios")]
+    pub fn touch_login(&mut self) -> Option<&mut LoginScreen> {
+        (self.screen == Some(LobbyScreen::Login) && self.overlay.is_none() && !self.credits.visible
+            && !self.replay.visible && !self.replay_menu_shown() && !self.key_crypt.visible
+            && self.login.auth_visible && self.login.card.is_none() && self.h5.is_none()).then_some(&mut self.login)
+    }
+
+    pub(crate) fn login_action(&mut self, action: LoginAction, lobby: &mut Lobby) {
         match action {
             LoginAction::Login { account, password } => match lobby.login.config() {
                 Some(config) => {
