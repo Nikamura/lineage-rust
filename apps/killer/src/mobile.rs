@@ -256,6 +256,8 @@ pub struct Mobile {
     second_half: bool,
     pub editing: bool,
     login_press: Option<(u64, LoginHit)>,
+    login_check: Option<std::thread::JoinHandle<bool>>,
+    login_ready: Option<bool>,
 }
 
 impl Mobile {
@@ -649,7 +651,53 @@ impl Mobile {
         None
     }
 
-    pub fn login_frame(&self, ctx: &Context, l: Layout, scale: f32, login: &LoginScreen, connecting: bool) -> DrawList {
+    // Ask iOS for LAN access before the first password submission. Check only
+    // the configured private endpoint, once, without sending any account data.
+    fn login_status(&mut self, p: &Painter, at: Pos2) {
+        let Some(ip) = option_env!("KILLER_IOS_LOGIN_HOST")
+            .and_then(|s| s.trim().parse::<std::net::Ipv4Addr>().ok())
+            .filter(|ip| ip.is_private())
+        else {
+            return;
+        };
+        let addr = std::net::SocketAddr::from((ip, crate::lobby::config::DEFAULT_PORT));
+        if self.login_ready.is_none() {
+            if let Some(job) = &self.login_check {
+                if job.is_finished() {
+                    let ready = self.login_check.take().unwrap().join().unwrap_or(false);
+                    log::info!("Login server {addr} sent a greeting: {ready}");
+                    self.login_ready = Some(ready);
+                }
+            } else {
+                self.login_check = Some(std::thread::spawn(move || {
+                    // The initial connection can fail while the permission prompt is open.
+                    if login_greeting(addr) {
+                        return true;
+                    }
+                    std::thread::sleep(std::time::Duration::from_secs(3));
+                    login_greeting(addr)
+                }));
+            }
+        }
+        let (text, color) = match self.login_ready {
+            Some(true) => (format!("{ip}  ·  Reachable"), Color::from_rgb(170, 223, 177)),
+            Some(false) => ("Check Wi-Fi and Local Network access".to_string(), GOLD),
+            None => (format!("Checking {ip}…"), IVORY),
+        };
+        let note = p.layout_no_wrap(text, FontId::proportional(12.), color);
+        let rect = Rect::from_center_size(at, note.size());
+        p.rect_filled(rect.expand2(vec2(8., 5.)), 8, INK);
+        p.galley(rect.min, note, color);
+    }
+
+    pub fn login_frame(
+        &mut self,
+        ctx: &Context,
+        l: Layout,
+        scale: f32,
+        login: &LoginScreen,
+        connecting: bool,
+    ) -> DrawList {
         let mut list = DrawList::default();
         let geometry = LoginLayout::new(l.safe, self.editing);
         let logo = geometry.emblem;
@@ -724,6 +772,7 @@ impl Mobile {
         label(&p, submit.center(), if connecting { "Connecting…" } else { "Log in" }, 17., Color::from_rgb(33, 25, 18));
         if !self.editing {
             let options = geometry.options();
+            self.login_status(&p, pos2(logo.center().x, options.center().y));
             plate(&p, options.shrink2(vec2(6., 7.)), 12, INK, EDGE);
             label(&p, options.center(), "Options", 13., IVORY);
             let msg = if login.message.is_empty() { crate::lobby_c4::COPYRIGHT } else { &login.message };
@@ -736,11 +785,41 @@ impl Mobile {
     }
 }
 
+fn login_greeting(addr: std::net::SocketAddr) -> bool {
+    use std::{io::Read, net::TcpStream, time::Duration};
+    let timeout = Duration::from_secs(4);
+    let Ok(mut stream) = TcpStream::connect_timeout(&addr, timeout) else { return false };
+    let mut header = [0; 2];
+    stream.set_read_timeout(Some(timeout)).is_ok()
+        && stream.read_exact(&mut header).is_ok()
+        && u16::from_le_bytes(header) > 2
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::ui2d::fixture_ui;
     use winit::{dpi::PhysicalPosition, event::DeviceId};
+
+    #[test]
+    fn login_check_reads_the_greeting_without_sending_credentials() {
+        use std::{
+            io::{Read, Write},
+            net::TcpListener,
+        };
+        for (frame, expected) in [(vec![194, 0], true), (vec![2, 0], false), (vec![1], false)] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            let server = std::thread::spawn(move || {
+                let (mut client, _) = listener.accept().unwrap();
+                client.write_all(&frame).unwrap();
+                client.shutdown(std::net::Shutdown::Write).unwrap();
+                assert_eq!(client.read(&mut [0]).unwrap(), 0);
+            });
+            assert_eq!(login_greeting(addr), expected);
+            server.join().unwrap();
+        }
+    }
 
     fn phone() -> Layout {
         Layout { safe: Rect::from_min_max(pos2(62., 0.), pos2(812., 381.)), density: 3. }

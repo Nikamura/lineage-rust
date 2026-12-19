@@ -68,6 +68,12 @@ impl ServerConfig {
     }
 
     pub fn load() -> Self {
+        // A device build may be provisioned for one server. Never silently send
+        // its credentials to the public default or to a stale saved host.
+        #[cfg(target_os = "ios")]
+        if let Some(host) = option_env!("KILLER_IOS_LOGIN_HOST") {
+            return Self { host: host.trim().to_owned(), port: DEFAULT_PORT };
+        }
         Self::path()
             .and_then(|path| std::fs::read_to_string(path).ok())
             .map(|text| Self::parse(&text))

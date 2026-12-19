@@ -18,6 +18,7 @@
 	<key>UIRequiresFullScreen</key><true/>
 	<key>UIStatusBarHidden</key><true/>
 	<key>UIViewControllerBasedStatusBarAppearance</key><false/>
+	<key>NSLocalNetworkUsageDescription</key><string>Connect to your Interlude login and game servers on the local network.</string>
 	<key>UIFileSharingEnabled</key><true/>
 	<key>LSSupportsOpeningDocumentsInPlace</key><true/>
 	<key>ITSAppUsesNonExemptEncryption</key><false/>

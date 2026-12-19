@@ -171,7 +171,10 @@ fn run(args: Args, event_loop: Result<EventLoop<()>, winit::error::EventLoopErro
     let mut app =
         app::App::new(args.client, args.tile, args.hour, args.screenshot, args.demo, args.demo_crowd, lobby_demo);
     app.adopt_detected_chronicle();
-    app.configure_hud(args.hud.as_deref());
+    let hud = args.hud.as_deref();
+    #[cfg(target_os = "ios")]
+    let hud = hud.or_else(|| (l2_dat::Chronicle::forced() == Some(l2_dat::Chronicle::Interlude)).then_some("interlude"));
+    app.configure_hud(hud);
     app.configure_download(
         args.client_url.or_else(|| option_env!("KILLER_CLIENT_URL").map(str::to_owned)),
         args.client_token.or_else(|| option_env!("KILLER_CLIENT_TOKEN").map(str::to_owned)),

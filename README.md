@@ -167,9 +167,25 @@ sh scripts/ios_bundle.sh                        # simulator build -> target/ios/
 sh scripts/ios_bundle.sh aarch64-apple-ios      # device build
 ```
 
-The app has no local client folder, so pass the bucket at build time with `KILLER_CLIENT_URL`
-(and optionally `KILLER_CLIENT_TOKEN`). Device builds are signed with `IOS_SIGN_IDENTITY`
-(ad-hoc by default). `.github/workflows/ios.yml` builds an `.ipa` in CI.
+Set `KILLER_IOS_LOGIN_HOST` at build time for an iPhone dedicated to a private server.
+This overrides the saved login host on iOS and uses port 2106. A private IPv4 address
+also enables a greeting check on the login screen. Allow Local Network access when
+prompted. The check sends no credentials. The game server address returned at login
+must also be reachable from the phone.
+
+The app reads game files from `Documents/L2Killer` in its data container. For a local
+install, sign the device build with an Apple Development identity and a matching
+embedded provisioning profile. The default script signature is ad hoc, which is
+suitable for the simulator. After installing the development build, copy the client
+directory before first launch (the source folder should contain `system`, `maps`, etc.):
+
+```sh
+xcrun devicectl device copy to --device "$UDID" --domain-type appDataContainer \
+  --domain-identifier "$BUNDLE_ID" --source "$KILLER_CLIENT_DIR" --destination Documents/L2Killer
+```
+
+Alternatively, set `KILLER_CLIENT_URL` (and optionally `KILLER_CLIENT_TOKEN`) at build time
+to download assets on launch. `.github/workflows/ios.yml` builds an `.ipa` in CI.
 
 ## Android
 
