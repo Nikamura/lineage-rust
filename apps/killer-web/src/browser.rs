@@ -638,7 +638,10 @@ impl WebClient {
 
     pub fn movement(&mut self, forward: bool, back: bool, left: bool, right: bool, fast: bool) {
         self.movement = Movement { forward, back, left, right, fast };
-        if let Some(runtime)=&mut self.runtime {runtime.keyboard_moving=(forward || back) && !runtime.ui.chat_focused();}
+        if let Some(runtime)=&mut self.runtime {
+            runtime.keyboard_moving=(forward || back || left || right) && !runtime.ui.chat_focused();
+            runtime.walk_keys=self.movement;
+        }
     }
 
     #[allow(clippy::too_many_arguments)]

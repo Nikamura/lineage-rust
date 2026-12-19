@@ -125,24 +125,7 @@ impl Joystick {
     /// Both clients use camera-relative destinations and send one stop on release.
     pub fn drive(&self, world: &mut killer_world::World, camera: &killer_render::camera::Camera,
         sent: &mut Option<(Instant, (f32,f32))>, ground: impl FnOnce(glam::Vec3) -> Option<f32>) -> Option<killer_world::NetCommand> {
-        let me = world.me.as_mut()?;
-        let from = me.position;
-        let origin = from.round().as_ivec3().to_array();
-        let Some((right, forward)) = self.vector() else {
-            sent.take()?;
-            me.dest = None;
-            return Some(killer_world::NetCommand::MoveTo { target: origin, origin });
-        };
-        if sent.is_some_and(|(at,last)| at.elapsed() < Duration::from_millis(250) && last.0*right + last.1*forward >= 0.96) {
-            return None;
-        }
-        let ahead = (camera.target-camera.eye).truncate().normalize_or_zero();
-        let side = glam::Vec2::new(-ahead.y, ahead.x);
-        let mut target = from + (ahead*forward + side*right).extend(0.)*500.;
-        target.z = ground(target).unwrap_or(from.z);
-        *sent = Some((Instant::now(),(right, forward)));
-        world.walk_ahead(target);
-        Some(killer_world::NetCommand::MoveTo {target:target.round().as_ivec3().to_array(),origin})
+        drive_toward(self.vector(), world, camera, sent, ground)
     }
 
     pub fn vector(&self) -> Option<(f32, f32)> {
@@ -155,6 +138,39 @@ impl Joystick {
         }
         Some(((dx / length) as f32, (-dy / length) as f32))
     }
+}
+
+/// Walks toward `vector` (right, forward), relative to the camera: a destination 500 units ahead,
+/// resent every 250 ms or when the direction turns, and one stop when `vector` becomes `None`.
+/// The touch joystick and the WASD keys share it.
+pub fn drive_toward(vector: Option<(f32, f32)>, world: &mut killer_world::World, camera: &killer_render::camera::Camera,
+    sent: &mut Option<(Instant, (f32,f32))>, ground: impl FnOnce(glam::Vec3) -> Option<f32>) -> Option<killer_world::NetCommand> {
+    let me = world.me.as_mut()?;
+    let from = me.position;
+    let origin = from.round().as_ivec3().to_array();
+    let Some((right, forward)) = vector else {
+        sent.take()?;
+        me.dest = None;
+        return Some(killer_world::NetCommand::MoveTo { target: origin, origin });
+    };
+    if sent.is_some_and(|(at,last)| at.elapsed() < Duration::from_millis(250) && last.0*right + last.1*forward >= 0.96) {
+        return None;
+    }
+    let ahead = (camera.target-camera.eye).truncate().normalize_or_zero();
+    let side = glam::Vec2::new(-ahead.y, ahead.x);
+    let mut target = from + (ahead*forward + side*right).extend(0.)*500.;
+    target.z = ground(target).unwrap_or(from.z);
+    *sent = Some((Instant::now(),(right, forward)));
+    world.walk_ahead(target);
+    Some(killer_world::NetCommand::MoveTo {target:target.round().as_ivec3().to_array(),origin})
+}
+
+/// The (right, forward) unit vector for held movement keys, or `None` when none are held
+/// or opposite keys cancel out.
+pub fn key_vector(forward: bool, back: bool, left: bool, right: bool) -> Option<(f32, f32)> {
+    let axis = |plus: bool, minus: bool| f32::from(u8::from(plus)) - f32::from(u8::from(minus));
+    let vector = glam::Vec2::new(axis(right, left), axis(forward, back));
+    (vector != glam::Vec2::ZERO).then(|| { let unit = vector.normalize(); (unit.x, unit.y) })
 }
 
 #[cfg(test)]
@@ -232,5 +248,16 @@ mod tests {
         let rest = joystick.handle(touch(1, TouchPhase::Ended, 300.0, 700.0), SCREEN, 3.0);
         assert_eq!(rest.len(), 1);
         assert!(joystick.handle(touch(2, TouchPhase::Started, 300.0, 700.0), SCREEN, 3.0).is_empty());
+    }
+
+    #[test]
+    fn movement_keys_give_a_unit_vector_and_opposites_cancel() {
+        assert_eq!(key_vector(false, false, false, false), None);
+        assert_eq!(key_vector(true, true, false, false), None);
+        assert_eq!(key_vector(true, false, false, false), Some((0.0, 1.0)));
+        assert_eq!(key_vector(false, true, false, false), Some((0.0, -1.0)));
+        assert_eq!(key_vector(false, false, true, false), Some((-1.0, 0.0)));
+        let (right, forward) = key_vector(true, false, false, true).unwrap();
+        assert!((right - forward).abs() < 1e-6 && (right.hypot(forward) - 1.0).abs() < 1e-6);
     }
 }
