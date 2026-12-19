@@ -1030,9 +1030,13 @@ impl App {
                 return;
             }
             if let Some(cctv) = &self.cctv {
+                // Wrong credentials or a blocked account; "already in use" (7) and the rest just retry.
+                if let NetEvent::LoginRefused { code: 2 | 3, text } | NetEvent::LoginBlocked { text, .. } = &event {
+                    cctv.refused(text);
+                }
                 let lost = match &event {
                     NetEvent::Error(why) => Some(why.clone()),
-                    NetEvent::LoginRefused { text, .. } | NetEvent::LoginBlocked { text, .. } => Some(text.clone()),
+                    NetEvent::LoginRefused { text, .. } => Some(text.clone()),
                     NetEvent::Closed | NetEvent::Session(SessionEvent::ServerClosed) => Some("closed".into()),
                     NetEvent::ServerList(servers) if servers.is_empty() => Some("no game server listed".into()),
                     NetEvent::Session(SessionEvent::Characters(list)) if list.is_empty() => Some("the camera account has no character".into()),

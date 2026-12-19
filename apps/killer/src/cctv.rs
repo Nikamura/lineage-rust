@@ -4,8 +4,8 @@
 //!
 //! Everything goes to `out`, atomically: `<id>.webp` (via `cwebp`, or `<id>.png` without it) and
 //! `index.json` = `{"time": ms, "cameras": [{"id", "name", "x", "y", "z", "file", "time"}]}`.
-//! Anything unexpected (closed connection, no capture for a while) ends the process with an
-//! error, so the service manager restarts it with a clean login.
+//! Anything unexpected (closed connection, no capture for a while) ends the process with code 3,
+//! so the service manager restarts it with a clean login. A refused login ends it with code 4.
 
 use crate::camera::FreeCamera;
 use glam::Vec3;
@@ -177,6 +177,15 @@ impl Cctv {
         log::info!("cctv: logging in as {account}");
         self.phase = Phase::Entering { since: Instant::now(), steady: None };
         Some((account, password))
+    }
+
+    /// The login server refused the account. Exits with code 4, which the container entrypoint
+    /// answers by waiting an hour: the login server bans an address after a few wrong passwords,
+    /// and the renderer shares its address with every browser player.
+    pub fn refused(&self, why: &str) -> ! {
+        log::error!("cctv: login refused ({why}); exiting");
+        eprintln!("cctv: login refused ({why})");
+        std::process::exit(4);
     }
 
     /// Ends the process: the service restarts it with a fresh login.
