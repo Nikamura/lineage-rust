@@ -27,6 +27,9 @@ struct Marks {
     spans: std::collections::HashMap<&'static str,f32>,
 }
 
+/// Radians per second that holding Q or E turns the camera.
+const TURN_SPEED: f32 = 2.0;
+
 pub struct Runtime {
     pub client: Client,
     pub audio: crate::audio::Audio,
@@ -91,6 +94,11 @@ pub struct Runtime {
     pub leave_requested: bool,
     pub exit_requested: bool,
     pub keyboard_moving: bool,
+    /// WASD held in the browser; walks the character like the touch joystick.
+    pub walk_keys: crate::camera::Movement,
+    keyboard_sent: Option<(Instant,(f32,f32))>,
+    /// Q held turns the camera left, E right: -1, 0 or 1.
+    pub turn_keys: f32,
     pub cursor: Option<(f32,f32)>,
     pub hovered: Option<(i32,u64)>,
     pub loading_profile: [f64;4],
@@ -176,7 +184,7 @@ impl Runtime {
         let music_times=client.read_system_text("alaudio.int").map(|text|{let ini=killer_ui::ini::parse_ini(&text);crate::zone_music::MusicTimes::read(|section,key|ini.get(section,key).map(str::to_owned))}).unwrap_or_default();
         if let Err(error)=shared.collision.tile(&mut client,&killer_assets::tiles::tile_name(anchor.x,anchor.y),&level) {log::warn!("colisão do tile: {error}");}
         Ok(Self { layout,mobile:Default::default(),joystick:Default::default(),joystick_sent:None,surface_size:size,client,audio,audio_frame:None,audio_time:0.0,world,ui,orbit,ground,trace,tables,cache:{let mut cache=CharacterCache::default();cache.set_sound_config(sound_config);cache},items:Default::default(),fences:Default::default(),sound_bank:Default::default(),shakes:Default::default(),fade:Default::default(),fade_shown:false,effects:Default::default(),flying_classes:Default::default(),abnormal:Default::default(),shared,walk_warned:Default::default(),walk_state:Default::default(),marks:Default::default(),level,zones,neighbours,moving_trace:Default::default(),options,video:None,labels:Vec::new(),lights,display,
-            bank:TextureBank::new(),radar_toggle:false,binds,modern,context:egui::Context::default(),painter:egui_wgpu::Renderer::new(renderer.device(),format,Default::default()),chat:Vec::new(),crest_inbox:Default::default(),scale,tile:killer_assets::tiles::tile_name(anchor.x,anchor.y),online:spawn.is_some(),disconnect_accepted:false,leave_requested:false,exit_requested:false,keyboard_moving:false,cursor:None,hovered:None,loading_profile:[setup_ms,ground_ms-setup_ms,trace_ms-ground_ms,started.elapsed().as_secs_f64()*1000.0-trace_ms],profile:[0.0;4],profile_frames:0,load_worst:0.0,load_total:0.0,loads:0,inflight:Vec::new(),banks_age:0.0,zone_music:Default::default(),music_zone:None,music_times,fishing_host:Default::default(),fishing_target:None,appendix:Default::default(),windows_age:0.0,windows_saved:None,console_mark:Default::default() })
+            bank:TextureBank::new(),radar_toggle:false,binds,modern,context:egui::Context::default(),painter:egui_wgpu::Renderer::new(renderer.device(),format,Default::default()),chat:Vec::new(),crest_inbox:Default::default(),scale,tile:killer_assets::tiles::tile_name(anchor.x,anchor.y),online:spawn.is_some(),disconnect_accepted:false,leave_requested:false,exit_requested:false,keyboard_moving:false,walk_keys:Default::default(),keyboard_sent:None,turn_keys:0.0,cursor:None,hovered:None,loading_profile:[setup_ms,ground_ms-setup_ms,trace_ms-ground_ms,started.elapsed().as_secs_f64()*1000.0-trace_ms],profile:[0.0;4],profile_frames:0,load_worst:0.0,load_total:0.0,loads:0,inflight:Vec::new(),banks_age:0.0,zone_music:Default::default(),music_zone:None,music_times,fishing_host:Default::default(),fishing_target:None,appendix:Default::default(),windows_age:0.0,windows_saved:None,console_mark:Default::default() })
     }
 
     pub fn ground_diagnostic(&self) -> Option<serde_json::Value> {
@@ -402,6 +410,7 @@ impl Runtime {
         self.mobile=Default::default();
         self.joystick.reset();
         self.joystick_sent=None;
+        self.keyboard_sent=None;
         let mut ui=GameUi::load_with_touch(&mut self.client,self.ui.desktop.size,self.layout.is_some()).map_err(|e|e.to_string())?;
         ui.set_tab_names(&self.tables);
         self.modern.sync(&mut ui);
@@ -715,6 +724,9 @@ impl Runtime {
         self.world.teleport_fades=true;
         let held=self.binds.hold(dt);
         self.exec_engine_commands(held,killer_world::engine_input::InputAction::Hold,dt);
+        if self.turn_keys!=0.0 && !self.ui.chat_focused() && !self.ui.keys.ctrl && !self.ui.keys.alt {
+            self.orbit.turn(self.turn_keys*TURN_SPEED*dt);
+        }
         self.world.tick(dt);
         if !before.is_empty() {
             let origin=self.world.me.as_ref().map_or(Vec3::ZERO,|me|me.position);
@@ -954,6 +966,15 @@ impl Runtime {
             self.mobile.tick_shot(&mut self.ui,&self.world,Instant::now());
             if self.mobile.busy(&self.ui) { self.joystick.reset(); }
             if let Some(command)=self.joystick.drive(&mut self.world,&camera,&mut self.joystick_sent,|p| {
+                self.neighbours.ground_at(p,&self.ground).ground_at(p.x,p.y,p.z+200.,p.z-400.)
+            }) { self.ui.keys.send(command); }
+        }
+        if self.joystick.vector().is_none() {
+            let keys=self.walk_keys;
+            let held=!self.ui.chat_focused() && !self.ui.keys.ctrl && !self.ui.keys.alt && !self.world.camera_fixed
+                && self.world.me.as_ref().is_some_and(|me|!me.dead);
+            let vector=held.then(||crate::joystick::key_vector(keys.forward,keys.back,keys.left,keys.right)).flatten();
+            if let Some(command)=crate::joystick::drive_toward(vector,&mut self.world,&camera,&mut self.keyboard_sent,|p| {
                 self.neighbours.ground_at(p,&self.ground).ground_at(p.x,p.y,p.z+200.,p.z-400.)
             }) { self.ui.keys.send(command); }
         }
