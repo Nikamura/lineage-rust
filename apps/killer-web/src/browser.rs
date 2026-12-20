@@ -640,7 +640,7 @@ impl WebClient {
     pub fn movement(&mut self, forward: bool, back: bool, left: bool, right: bool, fast: bool, turn_left: bool, turn_right: bool) {
         self.movement = Movement { forward, back, left, right, fast };
         if let Some(runtime)=&mut self.runtime {
-            runtime.keyboard_moving=(forward || back || left || right) && !runtime.ui.chat_focused();
+            runtime.keyboard_moving=(forward || back || left || right) && runtime.ui.movement_keys_enabled();
             runtime.walk_keys=self.movement;
             runtime.turn_keys=f32::from(u8::from(turn_right))-f32::from(u8::from(turn_left));
         }

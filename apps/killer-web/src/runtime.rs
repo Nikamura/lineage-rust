@@ -724,7 +724,7 @@ impl Runtime {
         self.world.teleport_fades=true;
         let held=self.binds.hold(dt);
         self.exec_engine_commands(held,killer_world::engine_input::InputAction::Hold,dt);
-        if self.turn_keys!=0.0 && !self.ui.chat_focused() && !self.ui.keys.ctrl && !self.ui.keys.alt {
+        if self.turn_keys!=0.0 && self.ui.movement_keys_enabled() {
             self.orbit.turn(self.turn_keys*TURN_SPEED*dt);
         }
         self.world.tick(dt);
@@ -971,7 +971,7 @@ impl Runtime {
         }
         if self.joystick.vector().is_none() {
             let keys=self.walk_keys;
-            let held=!self.ui.chat_focused() && !self.ui.keys.ctrl && !self.ui.keys.alt && !self.world.camera_fixed
+            let held=self.ui.movement_keys_enabled() && !self.world.camera_fixed
                 && self.world.me.as_ref().is_some_and(|me|!me.dead);
             let vector=held.then(||crate::joystick::key_vector(keys.forward,keys.back,keys.left,keys.right)).flatten();
             if let Some(command)=crate::joystick::drive_toward(vector,&mut self.world,&camera,&mut self.keyboard_sent,|p| {

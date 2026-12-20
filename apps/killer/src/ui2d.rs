@@ -4514,6 +4514,14 @@ impl GameUi {
         self.chat.focused
     }
 
+    /// The browser samples held movement keys separately from text events.
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub fn movement_keys_enabled(&self) -> bool {
+        !self.keys.ctrl && !self.keys.alt && !self.chat_focused()
+            && !self.dialog.as_ref().is_some_and(|dialog| dialog.view.input.is_some())
+            && !self.html_form_focused()
+    }
+
     pub fn unfocus_chat(&mut self) {
         self.chat.focused = false;
     }
@@ -8022,6 +8030,7 @@ pub(crate) mod tests {
     #[test]
     fn board_search_sends_the_typed_query_on_click_and_enter() {
         let mut ui = game_ui((1024, 768));
+        assert!(ui.movement_keys_enabled());
         for (command, enter) in [("_bbsmarket;sell;0;", false), ("_bbs_search_item", true)] {
             let html = format!(r#"<html><body><edit var="q" width=180 length=30 action="bypass {command} $q"><button value="Find" action="bypass {command} $q" width=56 height=21></body></html>"#);
             ui.show_board(Some((&[], &html)));
@@ -8035,6 +8044,7 @@ pub(crate) mod tests {
             assert!(ui.mouse_down(edit.0, edit.1));
             assert_eq!(ui.mouse_up(), None);
             assert_eq!(ui.board.html_form.focus, Some(0));
+            assert!(!ui.movement_keys_enabled());
             assert_eq!(ui.key(InputKey::Enter), KeyAction::Consumed);
             assert!(!ui.board.locked);
             for ch in "long sword".chars() {
