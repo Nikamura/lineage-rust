@@ -191,6 +191,8 @@ pub mod ui_option_apply;
 #[path = "../../killer/src/ui_option_config.rs"]
 pub mod ui_option_config;
 #[cfg(target_arch = "wasm32")]
+#[path = "../../killer/src/saved_login.rs"]
+pub mod saved_login;
 #[path = "../../killer/src/ping_cache.rs"]
 pub mod ping_cache;
 

@@ -20,6 +20,7 @@ mod notifies;
 mod world_sound;
 mod skill_sound;
 mod lobby_c4;
+mod saved_login;
 mod hud_h5;
 mod hud_h5_social;
 mod hud_h5_system;

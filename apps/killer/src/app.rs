@@ -352,6 +352,8 @@ pub struct App {
     ui_captured: bool,
     hud: HudMode,
     lobby_demo: Option<LobbyDemo>,
+    /// `--lobby` screens use synthetic data and must not log in with a saved login.
+    lobby_offline: bool,
     download: Option<crate::download::Download>,
     download_source: Option<(String, Option<String>)>,
     keyboard_shown: bool,
@@ -525,6 +527,7 @@ impl App {
             interlude_hud: false,
             ui_captured: false,
             hud: if cfg!(any(target_os = "ios", target_os = "android")) { HudMode::Hidden } else { HudMode::default() },
+            lobby_offline: lobby_demo.is_some() || demo,
             lobby_demo,
             download: None,
             download_source: None,
@@ -1224,11 +1227,17 @@ impl App {
                 }
                 NetEvent::LoginRefused { code, text } => {
                     log::error!("rede: {text}");
+                    if let Some(c4) = self.lobby_c4.as_mut() {
+                        c4.forget_login();
+                    }
                     let status = self.refusal_status(code, text);
                     self.back_to_login(status);
                 }
                 NetEvent::LoginBlocked { flags, messages, text } => {
                     log::error!("rede: {text}");
+                    if let Some(c4) = self.lobby_c4.as_mut() {
+                        c4.forget_login();
+                    }
                     let status = self.blocked_status(flags, &messages, text);
                     self.back_to_login(status);
                 }
@@ -4107,6 +4116,9 @@ impl App {
                             .map(|text| parse_ini(&text))
                             .unwrap_or_else(|| parse_ini(""));
                         c4.set_ping_cache(crate::ping_cache::PingCache::from_ini(&ini, crate::ping_cache::now_key()));
+                        if self.cctv.is_none() && !self.lobby_offline {
+                            c4.set_saved_login(crate::saved_login::load_at_launch(&self.client_root));
+                        }
                     }
                     if created
                         && let Ok(client) = open_uploader(&mut self.uploader, &self.client_root)
@@ -4149,6 +4161,11 @@ impl App {
                             },
                             Err(e) => log::warn!("créditos {link}: {e}"),
                         }
+                    }
+                    if let Some(change) = c4.take_login_store()
+                        && let Err(e) = crate::saved_login::store(&self.client_root, &change)
+                    {
+                        log::warn!("login.ini: {e}");
                     }
                     let ping_edits = c4.take_ping_edits();
                     if !ping_edits.is_empty() {

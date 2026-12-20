@@ -208,6 +208,7 @@ async function start(data) {
     stage('complete','engine');
     status('Restoring preferences…');
     client.restore_preferences(data.preferences);
+    client.restore_saved_login(data.login || '');
     try {client.restore_settings(data.settings || '{}');}
     catch {postMessage({type:'warning',text:'The saved settings are invalid. Using the original files for this session.'});}
     if (data.files) {
@@ -301,6 +302,7 @@ function guarded(target) {
 function beginFrames(initialPreferences) {
     let preferences = initialPreferences;
     let settingsRevision = client.settings_revision();
+    let login = client.saved_login();
     let measuredAt=performance.now(),frames=0,cpu=0,worst=0;
     const frame = time => {
         if (failed) return;
@@ -337,6 +339,8 @@ function beginFrames(initialPreferences) {
             if (current !== preferences) { preferences = current; postMessage({type:'preferences',text:current}); }
             const revision = client.settings_revision();
             if (revision !== settingsRevision) {settingsRevision=revision;postMessage({type:'settings',text:client.settings()});}
+            const savedLogin = client.saved_login();
+            if (savedLogin !== login) { login = savedLogin; postMessage({type:'login',text:savedLogin}); }
             requestAnimationFrame(frame);
         } catch (error) { failure(error); }
     };

@@ -14,6 +14,18 @@ pub fn hud_preferences() -> String { HUD.with(|text| text.borrow().clone()) }
 #[cfg(target_arch = "wasm32")]
 pub fn set_hud_preferences(text: String) { HUD.with(|value| *value.borrow_mut() = text); }
 
+// Kept apart from the settings files, which feed the prepared-scene cache keys.
+#[cfg(target_arch = "wasm32")]
+thread_local! {
+    static LOGIN: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn saved_login() -> String { LOGIN.with(|text| text.borrow().clone()) }
+
+#[cfg(target_arch = "wasm32")]
+pub fn set_saved_login(text: String) { LOGIN.with(|value| *value.borrow_mut() = text); }
+
 #[cfg(not(target_arch = "wasm32"))]
 pub use std::fs;
 

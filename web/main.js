@@ -105,6 +105,8 @@ function start(files,trusted=false,streaming=false) {
     const surface = canvas.transferControlToOffscreen();
     let preferences = '';
     let settings = '{}';
+    let login = '';
+    try { login = localStorage.getItem('killer.login') || ''; } catch {}
     try { preferences = localStorage.getItem('killer.hud') || ''; settings = localStorage.getItem('killer.settings') || '{}'; } catch {warn('Could not read the preferences saved in this browser.');}
     preferences = withStyle(preferences, document.querySelector('#hud-style').value);
     try { localStorage.setItem('killer.hud', preferences); } catch {}
@@ -117,7 +119,7 @@ function start(files,trusted=false,streaming=false) {
         safe.style.cssText='position:fixed;visibility:hidden;pointer-events:none;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)';
         document.body.append(safe);
     }
-    worker.postMessage({ type: 'start', ...viewSettings(), canvas: surface, files, trusted, streaming, mode, crowd, varied, scale: devicePixelRatio, preferences, settings, chronicle, gateway:document.querySelector('#gateway').value }, [surface]);
+    worker.postMessage({ type: 'start', ...viewSettings(), canvas: surface, files, trusted, streaming, mode, crowd, varied, scale: devicePixelRatio, preferences, settings, login, chronicle, gateway:document.querySelector('#gateway').value }, [surface]);
 }
 
 let remoteStats=null;
@@ -200,6 +202,10 @@ worker.addEventListener('message', ({ data }) => {
     } else if (data.type === 'preferences' || data.type === 'settings') {
         try { localStorage.setItem(data.type === 'settings' ? 'killer.settings' : 'killer.hud', data.text); }
         catch {warn('Could not save preferences in this browser.');}
+    } else if (data.type === 'login') {
+        // The account and password of the last login that reached the server list.
+        try { if (data.text) localStorage.setItem('killer.login', data.text); else localStorage.removeItem('killer.login'); }
+        catch {warn('Could not save the login in this browser.');}
     } else if (data.type === 'preparationStats') {
         console.info('Preparation',JSON.stringify(data));
     } else if (data.type === 'loadingStats') {

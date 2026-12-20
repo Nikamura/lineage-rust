@@ -138,7 +138,10 @@ impl WebLobby {
 
     pub fn c4_frame(&mut self,renderer: &mut Renderer,adapter: &wgpu::Adapter,ui_size: (i32,i32),dt_ms: u32,frame_size: (u32,u32),touch_margin:Option<i32>,login_panel: Option<(crate::mobile::Layout,&mut crate::mobile::Mobile,&egui::Context,f32)>) {
         let class_info: &[l2_dat::ClassInfo]=self.lobby.view.as_ref().map_or(&[],|view|view.class_info.as_slice());
+        let created=self.c4.is_none();
         let c4=self.c4.get_or_insert_with(||crate::lobby_c4::LobbyC4::new(ui_size,&self.tables,class_info));
+        if created {c4.set_saved_login(crate::saved_login::load_at_launch());}
+        if let Some(change)=c4.take_login_store() {crate::saved_login::store(&change);}
         if let Some(margin)=touch_margin { c4.set_touch_layout(margin); }
         c4.resize(ui_size);
         c4.update(&mut self.lobby,dt_ms);
@@ -241,6 +244,13 @@ impl WebLobby {
             _=>text.chars().next().filter(|_|text.chars().count()==1).map(InputKey::Char),
         };
         if let Some(key)=key {c4.key(key,shift,&mut self.lobby,&self.font);}
+    }
+
+    pub fn forget_login(&mut self) {
+        match self.c4.as_mut() {
+            Some(c4)=>c4.forget_login(),
+            None=>crate::saved_login::store(&crate::saved_login::LoginStore::Forget),
+        }
     }
 
     pub fn refusal_text(&self,code: u8) -> Option<String> {

@@ -229,6 +229,11 @@ impl WebClient {
 
     pub fn restore_preferences(&mut self, text: String) { killer_platform::set_hud_preferences(text); }
 
+    /// The saved login text (`saved_login.rs`), kept by the page in `localStorage`.
+    pub fn saved_login(&self) -> String { killer_platform::saved_login() }
+
+    pub fn restore_saved_login(&mut self, text: String) { killer_platform::set_saved_login(text); }
+
     pub fn login_start(&mut self, account: String, mut password: String) -> Result<(),JsValue> {
         if self.runtime.is_some() {self.load_lobby()?;}
         self.entry_events.clear();
@@ -361,6 +366,12 @@ impl WebClient {
         if self.network.disconnect_pending {return;}
         let refusal=self.network.take_refusal();
         let blocked=self.network.take_blocked();
+        if refusal.is_some() || blocked.is_some() {
+            match self.lobby.as_mut() {
+                Some(lobby)=>lobby.forget_login(),
+                None=>crate::saved_login::store(&crate::saved_login::LoginStore::Forget),
+            }
+        }
         let text=(!self.modern_lobby()).then_some(()).and(refusal).and_then(|code|self.lobby.as_ref().and_then(|lobby|lobby.refusal_text(code)))
             .or_else(||(!self.modern_lobby()).then_some(()).and(blocked).and_then(|(flags,messages)|self.lobby.as_ref().and_then(|lobby|lobby.blocked_text(flags,&messages))));
         self.lobby_state().back_to_login(text.unwrap_or(message));

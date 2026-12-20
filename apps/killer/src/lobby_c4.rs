@@ -11,6 +11,7 @@ use killer_ui::lobby_notice::{Kind, Notice, NoticeAction, NoticeLabels};
 use killer_ui::lobby_replay::{ReplayAction, ReplayLabels, ReplayWnd};
 use killer_ui::replay_menu::{FunctionAction, ReplayLogoWnd, ReplayMenuWnd, ReplayPlayWnd};
 use killer_ui::lobby_select::{CharCard, NameTag, SecondLine, SelectAction, SelectScreen, SelectTexts, karma_color, remaining_text};
+use crate::saved_login::{LoginStore, SavedLogin};
 use killer_ui::lobby_servers::{ServerAction, ServerEntry, ServerLabels, ServerSelect, server_name};
 use l2_net::game::NewCharacter;
 
@@ -76,6 +77,11 @@ pub struct LobbyC4 {
     use_key_crypt: bool,
     language_type: i32,
     auto_logon: Option<killer_assets::login_ini::AutoLogOn>,
+    saved_login: Option<SavedLogin>,
+    // Log in with the saved login on the first login screen of this launch.
+    auto_login: bool,
+    attempt: Option<SavedLogin>,
+    login_store: Option<LoginStore>,
     has_eula: bool,
     has_warning: bool,
     overlay: Option<Overlay>,
@@ -94,6 +100,9 @@ pub struct LobbyC4 {
     options_requested: bool,
     options_close_requested: bool,
     servers_seen: Option<u32>,
+    // The one listed server was chosen for the player; hide the list while
+    // the character list loads.
+    auto_server: bool,
     ping_requests: Vec<(u8, [u8; 4], u16)>,
     ping_cache: crate::ping_cache::PingCache,
     ping_edits: Vec<crate::ui_option_config::ConfigEdit>,
@@ -167,6 +176,10 @@ impl LobbyC4 {
             use_key_crypt,
             language_type: tables.language_type,
             auto_logon: tables.login_ini.auto_logon.clone(),
+            saved_login: None,
+            auto_login: false,
+            attempt: None,
+            login_store: None,
             has_eula,
             has_warning,
             overlay: None,
@@ -185,6 +198,7 @@ impl LobbyC4 {
             options_requested: false,
             options_close_requested: false,
             servers_seen: None,
+            auto_server: false,
             ping_requests: Vec::new(),
             ping_cache: Default::default(),
             ping_edits: Vec::new(),
@@ -251,6 +265,26 @@ impl LobbyC4 {
             self.create.touch_margin = Some(margin);
             self.servers.landscape = true;
         }
+    }
+
+    /// The host's stored login, given once after creating the lobby.
+    pub fn set_saved_login(&mut self, saved: Option<SavedLogin>) {
+        self.auto_login = saved.is_some();
+        self.saved_login = saved;
+    }
+
+    /// Drop the stored login after a refusal or when the player logs out.
+    pub fn forget_login(&mut self) {
+        self.auto_login = false;
+        self.attempt = None;
+        self.saved_login = None;
+        // A lobby rebuilt after the launch holds no copy, so always clear storage.
+        self.login_store = Some(LoginStore::Forget);
+    }
+
+    /// A change for the host to write to its login storage.
+    pub fn take_login_store(&mut self) -> Option<LoginStore> {
+        self.login_store.take()
     }
 
     pub fn take_help_request(&mut self) -> Option<String> {
@@ -372,17 +406,31 @@ impl LobbyC4 {
                     self.overlay = None;
                     let text = if lobby.login.status.is_empty() { COPYRIGHT.to_string() } else { lobby.login.status.clone() };
                     self.login.set_message(&text);
+                    if let Some(saved) = self.saved_login.clone() {
+                        self.login.prefill(&saved.account, &saved.password);
+                        if std::mem::take(&mut self.auto_login) && self.replay_menu.is_none() {
+                            self.login_action(LoginAction::Login { account: saved.account, password: saved.password }, lobby);
+                        }
+                    }
                 }
                 self.sync_notice(lobby);
                 self.sync_card(lobby);
             }
             LobbyScreen::Servers => {
+                if let Some(attempt) = self.attempt.take()
+                    && self.saved_login.as_ref() != Some(&attempt)
+                {
+                    self.saved_login = Some(attempt.clone());
+                    self.login_store = Some(LoginStore::Save(attempt));
+                }
                 self.sync_servers(lobby);
                 if entered {
                     self.help_request = Some(killer_ui::lobby_servers::HELP_FILE.to_string());
                 }
                 self.overlay = None;
-                self.login.set_message("");
+                if !self.auto_server {
+                    self.login.set_message("");
+                }
             }
             LobbyScreen::Characters => {
                 self.overlay = None;
@@ -494,9 +542,22 @@ impl LobbyC4 {
                 None => requests.push((server.id, server.ip, server.port)),
             }
         }
+        self.servers.finish();
+        // Skip the server list when only one server can be entered. Cancel on
+        // the character screen logs out, so this cannot loop.
+        let mut open = self.servers.entries.iter().filter(|entry| entry.status == 1 && !entry.forbidden);
+        self.auto_server = match (open.next(), open.next()) {
+            (Some(entry), None) if self.servers.entries.len() == 1 => {
+                self.commands.push(LobbyCommand::ChooseServer(entry.id));
+                let text = format!("Entering {}…", entry.name);
+                self.login.set_message(&text);
+                requests.clear();
+                true
+            }
+            _ => false,
+        };
         self.servers.pending_pings = requests.len();
         self.ping_requests = requests;
-        self.servers.finish();
     }
 
     fn frame_h5(&self, lobby: &Lobby, font: &BitmapFont, tags: &[NameTag]) -> DrawList {
@@ -515,6 +576,7 @@ impl LobbyC4 {
                     None => crate::lobby_h5::original::paint_login_form(&mut list, &self.login, font, &texture_size),
                 }
             }
+            LobbyScreen::Servers if self.auto_server => self.login.paint_message(&mut list, font, self.size.0, self.size.1),
             LobbyScreen::Servers => crate::lobby_h5::original::paint_servers(&mut list, &self.servers, font, &texture_size),
             LobbyScreen::Characters => h5.paint_characters(&mut list, self.size, &self.select, font, &sys, self.cursor, tags),
             LobbyScreen::Create => h5.paint_create(&mut list, self.size, font, &sys, self.cursor, (self.create.rotate_visible, self.create.zoomed)),
@@ -559,7 +621,11 @@ impl LobbyC4 {
                     self.login.paint_backdrop(&mut list, font);
                     self.paint_h5_menu(&mut list, font);
                 }
-                self.servers.paint(&mut list, font);
+                if self.auto_server {
+                    self.login.paint_message(&mut list, font, self.size.0, self.size.1);
+                } else {
+                    self.servers.paint(&mut list, font);
+                }
             }
             LobbyScreen::Characters => {
                 self.select.paint(&mut list, font, tags);
@@ -607,7 +673,7 @@ impl LobbyC4 {
                 Some(overlay) => self.notice(overlay).hit(x, y).is_some(),
                 None => self.login.hit(x, y).is_some(),
             },
-            LobbyScreen::Servers => self.servers.hit(x, y).is_some(),
+            LobbyScreen::Servers => !self.auto_server && self.servers.hit(x, y).is_some(),
             LobbyScreen::Characters => self.select.hit(x, y).is_some(),
             LobbyScreen::Create => self.create.hit(x, y).is_some(),
         }
@@ -660,6 +726,7 @@ impl LobbyC4 {
                 }
                 None => self.login.mouse_down(x, y),
             },
+            LobbyScreen::Servers if self.auto_server => {}
             LobbyScreen::Servers => {
                 if !self.servers.help_bar_down(x, y) {
                     self.servers.mouse_down(x, y);
@@ -728,7 +795,7 @@ impl LobbyC4 {
                     }
                 }
             },
-            LobbyScreen::Servers if self.servers.help_bar_up(x, y) => {}
+            LobbyScreen::Servers if self.auto_server || self.servers.help_bar_up(x, y) => {}
             LobbyScreen::Servers => {
                 let action = if double { self.servers.double_click(x, y) } else { self.servers.mouse_up(x, y) };
                 if let Some(action) = action.or_else(|| self.servers.mouse_up_help(x, y, font)) {
@@ -799,6 +866,7 @@ impl LobbyC4 {
                     }
                 }
             },
+            LobbyScreen::Servers if self.auto_server => {}
             LobbyScreen::Servers => {
                 if key == InputKey::Enter
                     && let Some(action) = self.servers.enter()
@@ -833,6 +901,7 @@ impl LobbyC4 {
         match action {
             LoginAction::Login { account, password } => match lobby.login.config() {
                 Some(config) => {
+                    self.attempt = Some(SavedLogin { account: account.clone(), password: password.clone() });
                     lobby.login.connecting = true;
                     lobby.login.status.clear();
                     self.login.set_message("");
@@ -922,7 +991,10 @@ impl LobbyC4 {
             SelectAction::Create => self.commands.push(LobbyCommand::NewCharacter),
             SelectAction::Delete(slot) => self.commands.push(LobbyCommand::Delete(slot)),
             SelectAction::Restore(slot) => self.commands.push(LobbyCommand::Restore(slot)),
-            SelectAction::Exit => self.commands.push(LobbyCommand::Back),
+            SelectAction::Exit => {
+                self.forget_login();
+                self.commands.push(LobbyCommand::Back);
+            }
             SelectAction::Message(id) => self.say(id),
         }
     }
@@ -1319,6 +1391,68 @@ mod tests {
         c4.mouse_down(5, 5, &mut lobby, &font);
         c4.mouse_down(5, 5, &mut lobby, &font);
         assert!(!c4.credits_visible());
+    }
+
+    #[test]
+    fn a_saved_login_logs_in_once_is_replaced_after_success_and_forgotten_on_cancel() {
+        use crate::saved_login::{LoginStore, SavedLogin};
+        let (mut c4, mut lobby, _tables) = host();
+        let saved = SavedLogin { account: "karolis".into(), password: "secret".into() };
+        c4.set_saved_login(Some(saved.clone()));
+        c4.update(&mut lobby, 16);
+        assert!(matches!(c4.take_commands().as_slice(), [LobbyCommand::Connect { account, password, .. }] if account == "karolis" && password == "secret"));
+        // A failed connection shows the filled form but does not retry by itself.
+        lobby.back_to_login("closed".into());
+        c4.update(&mut lobby, 16);
+        assert!(c4.take_commands().is_empty());
+        assert_eq!(c4.login.id.text, "karolis");
+        assert_eq!(c4.take_login_store(), None);
+
+        // A new login that reaches the server list replaces the stored one.
+        c4.login_action(LoginAction::Login { account: "other".into(), password: "pw".into() }, &mut lobby);
+        let server = GameServer { id: 1, ip: [127, 0, 0, 1], port: 7777, players: 1, max_players: 100, online: true, extra: ServerExtra { status: 1, ..Default::default() } };
+        lobby.set_servers(&[server]);
+        c4.update(&mut lobby, 16);
+        assert_eq!(c4.take_login_store(), Some(LoginStore::Save(SavedLogin { account: "other".into(), password: "pw".into() })));
+
+        // Cancel on the character screen logs out and forgets it.
+        lobby.set_characters(Vec::new());
+        c4.update(&mut lobby, 16);
+        c4.take_commands();
+        c4.select_action(SelectAction::Exit, &mut lobby);
+        assert_eq!(c4.take_commands(), vec![LobbyCommand::Back]);
+        assert_eq!(c4.take_login_store(), Some(LoginStore::Forget));
+        lobby.back_to_login(String::new());
+        c4.update(&mut lobby, 16);
+        assert!(c4.take_commands().is_empty());
+        assert_eq!(c4.login.password.text, "");
+    }
+
+    #[test]
+    fn a_single_open_server_is_entered_without_showing_the_list() {
+        let (mut c4, mut lobby, _tables) = host();
+        let font = font();
+        let server = |id: u8, status: u8| GameServer {
+            id, ip: [127, 0, 0, 1], port: 7777, players: 10, max_players: 100, online: status == 1,
+            extra: ServerExtra { age: 15, pvp: 0, status, flags: 0, brackets: 0, last: false },
+        };
+        lobby.set_servers(&[server(2, 1)]);
+        c4.update(&mut lobby, 16);
+        assert_eq!(c4.take_commands(), vec![LobbyCommand::ChooseServer(2)]);
+        assert!(c4.take_ping_requests().is_empty());
+        c4.key(InputKey::Enter, false, &mut lobby, &font);
+        assert!(c4.take_commands().is_empty(), "Enter must not choose the server twice");
+        let (ox, oy) = c4.servers.origin();
+        assert!(!c4.has_target(LobbyScreen::Servers, ox + 5, oy + 5));
+
+        // A down server, or a choice of two, still shows the list.
+        lobby.set_servers(&[server(2, 0)]);
+        c4.update(&mut lobby, 16);
+        assert!(c4.take_commands().is_empty());
+        lobby.set_servers(&[server(1, 1), server(2, 1)]);
+        c4.update(&mut lobby, 16);
+        assert!(c4.take_commands().is_empty());
+        assert!(!c4.auto_server);
     }
 
     #[test]

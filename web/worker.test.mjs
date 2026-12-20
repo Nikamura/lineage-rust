@@ -106,6 +106,7 @@ test('lobby frames keep rendering during background preparation without reenteri
         client.game_cursor_request=()=>'0';
         client.audio_commands=()=>[];
         client.preferences=()=>'';
+        client.saved_login=()=>'';
         client.lobby_actions=()=>{if(state.inFrame) throw new Error('reentrant');return '[]';};
         loading=true;
         beginFrames('');
