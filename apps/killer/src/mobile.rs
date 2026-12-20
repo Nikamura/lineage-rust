@@ -52,7 +52,9 @@ impl Layout {
     pub fn browser(size: (u32, u32), dpr: f32, insets: [f32; 4]) -> Self {
         let [left, top, right, bottom] = insets.map(|n| n.max(0.) * dpr);
         let (width, height) = (size.0 as f32, size.1 as f32);
-        let density = dpr.min(((width - left - right) / 568.).max(0.1)).min(((height - top - bottom) / 320.).max(0.1));
+        let min_width = if height > width { 320. } else { 568. };
+        let density =
+            dpr.min(((width - left - right) / min_width).max(0.1)).min(((height - top - bottom) / 320.).max(0.1));
         Self {
             density,
             right_clear: false,
@@ -85,7 +87,10 @@ impl Layout {
         let bottom = if width > height { insets.bottom.min(21.) } else { insets.bottom };
         Self {
             right_clear: insets.right_clear != 0,
-            safe: Rect::from_min_max(pos2(side, 0.), pos2(width - side, height - bottom)),
+            safe: Rect::from_min_max(
+                pos2(side, if height > width { insets.top } else { 0. }),
+                pos2(width - side, height - bottom),
+            ),
             density,
         }
     }
@@ -95,6 +100,7 @@ impl Layout {
         let height = self.safe.height() - 2. * GAP;
         let world = lobby.is_none();
         let mut scale = match lobby {
+            None if self.portrait() => (width / 340.).min(height / 400.).min(1.25),
             None => (height / 400.).min(width / 720.).min(1.25),
             Some(LobbyScreen::Characters) => (height / 330.).min(width / 665.).min(1.5),
             Some(LobbyScreen::Create) => (height / 418.).min(width / 680.).min(1.5),
@@ -107,13 +113,32 @@ impl Layout {
             }
             for w in ui.desktop.windows.iter().filter(|w| w.visible && panel(w.id)) {
                 let room = if world { self.panel_area(w.id).size() } else { vec2(width, height) };
-                scale = scale.min(room.x / w.rect.w.max(1) as f32).min(room.y / w.rect.h.max(1) as f32);
+                let mut needed = w.rect.h.max(1);
+                if world && self.portrait() && w.id == Id::TUTORIAL_VIEWER {
+                    needed += Self::tutorial_offset(ui);
+                }
+                scale = scale.min(room.x / w.rect.w.max(1) as f32).min(room.y / needed as f32);
             }
         }
         self.density * scale.max(0.1)
     }
 
+    fn tutorial_offset(ui: &GameUi) -> i32 {
+        let status = ui.desktop.window(Id::STATUS).map_or(0, |w| w.rect.h);
+        status.max(killer_ui::radar::RADAR_SIZE.1) + 10
+    }
+
+    fn portrait(self) -> bool {
+        self.safe.height() > self.safe.width()
+    }
+
     fn dock(self) -> Rect {
+        if self.portrait() {
+            // Leave the bottom left free for the browser keyboard toggle.
+            let width = (self.safe.width() - 56.).min(CELL * TABS.len() as f32);
+            let x = (self.safe.center().x - width / 2.).max(self.safe.left() + 48.);
+            return Rect::from_min_size(pos2(x, self.safe.bottom() - CELL - GAP), vec2(width, CELL));
+        }
         let right = if self.right_clear { self.safe.right() + self.safe.left() } else { self.safe.right() };
         Rect::from_center_size(
             pos2(right - GAP - CELL / 2., self.safe.center().y),
@@ -123,13 +148,21 @@ impl Layout {
 
     fn tab(self, index: usize) -> Rect {
         let dock = self.dock();
+        if self.portrait() {
+            let width = dock.width() / TABS.len() as f32;
+            return Rect::from_min_size(dock.min + vec2(width * index as f32, 0.), vec2(width, CELL));
+        }
         let height = dock.height() / TABS.len() as f32;
         Rect::from_min_size(dock.min + vec2(0., height * index as f32), vec2(CELL, height))
     }
 
     fn panel_area(self, id: Id) -> Rect {
         let mut area = self.safe.shrink(GAP);
-        area.max.x = area.right().min(self.dock().left() - GAP);
+        if self.portrait() {
+            area.max.y = self.dock().top() - GAP;
+        } else {
+            area.max.x = area.right().min(self.dock().left() - GAP);
+        }
         // Keep the drop targets clear when dragging items and skills out of a window.
         if matches!(id, Id::INVENTORY | Id::MAIN) {
             area.max.y = self.shortcuts().top() - GAP;
@@ -140,6 +173,10 @@ impl Layout {
     // One full page in landscape. Narrow phones wrap the slots into two rows
     // and put the two page arrows in the first column.
     fn shortcuts(self) -> Rect {
+        if self.portrait() {
+            let size = vec2(CELL * (SLOTS / 2 + 1) as f32, 2. * CELL);
+            return Rect::from_center_size(self.safe.center_bottom() - vec2(0., 2. * CELL + 2. * GAP), size);
+        }
         let right = self.dock().left() - GAP;
         let width = PAGE_WIDTH;
         let left = self.stick().x + STICK_REACH;
@@ -177,6 +214,13 @@ impl Layout {
     }
 
     fn action(self, b: Button) -> (Pos2, f32) {
+        if self.portrait() {
+            let attack = pos2(self.safe.right() - 54., self.shortcuts().top() - 74.);
+            return match b {
+                Button::Attack => (attack, 37.),
+                Button::Target => (attack - vec2(78., 0.), 27.),
+            };
+        }
         let wrapped = self.shortcuts().height() > CELL + 1.;
         let base = pos2(self.dock().left() - 48., self.safe.bottom() - if wrapped { 53. } else { 101. });
         match b {
@@ -186,6 +230,9 @@ impl Layout {
     }
 
     fn stick(self) -> Pos2 {
+        if self.portrait() {
+            return pos2(self.safe.left() + 76., self.shortcuts().top() - 74.);
+        }
         // Shift the stick slightly when the camera cutout is on the menu side.
         let room = self.dock().left() - GAP - PAGE_WIDTH - STICK_REACH;
         pos2(room.clamp(60., 82.), self.safe.bottom() - 72.)
@@ -197,6 +244,9 @@ impl Layout {
     }
 
     fn target(self) -> Rect {
+        if self.portrait() {
+            return Rect::from_center_size(self.safe.center_top() + vec2(0., 174.), vec2(274., 60.));
+        }
         let w = (self.safe.width() - 330.).clamp(212., 274.);
         Rect::from_center_size(self.safe.center_top() + vec2(0., 38.), vec2(w, 60.))
     }
@@ -236,8 +286,9 @@ impl Layout {
         // The camera cutout is halfway down the short edge. Only the middle
         // controls and full-height dialogs need the entire horizontal inset.
         let corner = ((GAP + self.safe.left().min(14.)) * units).ceil() as i32;
-        let far_corner = ((self.dock().left() - GAP) * units).floor() as i32;
+        let far_corner = if self.portrait() { right } else { ((self.dock().left() - GAP) * units).floor() as i32 };
         let drag = ui.desktop.dragging();
+        let tutorial_offset = Self::tutorial_offset(ui);
 
         let buff_h = ui.desktop.window(Id::ABNORMAL_STATUS).filter(|w| w.visible).map_or(0, |w| w.rect.h);
         let status_h = ui.desktop.window(Id::STATUS).map_or(0, |w| w.rect.h);
@@ -278,6 +329,10 @@ impl Layout {
                     r.y = y + status_h + buff_h + 9;
                 }
                 Id::SHORTCUT => window.visible = false,
+                Id::TUTORIAL_VIEWER if self.portrait() && window.visible && drag != Some(id) => {
+                    r.x = x + (panel_right - x - r.w).max(0) / 2;
+                    r.y = (y + tutorial_offset).min(bottom - r.h).max(y);
+                }
                 Id::INVENTORY | Id::MAIN | Id::BOARD | Id::SYSTEM_MENU | Id::MAP_COVER if window.visible => {
                     r.x = x + (panel_right - x - r.w).max(0) / 2;
                     r.y = y + (bottom - y - r.h).max(0) / 2;
@@ -1023,17 +1078,24 @@ impl LoginLayout {
         let w = (safe.width() * 0.43).clamp(222., 326.).min(safe.width() - 24.);
         let h = if editing { (safe.height() * 0.54).clamp(160., 194.) } else { 210. };
         let top = safe.top() + if editing { 5. } else { (safe.height() - h) * 0.5 };
-        let panel = Rect::from_min_size(pos2(safe.center().x + safe.width() * 0.03, top), vec2(w, h));
+        let portrait = safe.height() > safe.width();
+        let left = if portrait { safe.center().x - w / 2. } else { safe.center().x + safe.width() * 0.03 };
+        let panel = Rect::from_min_size(pos2(left, top), vec2(w, h));
         let rh = ((h - 28.) / 3.).min(50.);
         let y = panel.center().y - rh * 1.5 - 6.;
         let rows = std::array::from_fn(|i| {
             Rect::from_min_size(pos2(panel.left() + 14., y + i as f32 * (rh + 6.)), vec2(w - 28., rh))
         });
         let side = (w * 0.8).min(if editing { h * 0.83 } else { h * 1.05 });
-        let emblem = Rect::from_center_size(
-            pos2(safe.left() + safe.width() * 0.27, panel.center().y - if editing { 4. } else { 17. }),
-            vec2(side, side),
-        );
+        let emblem = if portrait {
+            let side = side.min((panel.top() - safe.top()) * 0.7);
+            Rect::from_center_size(panel.center_top() - vec2(0., side * 0.9), vec2(side, side))
+        } else {
+            Rect::from_center_size(
+                pos2(safe.left() + safe.width() * 0.27, panel.center().y - if editing { 4. } else { 17. }),
+                vec2(side, side),
+            )
+        };
         Self { panel, rows, emblem }
     }
     fn hit(&self, p: Pos2) -> LoginHit {
@@ -1447,7 +1509,46 @@ mod tests {
     }
 
     #[test]
-    fn all_twelve_slots_and_seven_tabs_are_reachable_in_both_orientations() {
+    fn portrait_controls_and_tutorial_fit_the_visible_phone() {
+        for l in [
+            Layout::browser((320, 568), 1., [0.; 4]),
+            Layout::browser((1170, 2004), 3., [0.; 4]),
+            Layout::browser((860, 1864), 2., [0., 59., 0., 34.]),
+            Layout::from_surface(390., 844., 3., WindowInsets { top: 47., bottom: 34., ..Default::default() }),
+        ] {
+            let login = LoginLayout::new(l.safe, false);
+            assert!(l.safe.contains_rect(login.panel) && l.safe.contains_rect(login.options()));
+            assert!(!login.emblem.intersects(login.panel));
+            assert!(l.safe.contains_rect(l.dock()) && l.safe.contains_rect(l.shortcuts()));
+            assert!(!l.dock().intersects(l.shortcuts()));
+            for (i, tab) in TABS.iter().enumerate() {
+                assert_eq!(l.hit(l.tab(i).center(), false, true), Some(*tab));
+            }
+            for (control, rect) in l.shortcut_cells() {
+                assert_eq!(l.hit(rect.center(), false, false), Some(control));
+                assert!(rect.distance_to_pos(l.stick()) > STICK_REACH);
+            }
+            for button in Button::ALL {
+                let (p, r) = l.action(button);
+                assert_eq!(l.hit(p, false, false), Some(Action(button)));
+                assert!(p.distance(l.stick()) > STICK_REACH + r + 4.);
+                assert!(l.shortcuts().distance_to_pos(p) > r + 4.);
+            }
+            let mut ui = fixture_ui((720, 1280));
+            l.arrange(&mut ui, l.density, false);
+            ui.desktop.window_mut(Id::TUTORIAL_VIEWER).unwrap().visible = true;
+            let scale = l.scale(Some(&ui), None);
+            l.arrange(&mut ui, scale, false);
+            let viewer = ui.desktop.window(Id::TUTORIAL_VIEWER).unwrap().rect;
+            let radar = ui.desktop.window(Id::RADAR).unwrap().rect;
+            assert!(viewer.y >= radar.y + radar.h);
+            assert!((viewer.y + viewer.h) as f32 * scale / l.density < l.dock().top());
+            assert!(viewer.w as f32 * scale / l.density > l.safe.width() * 0.8);
+        }
+    }
+
+    #[test]
+    fn all_twelve_slots_and_seven_tabs_are_reachable_in_landscape() {
         for (width, height, inset) in [
             (568., 320., 0.),
             (667., 375., 0.),
@@ -1500,7 +1601,11 @@ mod tests {
 
     #[test]
     fn target_taps_cycle_in_giran_and_send_only_online() {
-        let l = phone();
+        check_target_taps(phone());
+        check_target_taps(Layout::browser((1170, 2004), 3., [0.; 4]));
+    }
+
+    fn check_target_taps(l: Layout) {
         let mut m = Mobile::default();
         let mut ui = fixture_ui((940, 420));
         let mut world = crate::characters::demo_world(glam::Vec3::ZERO, 0, 0);
