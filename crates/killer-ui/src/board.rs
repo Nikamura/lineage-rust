@@ -376,6 +376,7 @@ impl BoardView {
             self.height = html::height(&self.lines, font);
             self.scroll = 0;
             self.html_form = crate::html_form::HtmlForm::from_document(&self.doc);
+            self.html_form.attach(&self.lines);
             if let Some(fields) = &shown.form {
                 self.html_form.fill(&fields.writer, &fields.title, &fields.content);
             }
@@ -444,7 +445,7 @@ impl BoardView {
         self.tabs.paint(list, (x + TABS_POS.0, y + TABS_POS.1), font);
         self.favorite.paint(list, x, y, favorite_pressed, font);
         let content = content_rect();
-        crate::npc_viewer::paint_html_lines(list, x + content.x, y + content.y, (content.w, content.h), &self.lines, self.scroll, font, alpha);
+        crate::npc_viewer::paint_html_viewer(list, x + content.x, y + content.y, (content.w, content.h), &self.lines, self.scroll, font, alpha);
         crate::html_form::paint_form(list, (x + content.x, y + content.y), (content.w, content.h), &self.lines, self.scroll, &self.html_form, font);
     }
 }
@@ -461,6 +462,28 @@ mod tests {
 
     fn view() -> BoardView {
         BoardView::new(|id| Some(format!("s{id}")))
+    }
+
+    #[test]
+    fn oversize_board_tables_and_partly_visible_buttons_stay_inside_the_viewer() {
+        let mut board = view();
+        let font = font();
+        board.show(&[], r#"<html><body><table bgcolor="123456" height=650><tr><td valign=top><button value="Visit" action="bypass _bbsvisit" width=114 height=30 fore="visit"></td></tr></table></body></html>"#, &font);
+        let area = content_rect().offset(37, 19);
+        assert!(board.max_scroll() > 0);
+        for offset in [0, 12, board.max_scroll()] {
+            board.scroll_by(offset);
+            let mut list = DrawList::default();
+            board.paint(&mut list, 37, 19, false, &font, 1.);
+            let bg = list.quads.iter().find(|q| q.color == crate::color::Argb(0xff123456).rgba()).unwrap();
+            assert_eq!((bg.y, bg.h), (area.y as f32, area.h as f32));
+            if offset == 12 {
+                let button = list.quads.iter().find(|q| q.texture == "visit").unwrap();
+                assert_eq!(button.y, area.y as f32);
+                assert!(button.h > 0. && button.h < 30.);
+                assert_eq!(button.v + button.vh, 30.);
+            }
+        }
     }
 
     #[test]

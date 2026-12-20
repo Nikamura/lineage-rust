@@ -4185,7 +4185,19 @@ impl GameUi {
         if !self.board.begin_link() {
             return None;
         }
-        if let Some(message) = self.board.link_message_at(self.cursor.0 - window.rect.x, self.cursor.1 - window.rect.y).map(str::to_string) {
+        let message = self.board.link_message_at(self.cursor.0 - window.rect.x, self.cursor.1 - window.rect.y).map(str::to_string);
+        self.board_action(&released, message)
+    }
+
+    fn board_action(&mut self, action: &str, message: Option<String>) -> Option<String> {
+        let (released, errors) = killer_ui::html_form::expand_action(action, &self.board.html_form, &self.small);
+        if !errors.is_empty() {
+            for id in errors {
+                self.keys.pending_message(id, killer_ui::html_form::MESSAGE_COLOR);
+            }
+            return None;
+        }
+        if let Some(message) = message {
             self.ask_html_link(released, &message, HtmlSource::Board);
             return None;
         }
@@ -4535,6 +4547,11 @@ impl GameUi {
         if self.board.html_form.focus.is_some() && self.desktop.window(WindowId::BOARD).is_some_and(|w| w.visible) {
             if key == InputKey::Escape {
                 self.board.html_form.focus = None;
+            } else if key == InputKey::Enter
+                && let Some(action) = self.board.html_form.focused_action().filter(|a| !a.is_empty()).map(str::to_owned)
+                && self.board.begin_link()
+            {
+                return Some(self.board_action(&action, None).as_deref().and_then(html_action).unwrap_or(KeyAction::Consumed));
             } else {
                 self.board.html_form.key(key, &self.small);
             }
@@ -8000,6 +8017,38 @@ pub(crate) mod tests {
         assert!(ui.desktop.window(WindowId::BOARD).unwrap().visible, "o botão de fechar só age ao soltar");
         ui.mouse_up();
         assert!(!ui.desktop.window(WindowId::BOARD).unwrap().visible);
+    }
+
+    #[test]
+    fn board_search_sends_the_typed_query_on_click_and_enter() {
+        let mut ui = game_ui((1024, 768));
+        for (command, enter) in [("_bbsmarket;sell;0;", false), ("_bbs_search_item", true)] {
+            let html = format!(r#"<html><body><edit var="q" width=180 length=30 action="bypass {command} $q"><button value="Find" action="bypass {command} $q" width=56 height=21></body></html>"#);
+            ui.show_board(Some((&[], &html)));
+            let window = ui.desktop.window(WindowId::BOARD).unwrap().rect;
+            let area = killer_ui::board::content_rect().offset(window.x, window.y);
+            let mut controls = ui.board.lines.iter().flat_map(|line| {
+                line.widgets.iter().map(move |w| (area.x + w.x + w.width / 2, area.y + line.y + w.height / 2))
+            });
+            let edit = controls.next().unwrap();
+            let button = controls.next().unwrap();
+            assert!(ui.mouse_down(edit.0, edit.1));
+            assert_eq!(ui.mouse_up(), None);
+            assert_eq!(ui.board.html_form.focus, Some(0));
+            assert_eq!(ui.key(InputKey::Enter), KeyAction::Consumed);
+            assert!(!ui.board.locked);
+            for ch in "long sword".chars() {
+                ui.key(InputKey::Char(ch));
+            }
+            let sent = if enter {
+                ui.key(InputKey::Enter)
+            } else {
+                assert!(ui.mouse_down(button.0, button.1));
+                html_action(&ui.mouse_up().unwrap()).unwrap()
+            };
+            assert_eq!(sent, KeyAction::Bypass(format!("{command} long sword")));
+            assert!(ui.board.locked);
+        }
     }
 
     #[test]
