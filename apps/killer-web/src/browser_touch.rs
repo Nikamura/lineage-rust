@@ -89,7 +89,6 @@ impl WebClient {
                 t,
                 &mut runtime.ui,
                 &mut runtime.world,
-                &mut runtime.orbit,
                 !runtime.online,
             ) {
                 return;

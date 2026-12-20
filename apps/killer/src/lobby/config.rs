@@ -1,5 +1,9 @@
 use std::path::PathBuf;
 
+#[cfg(target_os = "android")]
+pub const MOBILE_HOST: Option<&str> = Some("192.168.2.186");
+#[cfg(not(target_os = "android"))]
+pub const MOBILE_HOST: Option<&str> = option_env!("KILLER_IOS_LOGIN_HOST");
 pub const DEFAULT_HOST: &str = "server.l2killer.com";
 pub const DEFAULT_PORT: u16 = 2106;
 const FILE_NAME: &str = "config.toml";
@@ -70,8 +74,8 @@ impl ServerConfig {
     pub fn load() -> Self {
         // A device build may be provisioned for one server. Never silently send
         // its credentials to the public default or to a stale saved host.
-        #[cfg(target_os = "ios")]
-        if let Some(host) = option_env!("KILLER_IOS_LOGIN_HOST") {
+        #[cfg(any(target_os = "ios", target_os = "android"))]
+        if let Some(host) = MOBILE_HOST {
             return Self { host: host.trim().to_owned(), port: DEFAULT_PORT };
         }
         Self::path()

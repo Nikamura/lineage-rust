@@ -244,7 +244,7 @@ impl LobbyC4 {
         self.apply_h5_host();
     }
 
-    #[cfg(any(target_os = "ios", target_arch = "wasm32"))]
+    #[cfg(any(target_os = "ios", target_os = "android", target_arch = "wasm32"))]
     pub fn set_touch_layout(&mut self, margin: i32) {
         if self.h5.is_none() {
             self.select.touch_margin = Some(margin);
@@ -822,7 +822,7 @@ impl LobbyC4 {
         }
     }
 
-    #[cfg(any(target_os = "ios", target_arch = "wasm32"))]
+    #[cfg(any(target_os = "ios", target_os = "android", target_arch = "wasm32"))]
     pub fn touch_login(&mut self) -> Option<&mut LoginScreen> {
         (self.screen == Some(LobbyScreen::Login) && self.overlay.is_none() && !self.credits.visible
             && !self.replay.visible && !self.replay_menu_shown() && !self.key_crypt.visible

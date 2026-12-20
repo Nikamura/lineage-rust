@@ -608,7 +608,7 @@ impl OrbitCamera {
     }
 
     /// Positive distances pull the camera back, independent of desktop key bindings.
-    #[cfg(any(target_os = "ios", target_arch = "wasm32", test))]
+    #[cfg(any(target_os = "ios", target_os = "android", target_arch = "wasm32", test))]
     pub fn touch_zoom(&mut self, amount: f32) {
         if self.special.active() || self.default_move.disable_zoom || !amount.is_finite() {
             return;

@@ -24,6 +24,8 @@ const EDGE: Color = Color::from_rgb(149, 123, 80);
 const CELL: f32 = 44.;
 const PAGE_WIDTH: f32 = CELL * (SLOTS + 2) as f32;
 const STICK_REACH: f32 = 70.;
+// The touch button can acquire ranged targets without changing macro or attack ranges.
+const TOUCH_TARGET_RANGE: f32 = 900.;
 const ON: Color = Color::from_rgb(112, 242, 174);
 const SHOT_HOLD: Duration = Duration::from_millis(450);
 const GAP: f32 = 8.;
@@ -180,15 +182,6 @@ impl Layout {
         match b {
             Button::Attack => (base, 37.),
             Button::Target => (base - if wrapped { vec2(0., 76.) } else { vec2(77., 0.) }, 27.),
-            Button::Pickup => {
-                let mut center = base - if wrapped { vec2(65., 76.) } else { vec2(0., 75.) };
-                // On short viewports keep the entire Loot hit area clear of zoom.
-                let zoom = self.zoom();
-                if zoom.distance_to_pos(center) < 31. {
-                    center.x = zoom.left() - 31. - GAP;
-                }
-                (center, 27.)
-            }
         }
     }
 
@@ -208,11 +201,6 @@ impl Layout {
         Rect::from_center_size(self.safe.center_top() + vec2(0., 38.), vec2(w, 60.))
     }
 
-    fn zoom(self) -> Rect {
-        let y = self.safe.top() + 14. + 102. * self.scale(None, None) / self.density;
-        Rect::from_min_size(pos2(self.dock().left() - GAP - 88., y), vec2(88., 44.))
-    }
-
     fn chat_close(self) -> Rect {
         Rect::from_min_size(self.safe.right_top() + vec2(-52., 8.), vec2(44., 44.))
     }
@@ -225,10 +213,6 @@ impl Layout {
             return Some(*button);
         }
         if !busy {
-            let zoom = self.zoom();
-            if zoom.contains(p) {
-                return Some(if p.x < zoom.center().x { ZoomOut } else { ZoomIn });
-            }
             if let Some(control) = self.shortcut_at(p) {
                 return Some(control);
             }
@@ -338,8 +322,6 @@ pub enum Control {
     Previous,
     Next,
     Action(Button),
-    ZoomIn,
-    ZoomOut,
     ClearTarget,
     TargetPanel,
 }
@@ -356,9 +338,8 @@ impl Control {
             Board => "Board",
             Map => "Map",
             Menu => "Menu",
-            ToggleShot(_) | Consumed | Slot(_) | Previous | Next | ZoomIn | ZoomOut | ClearTarget | TargetPanel => "",
+            ToggleShot(_) | Consumed | Slot(_) | Previous | Next | ClearTarget | TargetPanel => "",
             Action(Button::Target) => "Target",
-            Action(Button::Pickup) => "Loot",
             Action(Button::Attack) => "Attack",
         }
     }
@@ -411,6 +392,10 @@ pub struct Mobile {
     target_visible: bool,
     shot_hold: Option<(i32, Instant)>,
     pub editing: bool,
+    #[cfg(any(target_os = "android", test))]
+    shifted: bool,
+    #[cfg(any(target_os = "android", test))]
+    symbols: bool,
     login_press: Option<(u64, LoginHit)>,
     #[cfg(not(target_arch = "wasm32"))]
     login_check: Option<std::thread::JoinHandle<bool>>,
@@ -492,12 +477,20 @@ impl Mobile {
         t: Touch,
         ui: &mut GameUi,
         world: &mut World,
-        camera: &mut crate::camera::OrbitCamera,
         demo: bool,
     ) -> bool {
         let (consumed, fired) = self.control(layout, t, self.busy(ui), ui);
         match fired {
-            Some(control @ (ZoomOut | ZoomIn)) => camera.touch_zoom(if control == ZoomOut { 140. } else { -140. }),
+            Some(Action(Button::Target)) => {
+                // Use the same selection path as tapping a creature. A demo has no
+                // server to acknowledge an Action, but must still update its target.
+                if let Some(id) = world.next_enemy(TOUCH_TARGET_RANGE, world.target.unwrap_or(-1))
+                    && let Some(command) = crate::input::target_action(world, id, false, ui.keys.shift)
+                    && !demo
+                {
+                    ui.keys.send(command);
+                }
+            }
             Some(ClearTarget) if demo => world.target = None,
             Some(control) => self.activate(control, ui, world, demo),
             None => {}
@@ -660,7 +653,7 @@ impl Mobile {
                 return;
             }
             ClearTarget => Effect::TargetCancel,
-            ZoomIn | ZoomOut | TargetPanel => return,
+            TargetPanel => return,
             Action(button) => {
                 ui.keys.run_macro_text_command(world, button.command());
                 return;
@@ -843,20 +836,6 @@ impl Mobile {
         if self.busy(ui) {
             return;
         }
-        let zoom = l.zoom();
-        plate(&p, zoom, 12, INK, EDGE);
-        p.line_segment([zoom.center_top() + vec2(0., 9.), zoom.center_bottom() - vec2(0., 9.)], Stroke::new(1., EDGE));
-        for (button, offset) in [(ZoomOut, -22.), (ZoomIn, 22.)] {
-            let at = zoom.center() + vec2(offset, 0.);
-            let pen = Stroke::new(2., GOLD);
-            if self.held.is_some_and(|(_, b)| b == button) {
-                p.circle_filled(at, 17., Color::from_rgb(86, 61, 34));
-            }
-            p.line_segment([at - vec2(7., 0.), at + vec2(7., 0.)], pen);
-            if button == ZoomIn {
-                p.line_segment([at - vec2(0., 7.), at + vec2(0., 7.)], pen);
-            }
-        }
         for button in Button::ALL {
             let (c, r) = l.action(button);
             let held = self.held.is_some_and(|(_, h)| h == Action(button));
@@ -954,7 +933,7 @@ fn icon(p: &Painter, c: Pos2, b: Control, color: Color, s: f32) {
         p.add(Shape::line(pts.iter().map(|&(x, y)| at(x, y)).collect(), pen));
     };
     match b {
-        ToggleShot(_) | Consumed | Slot(_) | Previous | Next | ZoomIn | ZoomOut | ClearTarget | TargetPanel => {}
+        ToggleShot(_) | Consumed | Slot(_) | Previous | Next | ClearTarget | TargetPanel => {}
         Chat => {
             path(&[(-9., -7.), (9., -7.), (9., 5.), (0., 5.), (-5., 9.), (-5., 5.), (-9., 5.), (-9., -7.), (-8., -7.)])
         }
@@ -962,7 +941,7 @@ fn icon(p: &Painter, c: Pos2, b: Control, color: Color, s: f32) {
             p.circle_stroke(at(0., -5.), 4., pen);
             path(&[(-8., 8.), (-7., 4.), (-3., 2.), (3., 2.), (7., 4.), (8., 8.), (-8., 8.)]);
         }
-        Bag | Action(Button::Pickup) => {
+        Bag => {
             path(&[(-7., -4.), (7., -4.), (8., 8.), (-8., 8.), (-7., -4.)]);
             path(&[(-4., -2.), (-4., -6.), (-2., -8.), (2., -8.), (4., -6.), (4., -2.)]);
         }
@@ -1007,6 +986,31 @@ enum LoginHit {
     Submit,
     Options,
     Background,
+    #[cfg(any(target_os = "android", test))]
+    Key(char),
+}
+
+// NativeActivity has no editable Android View. Use the same login model as
+// hardware keys, without passing passwords through a clipboard or IME helper.
+#[cfg(any(target_os = "android", test))]
+fn login_keys(safe: Rect, shifted: bool, symbols: bool) -> impl Iterator<Item = (Rect, char)> {
+    let rows = if symbols {
+        ["!@#$%^&*()", "-_=+[]{}|~", ";:'\",.<>/?", "§\\\u{60} ⌫✓"]
+    } else if shifted {
+        ["1234567890", "QWERTYUIOP", "ASDFGHJKL", "⇧ZXCVBNM⌫§"]
+    } else {
+        ["1234567890", "qwertyuiop", "asdfghjkl", "⇧zxcvbnm⌫§"]
+    };
+    let top = safe.top() + 10. + (safe.height() * 0.54).clamp(160., 194.);
+    let height = ((safe.bottom() - top - 5.) / 4.).clamp(1., 50.);
+    let width = ((safe.width() - 12.) / 10.).min(66.);
+    rows.into_iter().enumerate().flat_map(move |(row, keys)| {
+        let start = safe.center().x - width * keys.chars().count() as f32 / 2.;
+        keys.chars().enumerate().map(move |(column, key)| {
+            let at = pos2(start + width * column as f32, top + height * row as f32);
+            (Rect::from_min_size(at, vec2(width, height)), key)
+        })
+    })
 }
 
 struct LoginLayout {
@@ -1065,6 +1069,11 @@ impl Mobile {
         use killer_ui::lobby_login::LoginAction;
         let mut hit =
             LoginLayout::new(l.safe, self.editing).hit(pos2(t.location.x as f32, t.location.y as f32) / l.density);
+        #[cfg(any(target_os = "android", test))]
+        if self.editing && let Some((_, key)) = login_keys(l.safe, self.shifted, self.symbols)
+            .find(|(rect, _)| rect.contains(pos2(t.location.x as f32, t.location.y as f32) / l.density)) {
+            hit = LoginHit::Key(key);
+        }
         if self.editing && hit == LoginHit::Options {
             hit = LoginHit::Background;
         }
@@ -1082,6 +1091,21 @@ impl Mobile {
         }
         self.editing = matches!(hit, LoginHit::Id | LoginHit::Password);
         match hit {
+            #[cfg(any(target_os = "android", test))]
+            LoginHit::Key(key) => {
+                use killer_ui::chat::InputKey;
+                self.editing = true;
+                match key {
+                    '⇧' => self.shifted = !self.shifted,
+                    '§' => self.symbols = !self.symbols,
+                    '✓' => self.editing = false,
+                    '⌫' => return login.key(InputKey::Backspace, false),
+                    ch => {
+                        self.shifted = false;
+                        return login.key(InputKey::Char(ch), false);
+                    }
+                }
+            }
             LoginHit::Id => login.focus = Field::Id,
             LoginHit::Password => login.focus = Field::Password,
             LoginHit::Background => login.focus = Field::Login,
@@ -1098,7 +1122,7 @@ impl Mobile {
     // the configured private endpoint, once, without sending any account data.
     #[cfg(not(target_arch = "wasm32"))]
     fn login_status(&mut self, p: &Painter, at: Pos2) {
-        let Some(ip) = option_env!("KILLER_IOS_LOGIN_HOST")
+        let Some(ip) = crate::lobby::config::MOBILE_HOST
             .and_then(|s| s.trim().parse::<std::net::Ipv4Addr>().ok())
             .filter(|ip| ip.is_private())
         else {
@@ -1208,6 +1232,22 @@ impl Mobile {
             );
             if focus {
                 p.line_segment([start + vec2(width, -9.), start + vec2(width, 9.)], Stroke::new(1.3, GOLD));
+            }
+        }
+        #[cfg(target_os = "android")]
+        if self.editing {
+            for (rect, key) in login_keys(l.safe, self.shifted, self.symbols) {
+                let held = self.login_press.is_some_and(|(_, hit)| hit == LoginHit::Key(key));
+                plate(&p, rect.shrink(2.), 5, if held { EDGE } else { INK }, EDGE);
+                let text = match key {
+                    '§' => if self.symbols { "ABC" } else { "#+=" }.to_owned(),
+                    '⌫' => "Del".to_owned(),
+                    '⇧' => "Shift".to_owned(),
+                    '✓' => "Done".to_owned(),
+                    ' ' => "Space".to_owned(),
+                    ch => ch.to_string(),
+                };
+                label(&p, rect.center(), &text, if text.len() > 1 { 12. } else { 17. }, IVORY);
             }
         }
         let pressed = self.login_press.is_some_and(|(_, h)| h == LoginHit::Submit);
@@ -1397,9 +1437,6 @@ mod tests {
                 assert_eq!(l.safe, phone().safe);
                 assert_eq!(l.shortcuts().bottom(), 377.);
                 assert_eq!(l.shortcuts().height(), CELL);
-                let (loot, radius) = l.action(Button::Pickup);
-                assert!(l.zoom().distance_to_pos(loot) >= radius + 4.);
-                assert_eq!(l.hit(loot, false, false), Some(Action(Button::Pickup)));
                 let last = l.shortcuts().right_center() - vec2(CELL * 1.5, 0.);
                 assert_eq!(l.hit(last, false, false), Some(Slot(11)));
                 assert_eq!(l.hit(last - vec2(0., 75.), false, false).filter(|b| matches!(b, Slot(_))), None);
@@ -1444,14 +1481,13 @@ mod tests {
                 let mut seen = [false; SLOTS];
                 for (control, rect) in l.shortcut_cells() {
                     assert!(screen.contains_rect(rect));
-                    assert!(!rect.intersects(l.dock()) && !rect.intersects(l.zoom()));
+                    assert!(!rect.intersects(l.dock()));
                     assert_eq!(rect.size(), vec2(44., 44.));
                     assert_eq!(l.hit(rect.center(), false, false), Some(control));
                     assert_eq!(l.hit(rect.center(), false, true), None);
                     for button in Button::ALL {
                         let (center, radius) = l.action(button);
                         assert!(rect.distance_to_pos(center) >= radius + 4.);
-                        assert!(l.zoom().distance_to_pos(center) >= radius + 4.);
                     }
                     if let Slot(i) = control {
                         seen[i] = true;
@@ -1463,17 +1499,62 @@ mod tests {
     }
 
     #[test]
+    fn target_taps_cycle_in_giran_and_send_only_online() {
+        let l = phone();
+        let mut m = Mobile::default();
+        let mut ui = fixture_ui((940, 420));
+        let mut world = crate::characters::demo_world(glam::Vec3::ZERO, 0, 0);
+        let point = l.action(Button::Target).0;
+        let mut tap = |ui: &mut GameUi, world: &mut World, demo| {
+            for phase in [TouchPhase::Started, TouchPhase::Ended] {
+                assert!(m.handle(l, touch(point, phase), ui, world, demo));
+            }
+        };
+        let initial = world.target;
+        tap(&mut ui, &mut world, true);
+        assert!(world.target.is_some() && world.target != initial);
+        assert!(ui.keys.take_commands().is_empty());
+
+        world.entities.retain(|id, _| matches!(*id, 2 | 3 | 4));
+        for (id, x) in [(2, 450.), (3, 850.), (4, 901.)] {
+            world.entities.get_mut(&id).unwrap().position = glam::Vec3::X * x;
+        }
+        world.target = None;
+        world.object_cycle.set(Default::default());
+        for expected in [2, 3, 2] {
+            tap(&mut ui, &mut world, false);
+            assert_eq!(world.target, Some(expected));
+            assert!(matches!(ui.keys.take_commands().as_slice(),
+                [crate::ui_keys::UiCommand::Net(killer_world::NetCommand::Action { object_id, .. })]
+                if *object_id == expected));
+        }
+        world.entities.get_mut(&3).unwrap().dead = true;
+        tap(&mut ui, &mut world, false);
+        assert_eq!(world.target, Some(2));
+        assert!(ui.keys.take_commands().is_empty());
+    }
+
+    #[test]
+    fn former_loot_and_zoom_areas_pass_touches_to_the_world() {
+        let l = phone();
+        let attack = l.action(Button::Attack).0;
+        let zoom_y = l.safe.top() + 36. + 102. * l.scale(None, None) / l.density;
+        for point in [
+            attack - vec2(0., 75.),
+            pos2(l.dock().left() - GAP - 66., zoom_y),
+            pos2(l.dock().left() - GAP - 22., zoom_y),
+        ] {
+            assert_eq!(l.hit(point, false, false), None);
+        }
+        assert_eq!(Button::ALL.map(Button::command), ["/attack", "/targetnext"]);
+    }
+
+    #[test]
     fn controls_are_separate_and_tappable_in_landscape() {
         for (width, height) in [(568., 320.), (620., 340.), (667., 375.), (710., 375.), (750., 381.), (1024., 748.)] {
             let l =
                 Layout { right_clear: true, safe: Rect::from_min_size(Pos2::ZERO, vec2(width, height)), density: 2. };
             assert!(l.safe.contains_rect(l.dock()));
-            assert!(l.safe.contains_rect(l.zoom()) && !l.target().intersects(l.zoom()));
-            for (dx, action) in [(-22., ZoomOut), (22., ZoomIn)] {
-                let at = l.zoom().center() + vec2(dx, 0.);
-                assert_eq!(l.hit(at, false, false), Some(action));
-                assert_eq!(l.hit(at, false, true), None);
-            }
             for (i, b) in TABS.into_iter().enumerate() {
                 let p = l.tab(i).center();
                 assert_eq!(l.hit(p, false, true), Some(b));
@@ -1481,7 +1562,6 @@ mod tests {
             for b in Button::ALL {
                 let (p, r) = l.action(b);
                 assert!(l.safe.contains_rect(Rect::from_center_size(p, vec2(2. * r, 2. * r))));
-                assert!(l.zoom().distance_to_pos(p) >= r + 4.);
                 assert!(l.dock().distance_to_pos(p) >= r && l.shortcuts().distance_to_pos(p) >= r);
                 assert_eq!(l.hit(p, false, false), Some(Action(b)));
                 assert_eq!(l.hit(p, false, true), None);
@@ -1512,6 +1592,25 @@ mod tests {
             assert_eq!(m.control(l, touch(p, TouchPhase::Started), false, &ui), (true, None));
             assert_eq!(m.control(l, touch(q, phase), false, &ui), (true, fire));
         }
+    }
+
+    #[test]
+    fn android_login_keys_edit_without_submitting_or_leaking_canceled_taps() {
+        let l = phone();
+        let mut m = Mobile { editing: true, ..Default::default() };
+        let mut login = LoginScreen::new((1200, 560), Default::default());
+        login.focus = Field::Password;
+        for (key, end) in [('a', TouchPhase::Cancelled), ('⇧', TouchPhase::Ended), ('x', TouchPhase::Ended),
+            ('b', TouchPhase::Ended), ('⌫', TouchPhase::Ended), ('§', TouchPhase::Ended), ('@', TouchPhase::Ended)] {
+            let p = login_keys(l.safe, m.shifted, m.symbols)
+                .find(|(_, ch)| ch.eq_ignore_ascii_case(&key)).unwrap().0.center();
+            assert!(l.safe.contains(p));
+            for phase in [TouchPhase::Started, end] {
+                assert!(m.login_touch(l, touch(p, phase), &mut login).is_none());
+            }
+        }
+        assert_eq!(login.password.text, "X@");
+        assert!(login.id.text.is_empty());
     }
 
     #[test]
@@ -1676,7 +1775,6 @@ mod tests {
         assert!(((radar.x + radar.w) as f32 * unit - (l.dock().left() - GAP)).abs() <= 1.);
         assert!(l.stick().x < 100.);
         assert!(l.action(Button::Attack).0.x > 750.);
-        assert!(l.action(Button::Pickup).0.x + 27. <= l.safe.right());
     }
 
     #[test]

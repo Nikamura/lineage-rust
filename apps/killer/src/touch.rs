@@ -35,12 +35,12 @@ pub struct Touches {
 }
 
 impl Touches {
-    #[cfg(any(target_os = "ios", target_arch = "wasm32", test))]
+    #[cfg(any(target_os = "ios", target_os = "android", target_arch = "wasm32", test))]
     pub fn set_world_input(&mut self, enabled: bool) {
         self.world_input = enabled;
     }
 
-    #[cfg(any(target_os = "ios", target_arch = "wasm32", test))]
+    #[cfg(any(target_os = "ios", target_os = "android", target_arch = "wasm32", test))]
     pub fn take_zoom(&mut self) -> f32 {
         std::mem::take(&mut self.zoom_delta)
     }

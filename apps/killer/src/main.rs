@@ -11,7 +11,7 @@ mod ignored;
 mod joystick;
 mod interlude_script;
 mod touch_hud;
-#[cfg(any(target_os = "ios", test))]
+#[cfg(any(target_os = "ios", target_os = "android", test))]
 mod mobile;
 mod ui_interlude;
 mod input;
@@ -187,7 +187,7 @@ fn run(args: Args, event_loop: Result<EventLoop<()>, winit::error::EventLoopErro
     }
     app.adopt_detected_chronicle();
     let hud = args.hud.as_deref();
-    #[cfg(target_os = "ios")]
+    #[cfg(any(target_os = "ios", target_os = "android"))]
     let hud = hud.or_else(|| (l2_dat::Chronicle::forced() == Some(l2_dat::Chronicle::Interlude)).then_some("interlude"));
     app.configure_hud(hud);
     app.configure_download(

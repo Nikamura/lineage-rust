@@ -22,7 +22,6 @@ jobs:
           echo "CARGO_APK_RELEASE_KEYSTORE_PASSWORD=killer123" >> "$GITHUB_ENV"
       - name: APK
         run: |
-          find crates -maxdepth 1 -type f -exec mv {} "$RUNNER_TEMP/" \;
           export ANDROID_NDK_ROOT="$ANDROID_NDK_LATEST_HOME"
           export ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME"
           cargo apk build --release -p killer --lib

@@ -7,17 +7,15 @@ const MARGIN_POINTS: f64 = 8.0;
 pub enum Button {
     Attack,
     Target,
-    Pickup,
 }
 
 impl Button {
-    pub const ALL: [Button; 3] = [Button::Attack, Button::Target, Button::Pickup];
+    pub const ALL: [Button; 2] = [Button::Attack, Button::Target];
 
     pub fn command(self) -> &'static str {
         match self {
             Button::Attack => "/attack",
             Button::Target => "/targetnext",
-            Button::Pickup => "/pickup",
         }
     }
 
@@ -25,7 +23,6 @@ impl Button {
         match self {
             Button::Attack => "ATTACK",
             Button::Target => "TARGET",
-            Button::Pickup => "PICK UP",
         }
     }
 
@@ -33,7 +30,6 @@ impl Button {
         match self {
             Button::Attack => (120.0, 110.0, 44.0),
             Button::Target => (215.0, 60.0, 29.0),
-            Button::Pickup => (120.0, 205.0, 26.0),
         }
     }
 }
@@ -142,7 +138,7 @@ mod tests {
     fn touches_elsewhere_are_not_consumed() {
         let mut hud = TouchHud::default();
         assert_eq!(hud.handle(touch(1, TouchPhase::Started, 300.0, 300.0), SCREEN, 3.0), (false, None));
-        let p = at(Button::Pickup);
+        let p = at(Button::Target);
         hud.handle(touch(2, TouchPhase::Started, p.x, p.y), SCREEN, 3.0);
         assert_eq!(hud.handle(touch(3, TouchPhase::Started, 300.0, 300.0), SCREEN, 3.0), (false, None));
     }

@@ -356,7 +356,7 @@ pub struct App {
     download_source: Option<(String, Option<String>)>,
     keyboard_shown: bool,
     joystick: crate::joystick::Joystick,
-    #[cfg(target_os = "ios")]
+    #[cfg(any(target_os = "ios", target_os = "android"))]
     mobile: crate::mobile::Mobile,
     touch_hud: crate::touch_hud::TouchHud,
     joystick_sent: Option<(Instant, (f32, f32))>,
@@ -524,13 +524,13 @@ impl App {
             modern_hud: crate::ui_modern::ModernHud::default(),
             interlude_hud: false,
             ui_captured: false,
-            hud: if cfg!(target_os = "ios") { HudMode::Hidden } else { HudMode::default() },
+            hud: if cfg!(any(target_os = "ios", target_os = "android")) { HudMode::Hidden } else { HudMode::default() },
             lobby_demo,
             download: None,
             download_source: None,
             keyboard_shown: false,
             joystick: Default::default(),
-            #[cfg(target_os = "ios")]
+            #[cfg(any(target_os = "ios", target_os = "android"))]
             mobile: Default::default(),
             touch_hud: Default::default(),
             joystick_sent: None,
@@ -618,6 +618,8 @@ impl App {
     }
 
     fn start_lobby(&mut self) {
+        #[cfg(target_os = "android")]
+        if self.lobby.load_error.is_some() { return; }
         if self.lobby.ready() || self.lobby.loading() || self.stage.is_none() {
             return;
         }
@@ -1558,7 +1560,7 @@ impl App {
         }
     }
 
-    #[cfg(not(target_os = "ios"))]
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
     fn press_touch_button(&mut self, button: crate::touch_hud::Button) {
         if let Some(ui) = self.game_ui.as_mut() {
             ui.keys.run_macro_text_command(&self.world, button.command());
@@ -2011,11 +2013,11 @@ impl App {
         if self.demo && self.net.is_none() && self.world.me.is_none() {
             self.world = characters::demo_world(camera.target, camera.facing(), self.demo_crowd);
             ui_keys::demo_fill(&mut self.world);
-            #[cfg(target_os = "ios")]
+            #[cfg(any(target_os = "ios", target_os = "android"))]
             crate::mobile::demo_shots(&mut self.world);
             if let Some(ui) = self.game_ui.as_mut() {
                 let windows = std::env::var("KILLER_DEMO_WINDOWS").unwrap_or_default();
-                if (!self.interlude_hud && !cfg!(target_os = "ios")) || windows.split(',').map(str::trim).any(|name| name == "inventory") {
+                if (!self.interlude_hud && !cfg!(any(target_os = "ios", target_os = "android"))) || windows.split(',').map(str::trim).any(|name| name == "inventory") {
                     ui.keys.open_demo_windows(&mut ui.desktop, &windows);
                 }
                 if windows.split(',').map(str::trim).any(|name| name == "rows") && ui.shortcut.can_expand {
@@ -3006,11 +3008,11 @@ impl App {
                 KeyAction::Consumed
             }
             WindowEvent::MouseInput { state: ElementState::Released, button: MouseButton::Left, .. } => {
-                #[cfg(target_os = "ios")]
+                #[cfg(any(target_os = "ios", target_os = "android"))]
                 let dropped = self.stage.as_ref().zip(self.cursor).and_then(|(stage, cursor)| {
                     self.mobile.drop_slot(crate::mobile::Layout::from_window(&stage.window), ui, cursor, self.ui_scale)
                 });
-                #[cfg(not(target_os = "ios"))]
+                #[cfg(not(any(target_os = "ios", target_os = "android")))]
                 let dropped = None;
                 let clicked = ui.release_over(&self.world, dropped).and_then(|action| {
                     if killer_ui::html::split_message(&action).0.is_some() {
@@ -3263,7 +3265,7 @@ impl App {
                 true
             }
             WindowEvent::KeyboardInput { event: KeyEvent { logical_key, state: ElementState::Pressed, .. }, .. } => {
-                #[cfg(target_os = "ios")]
+                #[cfg(any(target_os = "ios", target_os = "android"))]
                 if matches!(logical_key, Key::Named(NamedKey::Enter)) && let Some(login) = c4.touch_login() {
                     if login.focus == killer_ui::lobby_login::Field::Id {
                         login.focus = killer_ui::lobby_login::Field::Password;
@@ -3307,7 +3309,7 @@ impl App {
                 return;
             }
             KeyAction::Bypass(command) => {
-                #[cfg(target_os = "ios")]
+                #[cfg(any(target_os = "ios", target_os = "android"))]
                 if self.demo && self.net.is_none() && self.game_ui.as_mut().is_some_and(|ui| crate::mobile::demo_board(ui,&command)) {return;}
                 log::debug!("bypass {command}");
                 self.send(NetCommand::Bypass { command });
@@ -3355,7 +3357,7 @@ impl App {
         let commands = self.game_ui.as_mut().map(GameUi::take_commands).unwrap_or_default();
         for command in commands {
             match command {
-                #[cfg(target_os = "ios")]
+                #[cfg(any(target_os = "ios", target_os = "android"))]
                 UiCommand::Net(NetCommand::AutoSoulShot { item_id, enable }) if self.demo && self.net.is_none() => {
                     self.world.apply_world(&killer_world::WorldEvent::AutoSoulShot(l2_net::game::AutoSoulShot {
                         values: [item_id, i32::from(enable)],
@@ -3786,9 +3788,9 @@ impl App {
     fn apply_ui_scale(&mut self) {
         let Some(stage) = self.stage.as_mut() else { return };
         let size = crate::gpu::surface_size(&stage.window);
-        #[cfg(target_os = "ios")]
+        #[cfg(any(target_os = "ios", target_os = "android"))]
         let next = crate::mobile::Layout::from_window(&stage.window).scale(self.game_ui.as_ref(), (self.screen != Screen::World).then_some(self.lobby.screen));
-        #[cfg(not(target_os = "ios"))]
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
         let next = ui_scale_for(&stage.window);
         let key = (size.width, size.height, next.to_bits());
         if self.applied_ui == Some(key) && stage.gpu.size() == (size.width.max(1), size.height.max(1)) {
@@ -3868,7 +3870,7 @@ impl App {
                 log::warn!("captura de texto: falha ao gravar {name}: {error}");
             }
             ui.sync_windows(&self.world, self.tables.as_deref(), Instant::now());
-            #[cfg(target_os = "ios")]
+            #[cfg(any(target_os = "ios", target_os = "android"))]
             if let Some(stage) = &self.stage {
                 if !ui.chat_focused() { self.mobile.chat = false; }
                 crate::mobile::Layout::from_window(&stage.window).arrange(ui, self.ui_scale, self.mobile.chat);
@@ -3892,7 +3894,8 @@ impl App {
         let Some(stage) = self.stage.as_mut() else {
             return;
         };
-        let surface = match stage.gpu.surface.get_current_texture() {
+        let Some(surface) = &stage.gpu.surface else { return };
+        let surface = match surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(t) | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
             wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
                 stage.gpu.reconfigure();
@@ -3924,46 +3927,17 @@ impl App {
         };
         // Os rótulos entram na mesma `DrawList` da interface, então vivem no espaço dela.
         if cfg!(any(target_os = "ios", target_os = "android")) {
-            stage.egui.ctx.set_zoom_factor(if cfg!(target_os = "ios") { 1.0 } else { self.ui_scale / stage.window.scale_factor() as f32 });
+            stage.egui.ctx.set_zoom_factor(1.0);
         }
         let input=stage.egui.state.take_egui_input(&stage.window);
         stage.egui.ctx.begin_pass(input);
         self.joystick.set_scale(stage.window.scale_factor());
-        #[cfg(target_os = "ios")]
+        #[cfg(any(target_os = "ios", target_os = "android"))]
         if self.screen == Screen::World && self.world_view.is_some() && self.pending.is_none()
             && let Some(ui) = &self.game_ui {
             self.mobile.paint(&stage.egui.ctx, crate::mobile::Layout::from_window(&stage.window), ui, &self.joystick);
         }
-        if cfg!(target_os = "android") && self.joystick.knob().is_none() && self.screen == Screen::World && self.world_view.is_some() {
-            let per_point = 1.0 / f64::from(stage.egui.ctx.pixels_per_point());
-            let radius = (self.joystick.radius() * per_point) as f32;
-            let center = egui::pos2((f64::from(size.0) * 0.16 * per_point) as f32, (f64::from(size.1) * 0.74 * per_point) as f32);
-            let painter = stage.egui.ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("joystick")));
-            painter.circle(center, radius, egui::Color32::from_rgba_unmultiplied(20, 24, 32, 45), egui::Stroke::new(2.0, egui::Color32::from_rgba_unmultiplied(220, 230, 255, 90)));
-            painter.circle(center, radius * 0.4, egui::Color32::from_rgba_unmultiplied(235, 242, 255, 70), egui::Stroke::NONE);
-        }
-        if cfg!(target_os = "android") && self.screen == Screen::World && self.world_view.is_some() {
-            let per_point = 1.0 / f64::from(stage.egui.ctx.pixels_per_point());
-            let screen = (f64::from(size.0), f64::from(size.1));
-            let scale = stage.window.scale_factor();
-            let painter = stage.egui.ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("botões de toque")));
-            for button in crate::touch_hud::Button::ALL {
-                let circle = crate::touch_hud::circle(button, screen, scale);
-                let held = self.touch_hud.pressed() == Some(button);
-                let (fill, edge) = match button {
-                    crate::touch_hud::Button::Attack => ((205, 70, 45), (255, 205, 160)),
-                    crate::touch_hud::Button::Target => ((55, 95, 175), (170, 205, 255)),
-                    crate::touch_hud::Button::Pickup => ((55, 140, 85), (175, 235, 195)),
-                };
-                let alpha = if held { 235 } else { 175 };
-                let center = egui::pos2((circle.center.x * per_point) as f32, (circle.center.y * per_point) as f32);
-                let radius = (circle.radius * per_point) as f32 * if held { 0.94 } else { 1.0 };
-                painter.circle(center, radius, egui::Color32::from_rgba_unmultiplied(fill.0, fill.1, fill.2, alpha), egui::Stroke::new(3.0, egui::Color32::from_rgba_unmultiplied(edge.0, edge.1, edge.2, 230)));
-                let size_text = if button == crate::touch_hud::Button::Attack { 15.0 } else { 11.0 };
-                painter.text(center, egui::Align2::CENTER_CENTER, button.label(), egui::FontId::proportional(size_text), egui::Color32::WHITE);
-            }
-        }
-        if !cfg!(target_os = "ios") && let Some(knob) = self.joystick.knob() {
+        if !cfg!(any(target_os = "ios", target_os = "android")) && let Some(knob) = self.joystick.knob() {
             let per_point = 1.0 / f64::from(stage.egui.ctx.pixels_per_point());
             let at = |p: winit::dpi::PhysicalPosition<f64>| egui::pos2((p.x * per_point) as f32, (p.y * per_point) as f32);
             let painter = stage.egui.ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("joystick")));
@@ -4056,7 +4030,7 @@ impl App {
                     let name = self.tables.as_ref().map_or_else(|| entity.name.clone(), |tables| characters::display_name(entity, tables));
                     ui2d::target_view(&self.world, entity, name, self.tables.as_deref())
                 }).or_else(|| ui2d::static_target_view(&self.world, self.tables.as_deref()));
-                #[cfg(target_os = "ios")]
+                #[cfg(any(target_os = "ios", target_os = "android"))]
                 {
                     let layout = crate::mobile::Layout::from_window(&stage.window);
                     // Keep the marker independent of name visibility and fallback model scale.
@@ -4088,7 +4062,7 @@ impl App {
                     stage.renderer.clear_ui_external_texture(killer_ui::fishing::VIEWPORT_TEXTURE);
                 }
                 let mut list = ui.frame(&self.world, &labels, &lines, target.as_ref(), &views);
-                #[cfg(target_os = "ios")]
+                #[cfg(any(target_os = "ios", target_os = "android"))]
                 self.mobile.shortcuts(&stage.egui.ctx, crate::mobile::Layout::from_window(&stage.window), self.ui_scale, ui, &mut list);
                 self.replay_logo.screen = ui.desktop.size;
                 self.replay_logo.paint(&mut list);
@@ -4109,7 +4083,7 @@ impl App {
                     Err(e) => log::error!("cliente: {e}"),
                 }
                 if ui.radar_visible(&self.world) {
-                    #[cfg(target_os = "ios")]
+                    #[cfg(any(target_os = "ios", target_os = "android"))]
                     if let Some(radar) = ui.desktop.window(killer_ui::window::WindowId::RADAR) {
                         stage.renderer.set_radar_origin((radar.rect.x.max(0) as u32, radar.rect.y.max(0) as u32));
                     }
@@ -4152,7 +4126,7 @@ impl App {
                         }
                     }
                     c4.resize(ui_size);
-                    #[cfg(target_os = "ios")]
+                    #[cfg(any(target_os = "ios", target_os = "android"))]
                     {
                         let layout = crate::mobile::Layout::from_window(&stage.window);
                         c4.set_touch_layout(((layout.safe.left() + 8.) * layout.density / self.ui_scale).ceil() as i32);
@@ -4205,7 +4179,7 @@ impl App {
                     }
                     let slots = self.lobby.slots(ui_space, 1.0);
                     let tags = c4.name_tags(&self.lobby, &slots);
-                    #[cfg(target_os = "ios")]
+                    #[cfg(any(target_os = "ios", target_os = "android"))]
                     let mut list = if let Some(login) = c4.touch_login().filter(|_| !ui.option_open()) {
                         self.mobile.login_frame(&stage.egui.ctx, crate::mobile::Layout::from_window(&stage.window),
                             self.ui_scale, login, self.lobby.login.connecting)
@@ -4213,7 +4187,7 @@ impl App {
                         self.mobile.editing = false;
                         c4.frame(&self.lobby, &ui.small, &tags)
                     };
-                    #[cfg(not(target_os = "ios"))]
+                    #[cfg(not(any(target_os = "ios", target_os = "android")))]
                     let mut list = c4.frame(&self.lobby, &ui.small, &tags);
                     if !xdat_interface
                         && let Some(window) = ui.desktop.window(killer_ui::window::WindowId::OPTION).filter(|window| window.visible)
@@ -4249,6 +4223,14 @@ impl App {
         let egui = &mut stage.egui;
         let mut action = None;
         let mut lobby_commands = Vec::new();
+        #[cfg(target_os = "android")]
+        if self.screen == Screen::Login && !lobby_c4 && !downloading {
+            if self.lobby.load_error.is_some() {
+                crate::lobby::panels::loading(&egui.ctx, "Check the L2Killer game files and restart Interlude");
+            } else if !self.modern_hud.preferences.enabled {
+                crate::lobby::panels::loading(&egui.ctx, "Loading Interlude…");
+            }
+        }
         match (self.screen, &self.world_view, &self.tile) {
             (Screen::Login | Screen::Servers | Screen::Characters | Screen::Create, _, _) if lobby_c4 => {
                 if let Some(c4) = self.lobby_c4.as_mut() {
@@ -4295,8 +4277,8 @@ impl App {
         let chat_focused = self.game_ui.as_ref().is_some_and(|ui| ui.chat_focused());
         if cfg!(any(target_os = "ios", target_os = "android")) {
             let lobby_text = lobby_c4 && self.lobby_c4.as_ref().is_some_and(|c4| c4.wants_text(self.lobby.screen));
-            #[cfg(target_os = "ios")]
-            let lobby_text = lobby_text && (self.mobile.editing || !self.lobby_c4.as_mut().is_some_and(|c4| c4.touch_login().is_some()));
+            #[cfg(any(target_os = "ios", target_os = "android"))]
+            let lobby_text = lobby_text && ((self.mobile.editing && !cfg!(target_os = "android")) || !self.lobby_c4.as_mut().is_some_and(|c4| c4.touch_login().is_some()));
             let wanted = chat_focused || lobby_text;
             if wanted != self.keyboard_shown {
                 stage.window.set_ime_allowed(wanted);
@@ -4384,7 +4366,29 @@ impl App {
 }
 
 impl ApplicationHandler for App {
+    #[cfg(target_os = "android")]
+    fn suspended(&mut self, event_loop: &ActiveEventLoop) {
+        if let Some(stage) = &mut self.stage {
+            stage.gpu.surface = None;
+        }
+        self.joystick.reset();
+        self.touches = Default::default();
+        self.mobile = Default::default();
+        self.keyboard_shown = false;
+        event_loop.set_control_flow(winit::event_loop::ControlFlow::Wait);
+    }
+
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        #[cfg(target_os = "android")]
+        {
+            event_loop.set_control_flow(winit::event_loop::ControlFlow::Poll);
+            if let Some(stage) = &mut self.stage {
+                if let Err(error) = stage.gpu.resume(stage.window.clone()) {
+                    log::error!("Cannot restore Android surface: {error}");
+                    event_loop.exit();
+                }
+            }
+        }
         if self.stage.is_some() {
             return;
         }
@@ -4396,7 +4400,7 @@ impl ApplicationHandler for App {
         };
         self.start_maximized = self.cctv.is_none() && saved_maximized(&self.client_root);
         // UIKit already shows the launch screen. Avoid creating a second fullscreen window.
-        if !cfg!(target_os = "ios") && self.cctv.is_none() {
+        if !cfg!(any(target_os = "ios", target_os = "android")) && self.cctv.is_none() {
             self.splash = crate::splash::Splash::open(event_loop, &self.client_root);
         }
         log::info!("splash: {} em {:?} depois do início", if self.splash.is_some() { "aberta" } else { "não aberta" }, self.started.elapsed());
@@ -4519,7 +4523,7 @@ impl ApplicationHandler for App {
                 if let Some(stage) = &self.stage {
                     self.touches.set_scale(stage.window.scale_factor());
                 }
-                #[cfg(target_os = "ios")]
+                #[cfg(any(target_os = "ios", target_os = "android"))]
                 if let Some(stage) = &self.stage && self.lobby_c4_active()
                     && let Some(c4) = self.lobby_c4.as_mut()
                     && let Some(login) = c4.touch_login().filter(|_| !self.game_ui.as_ref().is_some_and(|ui| ui.option_open())) {
@@ -4531,14 +4535,14 @@ impl ApplicationHandler for App {
                 }
                 self.touches.set_direct(self.lobby_c4_active());
                 let in_world = self.screen == Screen::World && self.world_view.is_some() && !self.lobby_c4_active();
-                #[cfg(target_os = "ios")]
+                #[cfg(any(target_os = "ios", target_os = "android"))]
                 self.touches.set_world_input(in_world && !self.game_ui.as_ref().is_some_and(|ui| self.mobile.busy(ui)));
                 let touches = match (&self.stage, in_world) {
                     (Some(stage), true) => {
                         let size = crate::gpu::surface_size(&stage.window);
                         let screen = (f64::from(size.width), f64::from(size.height));
                         let scale = stage.window.scale_factor();
-                        #[cfg(target_os = "ios")]
+                        #[cfg(any(target_os = "ios", target_os = "android"))]
                         let bypass_stick = if let Some(ui) = self.game_ui.as_mut() {
                             let busy = self.mobile.busy(ui);
                             let layout = crate::mobile::Layout::from_window(&stage.window);
@@ -4546,14 +4550,13 @@ impl ApplicationHandler for App {
                                 for event in events { self.dispatch(event); }
                                 return;
                             }
-                            if let Some(view) = &mut self.world_view
-                                && self.mobile.handle(layout, touch, ui, &mut self.world, &mut view.camera, self.demo && self.net.is_none()) {
+                            if self.mobile.handle(layout, touch, ui, &mut self.world, self.demo && self.net.is_none()) {
                                 self.run_ui_commands();
                                 return;
                             }
                             busy || (touch.phase == winit::event::TouchPhase::Started && !layout.on_stick(touch))
                         } else { false };
-                        #[cfg(not(target_os = "ios"))]
+                        #[cfg(not(any(target_os = "ios", target_os = "android")))]
                         let bypass_stick = {
                             let (consumed, fired) = self.touch_hud.handle(touch, screen, scale);
                             if let Some(button) = fired {
@@ -4566,7 +4569,7 @@ impl ApplicationHandler for App {
                     }
                     _ => {
                         self.joystick.reset();
-                        #[cfg(target_os = "ios")]
+                        #[cfg(any(target_os = "ios", target_os = "android"))]
                         { self.mobile.chat = false; }
                         self.touch_hud.reset();
                         vec![touch]
@@ -4576,7 +4579,7 @@ impl ApplicationHandler for App {
                     for event in self.touches.handle(touch, Instant::now()) {
                         self.dispatch(event);
                     }
-                    #[cfg(target_os = "ios")]
+                    #[cfg(any(target_os = "ios", target_os = "android"))]
                     {
                         let amount = self.touches.take_zoom();
                         if amount != 0. && let Some(view) = &mut self.world_view {
@@ -4591,6 +4594,10 @@ impl ApplicationHandler for App {
     }
 
     fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
+        #[cfg(target_os = "android")]
+        if self.stage.as_ref().is_some_and(|stage| stage.gpu.surface.is_none()) {
+            return;
+        }
         if self.splash.is_some() && self.splash_finished() {
             if let Some(stage) = &self.stage {
                 stage.window.set_visible(true);

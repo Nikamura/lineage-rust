@@ -10,7 +10,9 @@ pub fn surface_size(window: &Window) -> PhysicalSize<u32> {
 
 pub struct Gpu {
     pub adapter: wgpu::Adapter,
-    pub surface: wgpu::Surface<'static>,
+    #[cfg(target_os = "android")]
+    instance: wgpu::Instance,
+    pub surface: Option<wgpu::Surface<'static>>,
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
     pub config: wgpu::SurfaceConfiguration,
@@ -19,7 +21,13 @@ pub struct Gpu {
 
 impl Gpu {
     pub fn new(window: Arc<Window>) -> Result<Self, RenderError> {
-        let instance = wgpu::Instance::default();
+        let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+        if cfg!(target_os = "android") {
+            // Ranchu crashes in vkSetDebugUtilsObjectNameEXT during device creation.
+            descriptor.flags.remove(wgpu::InstanceFlags::DEBUG);
+            descriptor.flags.insert(wgpu::InstanceFlags::DISCARD_HAL_LABELS);
+        }
+        let instance = wgpu::Instance::new(descriptor);
         let surface = instance.create_surface(window.clone()).map_err(|e| RenderError::Device(e.to_string()))?;
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions { compatible_surface: Some(&surface), ..Default::default() })).map_err(|_| RenderError::NoAdapter)?;
         let required_features = adapter.features() & (wgpu::Features::TEXTURE_COMPRESSION_BC | wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES);
@@ -45,7 +53,23 @@ impl Gpu {
         };
         surface.configure(&device, &config);
         let depth = depth_texture(&device, config.width, config.height);
-        Ok(Self { adapter, surface, device, queue, config, depth })
+        Ok(Self {
+            #[cfg(target_os = "android")]
+            instance,
+            adapter, surface: Some(surface), device, queue, config, depth,
+        })
+    }
+
+    // Android destroys the native window in the background. Keep the device,
+    // uploaded assets and game session, and bind only the replacement surface.
+    #[cfg(target_os = "android")]
+    pub fn resume(&mut self, window: Arc<Window>) -> Result<(), RenderError> {
+        if self.surface.is_none() {
+            let size = surface_size(&window);
+            self.surface = Some(self.instance.create_surface(window).map_err(|e| RenderError::Device(e.to_string()))?);
+            self.resize(size.width, size.height);
+        }
+        Ok(())
     }
 
     pub fn resize(&mut self, width: u32, height: u32) {
@@ -55,7 +79,8 @@ impl Gpu {
     }
 
     pub fn reconfigure(&mut self) {
-        self.surface.configure(&self.device, &self.config);
+        let Some(surface) = &self.surface else { return };
+        surface.configure(&self.device, &self.config);
         self.depth = depth_texture(&self.device, self.config.width, self.config.height);
     }
 

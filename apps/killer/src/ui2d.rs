@@ -988,7 +988,7 @@ impl GameUi {
     }
 
     pub fn load(client: &mut Client, size: (i32, i32)) -> Result<GameUi, Box<dyn std::error::Error + Send + Sync>> {
-        Self::load_with_touch(client, size, cfg!(target_os = "ios"))
+        Self::load_with_touch(client, size, cfg!(any(target_os = "ios", target_os = "android")))
     }
 
     pub fn load_with_touch(client: &mut Client, size: (i32,i32), touch_layout: bool) -> Result<GameUi, Box<dyn std::error::Error + Send + Sync>> {
@@ -1202,7 +1202,7 @@ impl GameUi {
         let window_registry = WindowRegistry::from_windows(&desktop.windows)?;
         let alpha = frame_alpha(&options);
         let mut ui = GameUi {
-            touch_layout: cfg!(target_os = "ios"),
+            touch_layout: cfg!(any(target_os = "ios", target_os = "android")),
             chat_second: None,
             chat_seen: 0,
             chat_origin: None,

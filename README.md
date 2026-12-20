@@ -145,8 +145,9 @@ The Controls selector on the entry screen defaults to Auto. A coarse primary poi
 selects the same touch controls as iOS. Use `?ui=mobile` or `?ui=desktop` to override
 this on hybrid devices, or `?mode=demo&ui=mobile` to try the touch layout offline.
 Landscape gives the shortcut bar the most room. On narrow screens the 12 slots wrap
-into two rows. Drag the left stick to move, pinch or use −/+ for zoom, and hold a shot
-on the bar to toggle automatic use. Tap Community Board buttons to follow links and
+into two rows. Drag the left stick to move, pinch to zoom, and hold a shot on
+the bar to toggle automatic use. Target cycles through living, attackable NPCs
+less than 900 units away, nearest first. This does not extend attack range. Tap Community Board buttons to follow links and
 swipe the page to scroll. The offline board only demonstrates navigation.
 
 Browsers cannot open raw TCP sockets, so online play goes through a small WebSocket gateway. Run it
@@ -206,9 +207,24 @@ to download assets on launch. `.github/workflows/ios.yml` builds an `.ipa` in CI
 rustup target add aarch64-linux-android
 cargo install cargo-apk --locked --version 0.10.0
 export ANDROID_NDK_ROOT=/path/to/ndk
-cargo apk build --release -p killer --lib      # -> target/release/apk/Killer.apk
+cargo apk build -p killer --lib
+adb install -r target/debug/apk/Killer.apk
+# From the directory containing your existing L2Killer folder:
+adb shell run-as dev.killer.client mkdir -p files
+COPYFILE_DISABLE=1 tar -cf - L2Killer | adb shell -T run-as dev.killer.client tar -xf - -C files
 ```
 
+Use an ARM64 device with about 7 GB free. Install Android SDK Platform 34,
+build tools and an NDK supporting API 34. Launch after the import finishes.
+The APK contains no game data. The debug import above uses app-private storage.
+Updating with the same signing key keeps the files. Uninstalling removes them.
+Existing readable imports under Android/data/dev.killer.client/files/L2Killer
+also work. The native client uses Interlude on the private LAN (192.168.2.186:2106)
+and the same touch controls as iOS. To test offline, build with
+`KILLER_ANDROID_DEMO=1 cargo apk build -p killer --lib` for the Giran demo.
+Rebuild without that variable to restore login.
+
+For release builds use `cargo apk build --release -p killer --lib`.
 `cargo-apk` needs a release keystore (`CARGO_APK_RELEASE_KEYSTORE` and
 `CARGO_APK_RELEASE_KEYSTORE_PASSWORD`); see `.github/workflows/android.yml` for a complete example.
 

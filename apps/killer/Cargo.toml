@@ -66,8 +66,12 @@ min_sdk_version = 26
 target_sdk_version = 34
 
 [package.metadata.android.application]
-label = "Killer"
+label = "Interlude"
+theme = "@android:style/Theme.Material.NoActionBar.Fullscreen"
 
 [package.metadata.android.application.activity]
 orientation = "landscape"
 config_changes = "orientation|keyboardHidden|screenSize"
+
+[[package.metadata.android.uses_permission]]
+name = "android.permission.INTERNET"
