@@ -304,6 +304,7 @@ pub struct App {
     ping_rx: Option<std::sync::mpsc::Receiver<(u8, i32)>>,
     lobby_shift: bool,
     lobby_ctrl: bool,
+    lobby_super: bool,
     clipboard: clipboard::Clipboard,
     cache: CharacterCache,
     items: crate::items::Items,
@@ -480,6 +481,7 @@ impl App {
             ping_rx: None,
             lobby_shift: false,
             lobby_ctrl: false,
+            lobby_super: false,
             clipboard: clipboard::Clipboard::default(),
             cache: CharacterCache::default(),
             items: crate::items::Items::default(),
@@ -3271,10 +3273,14 @@ impl App {
             WindowEvent::ModifiersChanged(modifiers) => {
                 self.lobby_shift = modifiers.state().shift_key();
                 self.lobby_ctrl = modifiers.state().control_key();
+                self.lobby_super = modifiers.state().super_key();
                 false
             }
             WindowEvent::KeyboardInput { event: KeyEvent { physical_key: PhysicalKey::Code(code), state: ElementState::Pressed, .. }, .. }
-                if self.lobby_ctrl && text_shortcut(*code, &mut self.clipboard, |key| {
+                // Ctrl keeps its old rule for every code. On macOS only, Cmd+V alone joins
+                // it as paste; Cmd+C and Cmd+Backspace stay whatever macOS makes of them.
+                if (self.lobby_ctrl || (cfg!(target_os = "macos") && self.lobby_super && *code == KeyCode::KeyV))
+                    && text_shortcut(*code, &mut self.clipboard, |key| {
                     c4.key(key, false, &mut self.lobby, &ui.small);
                     true
                 }) =>
@@ -4850,9 +4856,10 @@ fn initial_orbit(client: &mut Client, level: &Level, tile: &str, scene: &Scene, 
     camera
 }
 
-/// Ctrl+C, Ctrl+V, Ctrl+Backspace and Ctrl+Delete in a text field. `send` hands a key to the field that
-/// holds the keyboard and tells whether one took it. A paste is typed character by character, so each
-/// field applies its own length limit and character set.
+/// Ctrl+C, Ctrl+V (Cmd+V where the command key took Ctrl's place), Ctrl+Backspace and Ctrl+Delete
+/// in a text field. `send` hands a key to the field that holds the keyboard and tells whether one
+/// took it. A paste is typed character by character, so each field applies its own length limit
+/// and character set.
 fn text_shortcut(code: KeyCode, clipboard: &mut clipboard::Clipboard, mut send: impl FnMut(InputKey) -> bool) -> bool {
     match code {
         KeyCode::KeyC => {
@@ -4864,7 +4871,7 @@ fn text_shortcut(code: KeyCode, clipboard: &mut clipboard::Clipboard, mut send: 
         }
         KeyCode::KeyV => {
             let text = clipboard.get().unwrap_or_default();
-            let mut chars = pasted_chars(&text).peekable();
+            let mut chars = killer_ui::text_edit::pasted_chars(&text).peekable();
             if chars.peek().is_none() {
                 // Nothing to paste still reaches the field as the control character Ctrl+V makes, which no field types.
                 return send(InputKey::Char(PASTE_NOTHING));
@@ -4882,19 +4889,6 @@ fn text_shortcut(code: KeyCode, clipboard: &mut clipboard::Clipboard, mut send: 
 }
 
 const PASTE_NOTHING: char = '\u{16}';
-
-/// Above the longest field limit, the messenger line's 0x12c0 (4800). Each typed character is inserted into a
-/// text that is scanned again, so a huge clipboard would freeze the interface.
-const MAX_PASTE_CHARS: usize = 0x2000;
-
-fn pasted_chars(text: &str) -> impl Iterator<Item = char> {
-    let next = text.chars().skip(1).map(Some).chain([None]);
-    text.chars()
-        .zip(next)
-        .filter(|pair| *pair != ('\r', Some('\n')))
-        .map(|(c, _)| if matches!(c, '\r' | '\n' | '\t') { ' ' } else { c })
-        .take(MAX_PASTE_CHARS)
-}
 
 /// The system clipboard. Phones and the browser have none we can reach from here.
 mod clipboard {
@@ -5178,14 +5172,6 @@ mod tests {
     }
     use super::*;
     use l2_net::game::packets::CHAT_ALL;
-
-    #[test]
-    fn a_paste_types_at_most_the_paste_limit_and_turns_line_breaks_into_spaces() {
-        const { assert!(MAX_PASTE_CHARS >= 0x12c0, "the messenger line takes 4800 characters") };
-        assert_eq!(pasted_chars(&"x".repeat(MAX_PASTE_CHARS * 3)).count(), MAX_PASTE_CHARS);
-        assert_eq!(pasted_chars("a\r\nb\tc").collect::<String>(), "a b c");
-        assert_eq!(pasted_chars("a\rb\nc\r\r\nd").collect::<String>(), "a b c  d");
-    }
 
     #[test]
     fn ctrl_v_with_nothing_to_paste_still_reaches_the_field_as_a_control_character() {

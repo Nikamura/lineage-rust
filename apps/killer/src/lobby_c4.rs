@@ -890,6 +890,15 @@ impl LobbyC4 {
         }
     }
 
+    /// Pastes text into the field that holds the keyboard, typed character by character like
+    /// the desktop lobby, so the field keeps its own limit, selection and password mask.
+    /// Line breaks and tabs arrive as spaces, so a paste never presses Enter or Tab.
+    pub fn paste(&mut self, text: &str, lobby: &mut Lobby, font: &BitmapFont) {
+        for c in killer_ui::text_edit::pasted_chars(text) {
+            self.key(InputKey::Char(c), false, lobby, font);
+        }
+    }
+
     #[cfg(any(target_os = "ios", target_os = "android", target_arch = "wasm32"))]
     pub fn touch_login(&mut self) -> Option<&mut LoginScreen> {
         (self.screen == Some(LobbyScreen::Login) && self.overlay.is_none() && !self.credits.visible
@@ -1111,6 +1120,111 @@ mod tests {
         for c in text.chars() {
             c4.key(InputKey::Char(c), false, lobby, font);
         }
+    }
+
+    #[test]
+    fn pasting_types_into_the_focused_login_fields_without_submitting() {
+        let (mut c4, mut lobby, _tables) = host();
+        let font = font();
+        c4.update(&mut lobby, 16);
+        c4.paste("conta", &mut lobby, &font);
+        assert_eq!(c4.login.id.text, "conta");
+        c4.key(InputKey::Char('\t'), false, &mut lobby, &font);
+        c4.paste("senha", &mut lobby, &font);
+        assert_eq!(c4.login.password.text, "senha");
+        assert!(c4.take_commands().is_empty());
+        c4.key(InputKey::Enter, false, &mut lobby, &font);
+        assert!(matches!(c4.take_commands().as_slice(), [LobbyCommand::Connect { account, password, .. }] if account == "conta" && password == "senha"));
+    }
+
+    #[test]
+    fn pasting_turns_line_breaks_and_tabs_into_spaces_over_the_selection() {
+        let (mut c4, mut lobby, _tables) = host();
+        let font = font();
+        c4.update(&mut lobby, 16);
+        type_text(&mut c4, &mut lobby, &font, "velha");
+        c4.login.id.anchor = Some(0);
+        c4.paste("a\r\nb\tc\nd", &mut lobby, &font);
+        assert_eq!(c4.login.id.text, "a b c d");
+        assert!(c4.take_commands().is_empty());
+    }
+
+    #[test]
+    fn pasting_while_a_notice_covers_the_login_types_nothing() {
+        let (mut c4, mut lobby, _tables) = host_with_notices(true);
+        let font = font();
+        c4.update(&mut lobby, 16);
+        lobby.show_notice(l2_net::login::LoginNotice { flags: 1, forbidden: [0; 16] });
+        c4.update(&mut lobby, 16);
+        assert_eq!(c4.overlay, Some(Overlay::Eula));
+        c4.paste("conta", &mut lobby, &font);
+        assert!(c4.login.id.text.is_empty());
+        assert!(c4.take_commands().is_empty());
+    }
+
+    #[test]
+    fn pasting_a_long_symbolic_password_stays_masked_and_submits_only_on_enter() {
+        let (mut c4, mut lobby, _tables) = host();
+        let font = font();
+        c4.update(&mut lobby, 16);
+        c4.paste("cönta-üñíçødë", &mut lobby, &font);
+        assert_eq!(c4.login.id.text, "cönta-üñíçødë");
+        c4.key(InputKey::Char('\t'), false, &mut lobby, &font);
+        let password = "S3nh@-ficticia-42!";
+        c4.paste(password, &mut lobby, &font);
+        assert_eq!(c4.login.password.text, password);
+        assert!(c4.take_commands().is_empty());
+        let mut list = killer_ui::draw::DrawList { capture_text: true, ..Default::default() };
+        c4.login.paint(&mut list, &font);
+        let texts: Vec<&str> = list.text_runs.iter().map(|run| run.text.as_str()).collect();
+        assert!(!texts.iter().any(|text| *text == password));
+        assert!(texts.iter().any(|text| !text.is_empty() && text.chars().all(|c| c == '*')));
+        c4.key(InputKey::Enter, false, &mut lobby, &font);
+        assert!(matches!(c4.take_commands().as_slice(), [LobbyCommand::Connect { account, password: sent, .. }] if account == "cönta-üñíçødë" && sent == password));
+    }
+
+    #[test]
+    fn pasting_on_the_server_screen_types_nothing() {
+        let (mut c4, mut lobby, _tables) = host();
+        let font = font();
+        c4.update(&mut lobby, 16);
+        lobby.screen = LobbyScreen::Servers;
+        c4.paste("conta", &mut lobby, &font);
+        assert!(c4.login.id.text.is_empty());
+        assert!(c4.login.password.text.is_empty());
+        assert!(c4.take_commands().is_empty());
+    }
+
+    #[test]
+    fn pasting_only_control_characters_types_nothing_and_keeps_the_selection() {
+        let (mut c4, mut lobby, _tables) = host();
+        let font = font();
+        c4.update(&mut lobby, 16);
+        type_text(&mut c4, &mut lobby, &font, "velha");
+        c4.login.id.anchor = Some(0);
+        c4.paste("\u{16}\u{1}\u{0}\u{b}\u{7f}\u{85}", &mut lobby, &font);
+        assert_eq!(c4.login.id.text, "velha");
+        assert_eq!(c4.login.id.anchor, Some(0));
+        assert_eq!(c4.login.id.cursor, "velha".chars().count());
+        assert!(c4.login.password.text.is_empty());
+        assert!(c4.take_commands().is_empty());
+    }
+
+    #[test]
+    fn pasting_mixed_controls_keeps_the_printable_and_never_switches_or_submits() {
+        let (mut c4, mut lobby, _tables) = host();
+        let font = font();
+        c4.update(&mut lobby, 16);
+        c4.paste("a\u{16}b\u{1}c\u{7f}d", &mut lobby, &font);
+        assert_eq!(c4.login.id.text, "abcd");
+        assert!(c4.login.password.text.is_empty());
+        assert!(c4.take_commands().is_empty());
+        c4.key(InputKey::Char('\t'), false, &mut lobby, &font);
+        c4.paste("s\u{16}enha\u{3}", &mut lobby, &font);
+        assert_eq!(c4.login.password.text, "senha");
+        assert!(c4.take_commands().is_empty());
+        c4.key(InputKey::Enter, false, &mut lobby, &font);
+        assert!(matches!(c4.take_commands().as_slice(), [LobbyCommand::Connect { account, password, .. }] if account == "abcd" && password == "senha"));
     }
 
     #[test]

@@ -380,7 +380,13 @@ impl WebClient {
     pub fn focus(&mut self, focused: bool) { self.lobby_ui.input.focus(focused); }
 
     pub fn paste(&mut self, text: String) {
-        if self.runtime.is_none() { self.lobby_ui.input.paste(text); }
+        // The classic lobby reads characters and its frame never runs the egui pass, so a
+        // paste for it goes where its keyboard goes. Same precedence as pointer and keyboard.
+        if self.c4_lobby() {
+            if let Some(lobby) = &mut self.lobby { lobby.c4_paste(&text); }
+            return;
+        }
+        if self.runtime.is_none() && self.lobby_ui_enabled { self.lobby_ui.input.paste(text); }
     }
 
     fn show_loading_art(&mut self) {

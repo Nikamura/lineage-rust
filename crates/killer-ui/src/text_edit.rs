@@ -1,5 +1,6 @@
 //! What every text field shares beyond typing: words for double clicks and Ctrl+Backspace /
-//! Ctrl+Delete, and the copied text. The crate does no I/O, so a copy waits here for the host.
+//! Ctrl+Delete, the copied text, and how pasted text is fed in character by character.
+//! The crate does no I/O, so a copy waits here for the host.
 
 use std::cell::{Cell, RefCell};
 
@@ -16,6 +17,22 @@ pub fn copy(text: &str) {
 
 pub fn take_copied() -> Option<String> {
     COPIED.with(|copied| copied.borrow_mut().take())
+}
+
+/// Above the longest field limit, the messenger line's 0x12c0 (4800). Each pasted character is
+/// inserted on its own, so an unbounded clipboard would freeze the interface.
+pub const MAX_PASTE_CHARS: usize = 0x2000;
+
+/// How pasted text arrives at a field: a CR/LF pair collapses into one space, any other line
+/// break or tab becomes a space, and at most [`MAX_PASTE_CHARS`] characters are typed. Each
+/// field applies its own length limit and character set to every character.
+pub fn pasted_chars(text: &str) -> impl Iterator<Item = char> {
+    let next = text.chars().skip(1).map(Some).chain([None]);
+    text.chars()
+        .zip(next)
+        .filter(|pair| *pair != ('\r', Some('\n')))
+        .map(|(c, _)| if matches!(c, '\r' | '\n' | '\t') { ' ' } else { c })
+        .take(MAX_PASTE_CHARS)
 }
 
 /// The host marks the press it is about to dispatch as the second of a double click.
@@ -140,6 +157,14 @@ mod tests {
         assert_eq!(word_at(&text, 14), (11, 14));
         assert_eq!(word_at(&chars("Привет мир"), 2), (0, 6));
         assert_eq!(word_at(&[], 0), (0, 0));
+    }
+
+    #[test]
+    fn a_paste_types_at_most_the_paste_limit_and_turns_line_breaks_into_spaces() {
+        const { assert!(MAX_PASTE_CHARS >= 0x12c0, "the messenger line takes 4800 characters") };
+        assert_eq!(pasted_chars(&"x".repeat(MAX_PASTE_CHARS * 3)).count(), MAX_PASTE_CHARS);
+        assert_eq!(pasted_chars("a\r\nb\tc").collect::<String>(), "a b c");
+        assert_eq!(pasted_chars("a\rb\nc\r\r\nd").collect::<String>(), "a b c  d");
     }
 
     #[test]

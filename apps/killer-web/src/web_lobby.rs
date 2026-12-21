@@ -246,6 +246,11 @@ impl WebLobby {
         self.options.as_mut().is_some_and(|options|options.wheel(x as i32,y as i32,ticks))
     }
 
+    pub fn c4_paste(&mut self,text: &str) {
+        let Some(c4)=self.c4.as_mut() else {return};
+        c4.paste(text,&mut self.lobby,&self.font);
+    }
+
     pub fn c4_key(&mut self,text: &str,shift: bool) {
         use killer_ui::chat::InputKey;
         let Some(c4)=self.c4.as_mut() else {return};
