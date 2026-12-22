@@ -378,7 +378,7 @@ mod tests {
     }
 
     #[test]
-    fn initial_texture_detail_matches_reload_pixels_without_double_reads() {
+    fn a_texture_detail_looks_the_same_however_it_was_reached() {
         let scene = mip_scene(4);
         for detail in [0, 1, 2] {
             let mut old = Headless::new(64, 64).unwrap();
@@ -390,12 +390,68 @@ mod tests {
             let mut new_source = CountedMips::new(256);
             new.renderer.upload_with_texture_detail(&scene, &mut new_source, detail);
             assert_eq!(new.render(&camera(), &noon()).unwrap(), expected);
-            assert_eq!(old_source.calls, new_source.calls * 2);
+            assert_eq!([old_source.calls, new_source.calls], [4, 4], "each texture is read once, and not again for a lower detail");
             for changed in [2, 0, 1] {
                 old.renderer.reload_texture_detail(changed, &mut old_source);
                 new.renderer.reload_texture_detail(changed, &mut new_source);
                 assert_eq!(old.render(&camera(), &noon()).unwrap(), new.render(&camera(), &noon()).unwrap());
             }
+        }
+    }
+
+    /// The sizes that are drawn at each `x` of the middle row. `CountedMips` gives every size a color of its own.
+    fn drawn_mips<const N: usize>(gpu: &mut Headless, x: [usize; N]) -> [usize; N] {
+        let pixels = gpu.render(&camera(), &noon()).unwrap();
+        x.map(|x| pixels[(32 * 64 + x) * 4..][..3].iter().enumerate().max_by_key(|(_, value)| **value).unwrap().0)
+    }
+
+    #[test]
+    fn a_change_of_detail_shows_each_texture_when_it_is_ready_and_can_turn_back_halfway() {
+        let mut gpu = Headless::new(64, 64).unwrap();
+        let mut source = CountedMips::new(256);
+        let mut scene = mip_scene(3);
+        for (draw, y) in scene.draws.iter_mut().zip([0.0, -50.0, 50.0]) {
+            draw.vertices.iter_mut().for_each(|vertex| vertex.position[1] = y);
+        }
+        gpu.renderer.upload_with_texture_detail(&scene, &mut source, 2);
+        assert_eq!(drawn_mips(&mut gpu, [32]), [2]);
+        gpu.renderer.set_viewer(Viewer { zone: 0, position: camera().eye, dt: 0.0, veil: None });
+        gpu.renderer.set_texture_detail(0);
+        let outdated = gpu.renderer.outdated_textures();
+        assert_eq!(outdated.len(), 3);
+        assert_eq!(outdated[0].files, ["mip1"], "the nearest comes first");
+        let calls = source.calls;
+        gpu.renderer.resize_texture(&outdated[0], &mut source);
+        assert_eq!(source.calls, calls + 1);
+        gpu.renderer.show_resized_textures();
+        assert_eq!(drawn_mips(&mut gpu, [32]), [0]);
+        assert_eq!(gpu.renderer.outdated_textures(), outdated[1..]);
+        gpu.renderer.set_texture_detail(2);
+        let back = gpu.renderer.outdated_textures();
+        assert!(back.len() == 1 && back[0].files.is_empty(), "only the one that was changed, and without its file");
+        for texture in outdated.iter().chain(&back) { gpu.renderer.resize_texture(texture, &mut source); }
+        gpu.renderer.show_resized_textures();
+        assert_eq!(source.calls, calls + 1);
+        assert_eq!(drawn_mips(&mut gpu, [32]), [2]);
+        assert!(gpu.renderer.outdated_textures().is_empty());
+    }
+
+    #[test]
+    fn a_new_size_reaches_the_interface_and_everything_that_shares_the_texture() {
+        let mut gpu = Headless::new(64, 64).unwrap();
+        let mut source = CountedMips::new(256);
+        let quad = |y: f32| quad_at_depth([1.0; 4], y, texture_material("mip"), Pass::Opaque);
+        gpu.upload(&Scene { zones: vec![unlit_zone()], draws: vec![quad(0.0), quad(20.0)], ..Default::default() }, &mut source);
+        let mut image = killer_ui::draw::DrawList::default();
+        image.draw_texture(24, 24, 16, 16, 0, 0, 16, 16, "mip", 1.0);
+        gpu.renderer.set_ui(&image, &mut source);
+        assert_eq!(source.calls, 2, "the interface has a texture of its own");
+        for (detail, calls) in [(2, 2), (0, 4), (1, 4)] {
+            gpu.renderer.reload_texture_detail(detail as i32, &mut source);
+            assert_eq!(drawn_mips(&mut gpu, [18, 32]), [detail; 2], "the world and the interface");
+            gpu.renderer.set_ui(&image, &mut source);
+            assert_eq!(drawn_mips(&mut gpu, [18, 32]), [detail; 2], "with the interface of the next frame");
+            assert_eq!(source.calls, calls);
         }
     }
 
@@ -418,11 +474,11 @@ mod tests {
                 headless.renderer.queue().submit([]);
                 headless.renderer.device().poll(wgpu::PollType::wait_indefinitely()).unwrap();
                 if sample > 0 { times[mode].push(started.elapsed().as_secs_f64() * 1000.0); }
-                assert_eq!(source.calls, if mode == 0 {128} else {64});
+                assert_eq!(source.calls, 32);
             }
         }
         for samples in &mut times { samples.sort_by(f64::total_cmp); }
-        eprintln!("Full 32 texturas 1024²/3 mips: {:.3} → {:.3} ms; 128 → 64 consultas à fonte", times[0][3], times[1][3]);
+        eprintln!("Full 32 texturas 1024²/3 mips: {:.3} e {:.3} ms; 32 consultas à fonte", times[0][3], times[1][3]);
     }
 
     #[test]

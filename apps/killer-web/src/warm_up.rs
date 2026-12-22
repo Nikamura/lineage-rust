@@ -28,20 +28,18 @@ impl WarmUp {
         let started = Instant::now();
         self.waiting.retain_mut(|(asset, ticket)| {
             if started.elapsed().as_secs_f64() * 1000.0 >= BUDGET_MS || !deferred_io::ready(ticket) { return true; }
-            client.begin_attempt();
-            deferred_io::take_blocked();
-            deferred_io::take_ticket();
-            deferred_io::set(true);
             // Only the bytes left in the read cache matter. A missing asset is reported when it is really used.
-            match asset {
+            let read = client.attempt(|client| match asset {
                 Asset::Texture(name) => { let _ = client.catalog().texture_raw(name); }
                 Asset::File(path) => { let _ = killer_platform::fs::read(path); }
+            });
+            match read {
+                Ok(()) => false,
+                Err(missing) => {
+                    *ticket = missing;
+                    true
+                }
             }
-            deferred_io::set(false);
-            let blocked = deferred_io::take_blocked();
-            client.finish_attempt(!blocked);
-            *ticket = deferred_io::take_ticket();
-            blocked
         });
         deferred_io::dispatch();
     }

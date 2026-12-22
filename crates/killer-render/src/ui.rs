@@ -1,4 +1,4 @@
-use crate::textures::{GpuTextures, SharedView, TextureSource};
+use crate::textures::{GpuTextures, Replacements, SharedView, TextureSource};
 use bytemuck::{Pod, Zeroable};
 use killer_ui::draw::{DrawList, Quad};
 use std::collections::HashMap;
@@ -282,21 +282,18 @@ impl UiRenderer {
         self.resolved.retain(|_, resolved| *resolved.key != *key);
     }
 
-    pub fn reload_textures(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, textures: &mut GpuTextures, source: &mut dyn TextureSource) {
-        self.resolved.clear();
-        for (path, group) in &mut self.bind_groups {
-            if self.external.contains_key(path) {
-                continue;
-            }
-            let view = textures.view(device, queue, source, path);
-            self.texture_views.insert(path.clone(), view.clone());
-            *group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+    pub fn replace_views(&mut self, device: &wgpu::Device, new: &Replacements) {
+        for (path, view) in &mut self.texture_views {
+            let Some(new) = new.get(&Arc::as_ptr(view)) else { continue };
+            *view = new.clone();
+            let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("ui textura"), layout: &self.texture_layout,
                 entries: &[
-                    wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) },
+                    wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(view) },
                     wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) },
                 ],
             });
+            self.bind_groups.insert(path.clone(), group);
         }
     }
 

@@ -7,7 +7,7 @@ use crate::present::Present;
 use crate::recipe::{Bindings, Recipe};
 use crate::skinned::{CharacterId, CharacterInstance, ObjectUniform, Palette, SkinnedVertex, aligned_stride, valid_sections};
 use crate::sky::{QUAD_INDICES, body_quad, flare_quad, flare_visible, lens_flare, pixel_projection, place_body, project, sky_camera};
-use crate::textures::{GpuTextures, SharedView, TextureSource};
+use crate::textures::{GpuTextures, OutdatedTexture, Replacements, SharedView, TextureSource};
 pub use crate::viewport::ViewportTarget;
 use crate::ui::UiRenderer;
 use glam::Mat4;
@@ -58,6 +58,20 @@ struct PassViews {
     lightmap: SharedView,
 }
 
+impl PassViews {
+    /// Whether any of its textures had a replacement.
+    fn replace(&mut self, new: &Replacements) -> bool {
+        let mut replaced = false;
+        for view in self.textures.iter_mut().chain([&mut self.cube]) {
+            if let Some(new) = new.get(&Arc::as_ptr(view)) {
+                *view = new.clone();
+                replaced = true;
+            }
+        }
+        replaced
+    }
+}
+
 struct GpuPass {
     key: PipelineKey,
     pipeline: PipelineId,
@@ -76,6 +90,14 @@ struct GpuMaterial {
     material: Material,
     context: DrawContext,
     passes: Vec<GpuPass>,
+}
+
+/// Textures in another size than the one in use, made and not shown yet.
+#[derive(Default)]
+struct Resized {
+    copies: Option<wgpu::CommandEncoder>,
+    /// The one in use, and the one to put in its place.
+    views: Vec<(SharedView, SharedView)>,
 }
 
 struct GpuDraw {
@@ -100,6 +122,14 @@ struct GpuDraw {
     actor: Option<ActorCull>,
     view: Option<usize>,
     tile: usize,
+}
+
+impl GpuDraw {
+    /// The plants of the terrain are the only part of it that fades with distance.
+    fn is_decoration(&self) -> bool {
+        let DrawContext { kind, fade, .. } = &self.material.context;
+        *kind == DrawKind::Terrain && fade.is_some()
+    }
 }
 
 /// `AActor`'s sight and LOD state, with what it decided on the last frame the actor was in a visible leaf.
@@ -359,6 +389,7 @@ pub struct Renderer {
     queue: wgpu::Queue,
     pipelines: Pipelines,
     textures: GpuTextures,
+    resized: Resized,
     samplers: [wgpu::Sampler; 2],
     texture_filtering: crate::video::TextureFiltering,
     color_format: wgpu::TextureFormat,
@@ -463,6 +494,7 @@ impl Renderer {
             queue,
             pipelines,
             textures,
+            resized: Resized::default(),
             samplers,
             texture_filtering: crate::video::TextureFiltering { trilinear: true, mipmaps: true },
             color_format,
@@ -540,37 +572,65 @@ impl Renderer {
         &self.queue
     }
 
+    /// Changes the size of every texture at once. A larger one is read from `source`, which can take seconds in a crowd: to
+    /// go on drawing meanwhile, use `set_texture_detail` and replace the `outdated_textures` a few at a time.
     pub fn reload_texture_detail(&mut self, detail: i32, source: &mut dyn TextureSource) {
+        self.set_texture_detail(detail);
+        for texture in self.outdated_textures() { self.resize_texture(&texture, source); }
+        self.show_resized_textures();
+    }
+
+    /// Textures loaded from now on have the size of `detail`. The ones in use keep theirs until they are resized.
+    pub fn set_texture_detail(&mut self, detail: i32) {
         self.textures.set_texture_detail(detail);
-        let textures = &mut self.textures;
-        let device = &self.device;
-        let queue = &self.queue;
-        let mut reload = |material: &mut GpuMaterial| {
-            for pass in &mut material.passes {
-                let stages = material.material.pass_stages(&material.material.passes[pass.pass]);
-                for (index, stage) in stages.iter().take(MAX_STAGES).enumerate() {
-                    match &stage.source {
-                        StageSource::Texture(texture) => {
-                            let mut paths = vec![texture.path.clone()];
-                            if texture.animated() { paths.extend(texture.frames.iter().cloned()); }
-                            pass.views.textures[index] = textures.material_array_view(device, queue, source, &paths, pass.slot);
-                        }
-                        StageSource::Cubemap(cube) => pass.views.cube = textures.cube_view(device, queue, source, &cube.faces),
-                        _ => {}
-                    }
-                }
+    }
+
+    /// The textures in use that have another size than the texture detail asks for, starting with the ones nearest to the viewer.
+    pub fn outdated_textures(&self) -> Vec<OutdatedTexture> {
+        let outdated = self.textures.outdated();
+        let mut distances: rustc_hash::FxHashMap<_, _> = outdated.iter().map(|(view, _)| (Arc::as_ptr(view), f32::INFINITY)).collect();
+        let eye = self.viewer.map_or(glam::Vec3::ZERO, |viewer| viewer.position);
+        let mut seen = |material: &GpuMaterial, distance: f32| {
+            for view in material.passes.iter().flat_map(|pass| &pass.views.textures) {
+                if let Some(nearest) = distances.get_mut(&Arc::as_ptr(view)) { *nearest = nearest.min(distance); }
             }
         };
-        for draw in self.draws.iter_mut() { reload(&mut draw.material); }
-        for body in &mut self.bodies { reload(&mut body.material); }
-        for flare in &mut self.flares { reload(&mut flare.material); }
-        for corona in &mut self.coronas { reload(&mut corona.material); }
-        for draw in self.particle_actors.iter_mut().flat_map(|actor| actor.draws.iter_mut().flatten()) { reload(&mut draw.material); }
-        for character in self.characters.iter_mut().flatten().chain(self.radar.meshes.iter_mut().flatten()) {
-            for section in &mut character.sections { reload(&mut section.material); }
+        for draw in self.draws.iter() { seen(&draw.material, draw.center.distance(eye) - draw.radius); }
+        for instance in &self.instances {
+            let Some(character) = &self.characters[instance.character] else { continue };
+            for section in &character.sections { seen(&section.material, instance.center.distance(eye) - instance.radius); }
         }
-        self.ui.reload_textures(device, queue, textures, source);
-        self.refresh_materials();
+        let mut outdated: Vec<_> = outdated.into_iter().map(|(view, texture)| (distances[&Arc::as_ptr(&view)], texture)).collect();
+        outdated.sort_by(|a, b| a.0.total_cmp(&b.0));
+        outdated.into_iter().map(|(_, texture)| texture).collect()
+    }
+
+    pub fn is_outdated(&self, texture: &OutdatedTexture) -> bool {
+        self.textures.is_outdated(texture)
+    }
+
+    /// Makes one of the `outdated_textures` in the right size. Nothing on screen changes until `show_resized_textures`.
+    pub fn resize_texture(&mut self, texture: &OutdatedTexture, source: &mut dyn TextureSource) {
+        let copies = self.resized.copies.get_or_insert_with(|| self.device.create_command_encoder(&Default::default()));
+        self.resized.views.extend(self.textures.resize(&self.device, &self.queue, copies, source, texture));
+    }
+
+    pub fn show_resized_textures(&mut self) {
+        let Resized { copies, views } = std::mem::take(&mut self.resized);
+        self.queue.submit(copies.map(wgpu::CommandEncoder::finish));
+        if views.is_empty() { return; }
+        let new: Replacements = views.iter().map(|(old, new)| (Arc::as_ptr(old), new.clone())).collect();
+        let materials = materials_mut(&mut self.draws, &mut self.bodies, &mut self.flares, &mut self.coronas, &mut self.particle_actors, &mut self.characters, &mut self.radar.meshes);
+        for pass in materials.flat_map(|material| &mut material.passes) {
+            if pass.views.replace(&new) {
+                pass.bind_group = bind_material(&self.device, &mut self.pipelines, &self.samplers, &self.materials.buffer, pass.slot, &pass.views, pass.key.recipe.bindings());
+            }
+        }
+        for ui in [&mut self.ui, &mut self.world_text] { ui.replace_views(&self.device, &new); }
+        // A browser takes its time to notice that a texture is unused, and a crowd wears hundreds of megabytes of them.
+        for (old, _) in views {
+            if Arc::strong_count(&old) == 1 { old.texture().destroy(); }
+        }
     }
 
     pub fn set_postprocess(&mut self, settings: crate::postprocess::PostProcessSettings) -> Result<(), &'static str> {
@@ -795,11 +855,7 @@ impl Renderer {
         for corona in self.coronas.drain(..) {
             for pass in corona.material.passes { self.textures.release_material(pass.slot); self.materials.free.push(pass.slot); }
         }
-        for draw in self.draws.take() {
-            for pass in draw.material.passes {
-                self.textures.release_material(pass.slot); self.materials.free.push(pass.slot);
-            }
-        }
+        self.remove_draws(|_| true);
         for body in self.bodies.drain(..) {
             for pass in body.material.passes {
                 self.textures.release_material(pass.slot); self.materials.free.push(pass.slot);
@@ -926,18 +982,7 @@ impl Renderer {
             }
         }
         self.coronas = coronas;
-        let loaded = self.draws.take();
-        let mut kept = Vec::with_capacity(loaded.len());
-        for draw in loaded {
-            if draw.tile == index {
-                for pass in draw.material.passes {
-                    self.textures.release_material(pass.slot); self.materials.free.push(pass.slot);
-                }
-            } else {
-                kept.push(draw);
-            }
-        }
-        self.draws.replace(kept);
+        self.remove_draws(|draw| draw.tile == index);
         let mut bodies = Vec::new();
         for body in self.bodies.drain(..) {
             if body.tile == index {
@@ -1016,64 +1061,49 @@ impl Renderer {
         }
     }
 
-    /// Swaps the draws of one kind in a loaded tile, keeping its zones and lightmaps (the terrain after a neighbour stitches to it).
+    /// Swaps the draws of one kind in a loaded tile, keeping its zones, lightmaps and decorations (the terrain after a neighbour stitches to it).
     pub fn replace_draws(&mut self, name: &str, kind: DrawKind, draws: &[MeshDraw], textures: &mut dyn TextureSource) {
-        self.replace_draws_matching(name, |kind_value, _| kind_value == kind, draws, textures);
-    }
-
-    pub fn replace_decorations(&mut self, name: &str, draws: &[MeshDraw], textures: &mut dyn TextureSource) {
-        self.replace_draws_matching(name, |kind, fade| kind == DrawKind::Terrain && fade, draws, textures);
-    }
-
-    fn replace_draws_matching(&mut self, name: &str, matches: impl Fn(DrawKind, bool) -> bool, draws: &[MeshDraw], textures: &mut dyn TextureSource) {
         let Some(index) = self.tiles.iter().position(|tile| tile.name == name) else { return };
-        let loaded = self.draws.take();
-        let mut kept = Vec::with_capacity(loaded.len());
-        for draw in loaded {
-            if draw.tile == index && matches(draw.material.context.kind, draw.material.context.fade.is_some()) {
-                for pass in draw.material.passes {
-                    self.textures.release_material(pass.slot); self.materials.free.push(pass.slot);
-                }
-            } else {
-                kept.push(draw);
-            }
-        }
-        self.draws.replace(kept);
+        self.remove_draws(|draw| draw.tile == index && draw.material.context.kind == kind && !draw.is_decoration());
+        self.add_draws(index, draws, textures);
+    }
+
+    /// Clears the plants of the terrain from every tile.
+    pub fn remove_decorations(&mut self) {
+        self.remove_draws(GpuDraw::is_decoration);
+    }
+
+    /// Adds to the plants of a loaded tile.
+    pub fn add_decorations(&mut self, name: &str, draws: &[MeshDraw], textures: &mut dyn TextureSource) {
+        let Some(index) = self.tiles.iter().position(|tile| tile.name == name) else { return };
+        self.add_draws(index, draws, textures);
+    }
+
+    fn add_draws(&mut self, tile: usize, draws: &[MeshDraw], textures: &mut dyn TextureSource) {
         self.reserve_materials(draws.iter().map(|draw| draw.material.passes.len() as u32).sum());
-        for draw in draws.iter().filter(|draw| matches(draw.kind, draw.fade.is_some())) {
-            if let Some(gpu) = self.gpu_draw(draw, textures, index) {
+        for draw in draws {
+            if let Some(gpu) = self.gpu_draw(draw, textures, tile) {
                 self.draws.push(gpu);
             }
         }
     }
 
-    fn refresh_materials(&mut self) {
-        let time = self.time;
-        let refresh = |device: &wgpu::Device, queue: &wgpu::Queue, pipelines: &mut Pipelines, materials: &MaterialSlots, samplers: &[wgpu::Sampler; 2], material: &mut GpuMaterial| {
-            for pass in &mut material.passes {
-                let gpu = MaterialGpu::new(&material.material, &material.material.passes[pass.pass], &material.context, time);
-                materials.write(queue, pass.slot, &gpu);
-                pass.bind_group = bind_material(device, pipelines, samplers, &materials.buffer, pass.slot, &pass.views, pass.key.recipe.bindings());
+    fn remove_draws(&mut self, leaves: impl FnMut(&GpuDraw) -> bool) {
+        for draw in self.draws.remove(leaves) {
+            for pass in draw.material.passes {
+                self.textures.release_material(pass.slot);
+                self.materials.free.push(pass.slot);
             }
-        };
-        for draw in self.draws.iter_mut() {
-            refresh(&self.device, &self.queue, &mut self.pipelines, &self.materials, &self.samplers, &mut draw.material);
         }
-        for body in &mut self.bodies {
-            refresh(&self.device, &self.queue, &mut self.pipelines, &self.materials, &self.samplers, &mut body.material);
-        }
-        for flare in &mut self.flares {
-            refresh(&self.device, &self.queue, &mut self.pipelines, &self.materials, &self.samplers, &mut flare.material);
-        }
-        for corona in &mut self.coronas {
-            refresh(&self.device, &self.queue, &mut self.pipelines, &self.materials, &self.samplers, &mut corona.material);
-        }
-        for draw in self.particle_actors.iter_mut().flat_map(|a| a.draws.iter_mut().flatten()) {
-            refresh(&self.device, &self.queue, &mut self.pipelines, &self.materials, &self.samplers, &mut draw.material);
-        }
-        for character in self.characters.iter_mut().flatten() {
-            for section in &mut character.sections {
-                refresh(&self.device, &self.queue, &mut self.pipelines, &self.materials, &self.samplers, &mut section.material);
+    }
+
+    fn refresh_materials(&mut self) {
+        let materials = materials_mut(&mut self.draws, &mut self.bodies, &mut self.flares, &mut self.coronas, &mut self.particle_actors, &mut self.characters, &mut self.radar.meshes);
+        for material in materials {
+            for pass in &mut material.passes {
+                let gpu = MaterialGpu::new(&material.material, &material.material.passes[pass.pass], &material.context, self.time);
+                self.materials.write(&self.queue, pass.slot, &gpu);
+                pass.bind_group = bind_material(&self.device, &mut self.pipelines, &self.samplers, &self.materials.buffer, pass.slot, &pass.views, pass.key.recipe.bindings());
             }
         }
     }
@@ -2007,6 +2037,16 @@ impl Renderer {
             }
         }
     }
+}
+
+/// Everything in the world that has a material, except the shadows, which are made anew for each frame.
+fn materials_mut<'a>(draws: &'a mut Draws, bodies: &'a mut [GpuBody], flares: &'a mut [GpuFlare], coronas: &'a mut [GpuCorona], particle_actors: &'a mut [particles::GpuEmitter], characters: &'a mut [Option<GpuCharacter>], radar: &'a mut [Option<GpuCharacter>]) -> impl Iterator<Item = &'a mut GpuMaterial> {
+    draws.materials_mut()
+        .chain(bodies.iter_mut().map(|body| &mut body.material))
+        .chain(flares.iter_mut().map(|flare| &mut flare.material))
+        .chain(coronas.iter_mut().map(|corona| &mut corona.material))
+        .chain(particle_actors.iter_mut().flat_map(|actor| actor.draws.iter_mut().flatten()).map(|draw| &mut draw.material))
+        .chain(characters.iter_mut().chain(radar).flatten().flat_map(|character| &mut character.sections).map(|section| &mut section.material))
 }
 
 fn bind_material(device: &wgpu::Device, pipelines: &mut Pipelines, samplers: &[wgpu::Sampler; 2], buffer: &wgpu::Buffer, slot: u32, views: &PassViews, bindings: Bindings) -> wgpu::BindGroup {

@@ -144,6 +144,7 @@ impl WebLobby {
             zone:self.lobby.view.as_ref().map_or(0,|view|view.zone_at(camera.eye)),position:camera.eye,dt,veil:None});
         self.queue.poll(&mut self.client,&mut self.shared,&mut self.cache,&self.tables,renderer);
         self.warm_up.poll(&mut self.client);
+        if let Some(options)=&mut self.options {options.load_textures(&mut self.client,renderer);}
         self.effects.sync(renderer,&mut self.cache,&mut self.client,&self.lobby.world,&Default::default());
     }
 

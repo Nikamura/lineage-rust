@@ -38,18 +38,6 @@ impl Renderer {
     }
 
     pub fn remove_spawned(&mut self, key: u64) {
-        let loaded = self.draws.take();
-        let mut kept = Vec::with_capacity(loaded.len());
-        for draw in loaded {
-            if draw.spawned == Some(key) {
-                for pass in draw.material.passes {
-                    self.textures.release_material(pass.slot);
-                    self.materials.free.push(pass.slot);
-                }
-            } else {
-                kept.push(draw);
-            }
-        }
-        self.draws.replace(kept);
+        self.remove_draws(|draw| draw.spawned == Some(key));
     }
 }

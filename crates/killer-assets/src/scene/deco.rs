@@ -1,13 +1,17 @@
 use super::props::section_material;
 use super::terrain::{Grid, TerrainSeam, mask_uv, quad_visible, runtime_quads, seamed_grid, seamless_visibility};
 use super::transform::placement_matrix;
-use super::{DecorationInstance, DrawKind, MeshDraw, Pass, Vertex, draw_pass, resolve_material};
+use super::{DecorationInstance, DrawKind, MeshDraw, Pass, Vertex, ZoneLighting, draw_pass, resolve_material, sun_affect, terrain_intensity_groups, terrain_zone};
 use crate::client::Client;
+use crate::options::ClientOptions;
 use crate::textures::alpha_map_image;
 use glam::Vec3;
+use l2_catalog::Material;
 use std::collections::HashMap;
 use std::f32::consts::TAU;
-use ue2_level::{DecoLayer, Range, Terrain, TerrainSector};
+use std::ops::Deref;
+use std::sync::Arc;
+use ue2_level::{DecoLayer, Level, Range, Terrain, TerrainSector};
 
 const SRAND_MULTIPLIER: u32 = 196_314_165;
 const SRAND_INCREMENT: u32 = 907_633_515;
@@ -284,63 +288,115 @@ pub fn points(client: &mut Client, terrain: &Terrain, render_deco: bool) -> Vec<
     points
 }
 
-pub fn build(client: &mut Client, terrain: &Terrain, zone: u8, sun_affect: bool, intensity: Option<usize>, render_deco: bool) -> Vec<MeshDraw> {
-    let layers: Vec<&DecoLayer> = terrain.deco_layers.iter().filter(|layer| render_deco || layer.force_render).collect();
-    if layers.is_empty() {
-        return Vec::new();
-    }
-    let Some(grid) = seamed_grid(client, terrain, &TerrainSeam::NONE) else { return Vec::new() };
-    let mut materials: HashMap<String, l2_catalog::Material> = HashMap::new();
-    let mut draws = Vec::new();
-    for layer in layers {
-        let Some(mesh) = client.catalog().static_mesh(&layer.static_mesh) else { continue };
-        let Some(density) = density_map(client, &layer.density_map) else { continue };
-        let scale_map = layer.scale_map.as_deref().and_then(|path| color_map(client, path));
-        let mesh_materials: Vec<l2_catalog::Material> = (0..mesh.mesh.sections.len())
-            .map(|index| {
-                let path = section_material(&[], &mesh.materials, index).unwrap_or_default();
-                materials.entry(path.to_lowercase()).or_insert_with(|| resolve_material(client, &path)).clone()
-            })
-            .collect();
-        let topology: Vec<_> = mesh.mesh.sections.iter().map(|section| {
-            let first = section.first_index as usize;
-            mesh.mesh.indices.get(first..first + section.index_count() as usize).map(SectionTopology::new)
-        }).collect();
-        for (sector_index, sector) in terrain.sectors.iter().enumerate() {
-            let mut rng = Srand::new(layer.seed.wrapping_add(sector_index as i32));
-            let placed = instances(&grid, terrain, sector, layer, &density, scale_map.as_ref(), &mut rng);
-            if placed.is_empty() {
+/// The plants of a level, made for one layer and one terrain sector after another. Only `read` needs files, so whoever has
+/// a frame to draw meanwhile can stop after any sector.
+pub struct Decoration<L> {
+    level: L,
+    layers: Vec<Layer>,
+    /// The layer and the sector that come next.
+    next: (usize, usize),
+}
+
+struct Layer {
+    terrain: usize,
+    index: usize,
+    grid: Arc<Grid>,
+    density: DensityMap,
+    scale_map: Option<DensityMapColor>,
+    mesh: l2_catalog::Mesh,
+    sections: Vec<(SectionTopology, Material)>,
+    zone: u8,
+    sun_affect: bool,
+    lightmap: Option<usize>,
+}
+
+impl<L: Deref<Target = Level>> Decoration<L> {
+    pub fn read(client: &mut Client, level: L, zones: &[ZoneLighting], options: &ClientOptions) -> Self {
+        let mut layers = Vec::new();
+        let mut materials: HashMap<String, Material> = HashMap::new();
+        for (number, (terrain, lightmap)) in terrain_intensity_groups(&level).into_iter().enumerate() {
+            let shown: Vec<_> = terrain.deco_layers.iter().enumerate().filter(|(_, layer)| !options.keep_min_frame_rate && (options.render_deco || layer.force_render)).collect();
+            if shown.is_empty() {
                 continue;
             }
-            for (section_index, topology) in topology.iter().enumerate() {
-                let Some(topology) = topology else { continue };
-                if topology.indices.is_empty() { continue; }
-                let (vertices, indices, instances) = topology.compact(&placed, &mesh.mesh.positions, &mesh.mesh.uvs, &terrain.native.vertex_colors, grid.heightmap);
-                let material = mesh_materials[section_index].clone();
-                let pass = match draw_pass(&material) {
-                    Pass::Translucent => Pass::Translucent,
-                    _ => Pass::Layer(u16::MAX),
-                };
-                draws.push(MeshDraw {
-                    instances, vertices,
-                    indices,
-                    material,
-                    mask: None,
-                    kind: DrawKind::Terrain,
-                    sun_affect,
-                    pass,
-                    zone,
-                    lightmap: intensity,
-                    modulate_2x: true,
-                    sector: None,
-                    fade: Some(layer.fadeout_radius),
-                    tint: None,
-                    actor: None,
-                });
+            let Some(grid) = seamed_grid(client, terrain, &TerrainSeam::NONE).map(Arc::new) else { continue };
+            let zone = terrain_zone(&level, terrain);
+            for (index, layer) in shown {
+                let Some(mesh) = client.catalog().static_mesh(&layer.static_mesh) else { continue };
+                let Some(density) = density_map(client, &layer.density_map) else { continue };
+                let scale_map = layer.scale_map.as_deref().and_then(|path| color_map(client, path));
+                let mut sections = Vec::new();
+                for (index, section) in mesh.mesh.sections.iter().enumerate() {
+                    let first = section.first_index as usize;
+                    let indices = mesh.mesh.indices.get(first..first + section.index_count() as usize).unwrap_or_default();
+                    if indices.is_empty() {
+                        continue;
+                    }
+                    let path = section_material(&[], &mesh.materials, index).unwrap_or_default();
+                    let material = materials.entry(path.to_lowercase()).or_insert_with(|| resolve_material(client, &path)).clone();
+                    sections.push((SectionTopology::new(indices), material));
+                }
+                layers.push(Layer { terrain: number, index, grid: grid.clone(), density, scale_map, mesh, sections, zone, sun_affect: sun_affect(zones, zone), lightmap });
             }
         }
+        Self { level, layers, next: (0, 0) }
     }
-    draws
+
+    pub fn materials(&self) -> impl Iterator<Item = &Material> {
+        self.layers.iter().flat_map(|layer| &layer.sections).map(|(_, material)| material)
+    }
+}
+
+impl<L: Deref<Target = Level>> Iterator for Decoration<L> {
+    type Item = Vec<MeshDraw>;
+
+    /// What grows in the next sector, which may be nothing.
+    fn next(&mut self) -> Option<Vec<MeshDraw>> {
+        loop {
+            let layer = self.layers.get(self.next.0)?;
+            let terrain = &self.level.terrains[layer.terrain];
+            let sector = self.next.1;
+            if sector < terrain.sectors.len() {
+                self.next.1 += 1;
+                return Some(layer.plant(terrain, sector));
+            }
+            self.next = (self.next.0 + 1, 0);
+        }
+    }
+}
+
+impl Layer {
+    fn plant(&self, terrain: &Terrain, sector: usize) -> Vec<MeshDraw> {
+        let layer = &terrain.deco_layers[self.index];
+        let mut rng = Srand::new(layer.seed.wrapping_add(sector as i32));
+        let placed = instances(&self.grid, terrain, &terrain.sectors[sector], layer, &self.density, self.scale_map.as_ref(), &mut rng);
+        if placed.is_empty() {
+            return Vec::new();
+        }
+        let mesh = &self.mesh.mesh;
+        self.sections.iter().map(|(topology, material)| {
+            let (vertices, indices, instances) = topology.compact(&placed, &mesh.positions, &mesh.uvs, &terrain.native.vertex_colors, self.grid.heightmap);
+            MeshDraw {
+                instances, vertices,
+                indices,
+                material: material.clone(),
+                mask: None,
+                kind: DrawKind::Terrain,
+                sun_affect: self.sun_affect,
+                pass: match draw_pass(material) {
+                    Pass::Translucent => Pass::Translucent,
+                    _ => Pass::Layer(u16::MAX),
+                },
+                zone: self.zone,
+                lightmap: self.lightmap,
+                modulate_2x: true,
+                sector: None,
+                fade: Some(layer.fadeout_radius),
+                tint: None,
+                actor: None,
+            }
+        }).collect()
+    }
 }
 
 #[cfg(test)]

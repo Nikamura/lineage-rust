@@ -434,6 +434,7 @@ impl VideoResourceEffects for LobbyVideoResources<'_> {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn reload_bank(ui: &killer_assets::textures::TextureBank) -> killer_assets::textures::TextureBank {
     let mut bank = killer_assets::textures::TextureBank::new();
     for (name, data) in ui.textures() { bank.insert_shared(&name, data); }
@@ -461,12 +462,13 @@ impl VideoResourceEffects for WorldVideoResources<'_> {
             let levels = std::iter::once((String::new(), self.view.neighbours.main_level.clone()))
                 .chain(self.view.neighbours.tiles.iter().map(|(name, tile)| (name.clone(), tile.level.clone())))
                 .collect::<Vec<_>>();
+            renderer.remove_decorations();
             for (name, level) in levels {
                 let zones = killer_assets::scene::zone_lighting(&level);
                 let draws = killer_assets::scene::decoration_draws(self.client, &level, &zones, &options);
                 let mut bank = reload_bank(self.bank);
                 let mut source = killer_assets::textures::BankSource { bank: &mut bank, catalog: self.client.catalog() };
-                renderer.replace_decorations(&name, &draws, &mut source);
+                renderer.add_decorations(&name, &draws, &mut source);
             }
         }
         self.view.display.pawn_clipping = if next.settings.keep_min_frame_rate != 0 {

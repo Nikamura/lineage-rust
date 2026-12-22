@@ -40,6 +40,8 @@ const BARE_NAME_PACKAGES: [&str; 2] = ["L2UI_CH3", "L2UI"];
 
 pub struct TextureBank {
     textures: HashMap<String, Arc<TextureData>>,
+    /// `TextureSource::texture_lod` of the textures that were read from a file in more than one size.
+    lods: HashMap<String, Option<(i32, i32)>>,
     alpha_maps: HashMap<String, Arc<TextureData>>,
     checker_data: Arc<TextureData>,
     warned: HashSet<String>,
@@ -60,7 +62,7 @@ impl Default for TextureBank {
 
 impl TextureBank {
     pub fn new() -> Self {
-        Self { textures: HashMap::new(), alpha_maps: HashMap::new(), checker_data: Arc::new(checker_texture_data()), warned: HashSet::new(), wet: Box::default() }
+        Self { textures: HashMap::new(), lods: HashMap::new(), alpha_maps: HashMap::new(), checker_data: Arc::new(checker_texture_data()), warned: HashSet::new(), wet: Box::default() }
     }
 
     pub fn alpha_map(&mut self, catalog: &mut Catalog, path: &str) -> Arc<TextureData> {
@@ -118,6 +120,10 @@ impl TextureBank {
         if Arc::ptr_eq(&data, &self.checker_data) && self.warned.insert(key.clone()) {
             log::warn!("textura {path}: sem mips utilizáveis; xadrez no lugar");
         }
+        // Asked for now, while the catalog still holds the texture. Later it would have to read the file again.
+        if data.mips.len() > 1 {
+            self.lods.insert(key.clone(), catalog.texture_lod(path));
+        }
         self.textures.insert(key, data.clone());
         data
     }
@@ -129,6 +135,7 @@ impl TextureBank {
     pub fn insert_shared(&mut self, name: &str, data: Arc<TextureData>) {
         let key = name.to_lowercase();
         self.wet.pinned.insert(key.clone());
+        self.lods.remove(&key);
         self.textures.insert(key, data);
     }
 
@@ -146,6 +153,7 @@ impl TextureBank {
         let before = self.textures.len() + self.alpha_maps.len();
         let pinned = &self.wet.pinned;
         self.textures.retain(|key, data| Arc::strong_count(data) > 1 || pinned.contains(key));
+        self.lods.retain(|key, _| self.textures.contains_key(key));
         self.alpha_maps.retain(|key, data| Arc::strong_count(data) > 1 || pinned.contains(&format!("alpha:{key}")));
         before - self.textures.len() - self.alpha_maps.len()
     }
@@ -197,8 +205,12 @@ pub struct BankSource<'a> {
 
 impl TextureSource for BankSource<'_> {
     fn texture_lod(&mut self, path: &str) -> Option<(i32, i32)> {
-        if self.bank.textures.get(&path.to_lowercase()).is_some_and(|data| data.mips.len() == 1) { return Some((0, 0)); }
-        self.catalog.texture_lod(path)
+        let key = path.to_lowercase();
+        if self.bank.textures.get(&key).is_some_and(|data| data.mips.len() == 1) { return Some((0, 0)); }
+        match self.bank.lods.get(&key) {
+            Some(lod) => *lod,
+            None => self.catalog.texture_lod(path),
+        }
     }
     fn wet_texture(&mut self, path: &str) -> Option<Arc<l2_catalog::WetTexture>> {
         self.bank.wet.by_path.entry(path.to_lowercase()).or_insert_with(|| self.catalog.wet_texture(path).map(Arc::new)).clone()

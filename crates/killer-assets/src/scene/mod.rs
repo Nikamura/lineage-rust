@@ -421,14 +421,7 @@ fn terrain_intensity_groups(level: &Level) -> Vec<(&Terrain, Option<usize>)> {
 }
 
 pub fn decoration_draws(client: &mut Client, level: &Level, zones: &[ZoneLighting], options: &ClientOptions) -> Vec<MeshDraw> {
-    if options.keep_min_frame_rate { return Vec::new(); }
-    let mut draws = Vec::new();
-    for (terrain, intensity) in terrain_intensity_groups(level) {
-        let zone = terrain_zone(level, terrain);
-        draws.extend(deco::build(client, terrain, zone, sun_affect(zones, zone), intensity, options.render_deco));
-    }
-    draws.retain(|draw| !draw.indices.is_empty());
-    draws
+    deco::Decoration::read(client, level, zones, options).flatten().collect()
 }
 
 pub fn decoration_points(client: &mut Client, level: &Level, options: &ClientOptions) -> deco::GrassField {

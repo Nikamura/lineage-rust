@@ -1,7 +1,7 @@
 use super::Runtime;
+use crate::texture_queue::TextureQueue;
 use crate::ui_option_config::{ConfigEdit,edit_ini};
 use crate::ui_video::{DisplayBackend,RendererVideoCapabilities,VideoOptionRuntime};
-use killer_assets::textures::{BankSource,TextureBank};
 use killer_render::renderer::Renderer;
 use killer_render::video::{GammaSettings,TextureFiltering};
 use killer_ui::ini::{IniFile,parse_ini};
@@ -69,8 +69,7 @@ impl Video {
 struct VideoBackend<'a> {
     renderer: &'a mut Renderer,
     adapter: &'a wgpu::Adapter,
-    client: &'a mut killer_assets::client::Client,
-    bank: &'a TextureBank,
+    textures: &'a mut TextureQueue,
     gamma: &'a mut GammaSettings,
     env: &'a IniFile,
     display: &'a CanvasDisplay,
@@ -85,9 +84,7 @@ impl VideoApplyBackend for VideoBackend<'_> {
         self.renderer.set_texture_filtering(TextureFiltering {trilinear:value!=0,..self.renderer.texture_filtering()});
     }
     fn delete_all_textures(&mut self,settings: &VideoSettings) {
-        let detail=if settings.keep_min_frame_rate!=0 {2}else{settings.texture_detail};
-        let mut bank=crate::ui_video::reload_bank(self.bank);
-        self.renderer.reload_texture_detail(detail,&mut BankSource {bank:&mut bank,catalog:self.client.catalog()});
+        self.textures.change_detail(self.renderer,if settings.keep_min_frame_rate!=0 {2}else{settings.texture_detail});
     }
     fn modes(&mut self) -> Vec<(i32,i32,i32)> {self.display.modes()}
     fn refresh_rates(&mut self,mode: (i32,i32,i32)) -> Vec<i32> {self.display.rates(mode)}
@@ -175,20 +172,13 @@ impl Runtime {
         next.settings.skip_anim=i32::from(self.ui.keys.option.video_page.combos[5].selected!=0);
         crate::ui_video::validate_pawn_options(&previous,&next)?;
         let mut page=self.ui.keys.option.video_page.clone();
-        let mut backend=VideoBackend {renderer,adapter,client:&mut self.client,bank:&self.bank,gamma:&mut video.runtime.gamma,env:&video.env,display:&video.runtime.display,edits:Vec::new(),error:None};
+        let mut backend=VideoBackend {renderer,adapter,textures:&mut self.texture_queue,gamma:&mut video.runtime.gamma,env:&video.env,display:&video.runtime.display,edits:Vec::new(),error:None};
         page.apply(&mut next,&mut backend);
         if let Some(error)=backend.error {return Err(error);}
         let edits=backend.edits;
         if previous.settings.render_deco!=next.settings.render_deco || previous.settings.keep_min_frame_rate!=next.settings.keep_min_frame_rate {
-            let mut options=self.options.clone();
-            options.render_deco=next.settings.render_deco!=0;
-            options.keep_min_frame_rate=next.settings.keep_min_frame_rate!=0;
-            for (name,level) in std::iter::once(("",&self.neighbours.main_level)).chain(self.neighbours.tiles.iter().map(|(name,tile)|(name.as_str(),&tile.level))) {
-                let zones=killer_assets::scene::zone_lighting(level);
-                let draws=killer_assets::scene::decoration_draws(&mut self.client,level,&zones,&options);
-                let mut bank=crate::ui_video::reload_bank(&self.bank);
-                renderer.replace_decorations(name,&draws,&mut BankSource {bank:&mut bank,catalog:self.client.catalog()});
-            }
+            let viewer=self.world.me.as_ref().map_or(glam::Vec2::ZERO,|me|me.position.truncate());
+            self.grass_queue.replant(&self.neighbours,viewer,renderer);
         }
         self.display.pawn_clipping=pawn_clipping(&next.settings);
         self.display.render_limit=next.actor_count.max(0) as usize;
@@ -276,6 +266,7 @@ impl Runtime {
 pub struct LobbyOptions {
     pub ui: crate::ui2d::GameUi,
     video: Option<Video>,
+    textures: TextureQueue,
     options: killer_assets::options::ClientOptions,
     captured: bool,
     size: (i32,i32),
@@ -287,7 +278,7 @@ impl LobbyOptions {
         let mut ui=crate::ui2d::GameUi::load(client,size).map_err(|e|e.to_string())?;
         ui.set_tab_names(tables);
         let options=killer_assets::options::ClientOptions::load(client).map_err(|e|e.to_string())?;
-        Ok(Self {ui,video:None,options,captured:false,size,native_language:None})
+        Ok(Self {ui,video:None,textures:TextureQueue::default(),options,captured:false,size,native_language:None})
     }
 
     pub fn open(&self) -> bool {self.ui.option_open()}
@@ -308,15 +299,15 @@ impl LobbyOptions {
             let post=killer_render::postprocess::PostProcessSettings::read(settings.post_process_type,settings.keep_min_frame_rate!=0,&video.env);
             renderer.set_antialiasing(adapter,if post.active(){0}else{settings.antialiasing})?;
             renderer.set_postprocess(post)?;
-            let detail=if settings.keep_min_frame_rate!=0 {2}else{settings.texture_detail};
-            let mut bank=TextureBank::new();
-            renderer.reload_texture_detail(detail,&mut BankSource {bank:&mut bank,catalog:client.catalog()});
+            self.textures.change_detail(renderer,if settings.keep_min_frame_rate!=0 {2}else{settings.texture_detail});
             let mut video=video;
             video.runtime.apply_render_state(renderer,&mut self.options);
             self.video=Some(video);
         }
         Ok(())
     }
+
+    pub fn load_textures(&mut self,client: &mut killer_assets::client::Client,renderer: &mut Renderer) {self.textures.poll(killer_platform::time::Instant::now(),client,renderer);}
 
     pub fn sync(&mut self) {
         let open=self.open();
@@ -377,7 +368,7 @@ impl LobbyOptions {
         }
     }
 
-    fn apply_video(&mut self,client: &mut killer_assets::client::Client,renderer: &mut Renderer,adapter: &wgpu::Adapter) -> Result<Vec<ConfigEdit>,String> {
+    fn apply_video(&mut self,renderer: &mut Renderer,adapter: &wgpu::Adapter) -> Result<Vec<ConfigEdit>,String> {
         let video=self.video.as_mut().ok_or("video state unavailable")?;
         let previous=video.runtime.state.clone();
         let mut next=previous.clone();
@@ -385,8 +376,7 @@ impl LobbyOptions {
         next.settings.skip_anim=i32::from(self.ui.keys.option.video_page.combos[5].selected!=0);
         crate::ui_video::validate_pawn_options(&previous,&next)?;
         let mut page=self.ui.keys.option.video_page.clone();
-        let bank=TextureBank::new();
-        let mut backend=VideoBackend {renderer,adapter,client,bank:&bank,gamma:&mut video.runtime.gamma,env:&video.env,display:&video.runtime.display,edits:Vec::new(),error:None};
+        let mut backend=VideoBackend {renderer,adapter,textures:&mut self.textures,gamma:&mut video.runtime.gamma,env:&video.env,display:&video.runtime.display,edits:Vec::new(),error:None};
         page.apply(&mut next,&mut backend);
         if let Some(error)=backend.error {return Err(error);}
         let edits=backend.edits;
@@ -399,9 +389,7 @@ impl LobbyOptions {
     }
 
     fn apply(&mut self,client: &mut killer_assets::client::Client,audio: &mut crate::audio::Audio,renderer: &mut Renderer,adapter: &wgpu::Adapter,close: bool) -> Result<(),String> {
-        let applied=self.apply_video(client,renderer,adapter);
-        client.catalog().release_files();
-        let mut edits=applied?;
+        let mut edits=self.apply_video(renderer,adapter)?;
         self.ui.keys.option.audio_page.apply(&mut AudioBackend {audio,controller_present:false,edits:&mut edits});
         let mut effects=crate::ui_option_apply::GameApplyEffects::default();
         if let Some(runtime)=&mut self.ui.option_game_runtime {
@@ -451,10 +439,10 @@ pub async fn check() -> Result<String,String> {
     page.checks[3].checked=false;
     page.combos[2].selected=2;
     page.combos[7].selected=3;
-    let bank=TextureBank::new();
+    let mut textures=TextureQueue::default();
     let mut client=killer_assets::client::Client::open(std::path::Path::new("/client")).map_err(|e|e.to_string())?;
     let mut next=video.runtime.state.clone();
-    let mut backend=VideoBackend {renderer:&mut renderer,adapter:&adapter,client:&mut client,bank:&bank,gamma:&mut video.runtime.gamma,env:&video.env,display:&video.runtime.display,edits:Vec::new(),error:None};
+    let mut backend=VideoBackend {renderer:&mut renderer,adapter:&adapter,textures:&mut textures,gamma:&mut video.runtime.gamma,env:&video.env,display:&video.runtime.display,edits:Vec::new(),error:None};
     page.apply(&mut next,&mut backend);
     if let Some(error)=backend.error {return Err(error);}
     let mut edits=backend.edits;

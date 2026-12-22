@@ -9,7 +9,7 @@ use l2_dat::{
     npcname, questname, skillgrp, skillname, sysstring, symbolname, systemmsg, weapongrp, zonename,
 };
 use std::collections::{HashMap, HashSet};
-use killer_platform::fs;
+use killer_platform::{deferred_io, fs};
 use std::io;
 use std::path::{Path, PathBuf};
 use thiserror::Error;
@@ -266,15 +266,15 @@ impl Client {
         &mut self.catalog
     }
 
-    pub fn begin_attempt(&mut self) {
+    /// Like `deferred_io::attempt`, for a load that goes through the client: what it found missing doesn't count either.
+    pub fn attempt<T>(&mut self, load: impl FnOnce(&mut Self) -> T) -> Result<T, deferred_io::Ticket> {
         self.catalog.begin_attempt();
-    }
-
-    pub fn finish_attempt(&mut self, keep: bool) {
-        self.catalog.finish_attempt(keep);
-        if !keep {
+        let loaded = deferred_io::attempt(|| load(self));
+        self.catalog.finish_attempt(loaded.is_ok());
+        if loaded.is_err() {
             self.script_packages.retain(|_, loaded| loaded.is_some());
         }
+        loaded
     }
 
     pub fn level_path(&self, tile: &str) -> Result<PathBuf, AssetError> {

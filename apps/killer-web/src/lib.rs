@@ -9,6 +9,10 @@ mod character_queue;
 #[cfg(target_arch = "wasm32")]
 mod warm_up;
 #[cfg(target_arch = "wasm32")]
+mod texture_queue;
+#[cfg(target_arch = "wasm32")]
+mod grass_queue;
+#[cfg(target_arch = "wasm32")]
 mod crest_file;
 #[cfg(target_arch = "wasm32")]
 mod network;

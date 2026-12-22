@@ -179,23 +179,15 @@ pub fn try_load_character(client: &mut Client, shared: &mut Shared, key: Appeara
     let animations: HashSet<String> = shared.animations.keys().cloned().collect();
     let missing = shared.missing.clone();
     let had_options = shared.options.is_some();
-    client.begin_attempt();
-    killer_platform::deferred_io::take_blocked();
-    killer_platform::deferred_io::take_ticket();
-    killer_platform::deferred_io::set(true);
-    let result = load_character(client, shared, key, appearance, draw_scale);
-    killer_platform::deferred_io::set(false);
-    let blocked = killer_platform::deferred_io::take_blocked();
-    client.finish_attempt(!blocked);
-    if blocked {
+    let result = client.attempt(|client| load_character(client, shared, key, appearance, draw_scale));
+    if result.is_err() {
         shared.animations.retain(|name, _| animations.contains(name));
         shared.missing = missing;
         if !had_options {
             shared.options = None;
         }
-        return Err(killer_platform::deferred_io::take_ticket());
     }
-    Ok(result)
+    result
 }
 
 pub fn load_character(

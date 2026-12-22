@@ -112,7 +112,18 @@ mod order_tests {
 }
 
 pub mod deferred_io {
-    pub fn set(on: bool) {
+    /// Runs `load` without waiting for the network or the disk of a browser. If `load` lacked a part of a file, what it
+    /// returned doesn't count, and the ticket tells when to try again.
+    pub fn attempt<T>(load: impl FnOnce() -> T) -> Result<T, Ticket> {
+        take_blocked();
+        take_ticket();
+        set(true);
+        let loaded = load();
+        set(false);
+        if take_blocked() { Err(take_ticket()) } else { Ok(loaded) }
+    }
+
+    fn set(on: bool) {
         #[cfg(target_arch = "wasm32")]
         crate::fs::set_deferred(on);
         #[cfg(not(target_arch = "wasm32"))]
@@ -126,7 +137,7 @@ pub mod deferred_io {
         { false }
     }
 
-    pub fn take_blocked() -> bool {
+    fn take_blocked() -> bool {
         #[cfg(target_arch = "wasm32")]
         { crate::fs::take_blocked() }
         #[cfg(not(target_arch = "wasm32"))]
@@ -151,7 +162,7 @@ pub mod deferred_io {
         let _ = file;
     }
 
-    pub fn take_ticket() -> Ticket {
+    fn take_ticket() -> Ticket {
         #[cfg(target_arch = "wasm32")]
         { crate::fs::take_ticket() }
         #[cfg(not(target_arch = "wasm32"))]

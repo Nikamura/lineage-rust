@@ -1,7 +1,7 @@
 //! The pieces of the loaded map. A town has tens of thousands of them and a view shows a few hundred, so an index by place
 //! keeps the rest out of the frame.
 
-use super::GpuDraw;
+use super::{GpuDraw, GpuMaterial};
 use crate::camera::Frustum;
 use glam::{Vec3, Vec4};
 use killer_assets::scene::ZoneLighting;
@@ -51,19 +51,21 @@ impl Draws {
         self.list.iter_mut()
     }
 
+    pub fn materials_mut(&mut self) -> impl Iterator<Item = &mut GpuMaterial> {
+        self.list.iter_mut().map(|draw| &mut draw.material)
+    }
+
     pub fn push(&mut self, draw: GpuDraw) {
         self.index = None;
         self.list.push(draw);
     }
 
-    pub fn take(&mut self) -> Vec<GpuDraw> {
-        self.index = None;
-        std::mem::take(&mut self.list)
-    }
-
-    pub fn replace(&mut self, list: Vec<GpuDraw>) {
-        self.index = None;
-        self.list = list;
+    pub fn remove(&mut self, mut leaves: impl FnMut(&GpuDraw) -> bool) -> Vec<GpuDraw> {
+        let removed: Vec<_> = self.list.extract_if(.., |draw| leaves(draw)).collect();
+        if !removed.is_empty() {
+            self.index = None;
+        }
+        removed
     }
 
     pub fn get(&self, draw: u32) -> &GpuDraw {
@@ -258,6 +260,16 @@ mod tests {
         assert_eq!(seen(renderer), 3);
         assert!(renderer.has_spawned(9));
         renderer.remove_spawned(9);
+        assert_eq!(seen(renderer), 2);
+        let ground = |x: f32, fade: Option<[f32; 2]>| [MeshDraw { kind: DrawKind::Terrain, fade, ..piece(Vec3::new(x, 0.0, 0.0), 100.0) }];
+        renderer.add_decorations("22_22", &ground(100.0, Some([0.0, 5_000.0])), &mut White);
+        renderer.add_decorations("22_23", &ground(-100.0, Some([0.0, 5_000.0])), &mut White);
+        assert_eq!(seen(renderer), 4);
+        renderer.replace_draws("22_22", DrawKind::Terrain, &ground(0.0, None), &mut White);
+        assert_eq!(seen(renderer), 5, "new ground keeps its plants");
+        renderer.replace_draws("22_22", DrawKind::Terrain, &ground(50_000.0, None), &mut White);
+        assert_eq!(seen(renderer), 4);
+        renderer.remove_decorations();
         assert_eq!(seen(renderer), 2);
         renderer.replace_draws("22_22", DrawKind::StaticMesh, &ahead(50_000.0).draws, &mut White);
         assert_eq!(seen(renderer), 1);

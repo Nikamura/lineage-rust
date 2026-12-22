@@ -45,6 +45,8 @@ pub struct Catalog {
     /// Lower-case package name to its contents, `None` when it failed to load.
     packages: HashMap<String, Option<Loaded>>,
     scratch: Vec<u8>,
+    /// The package and the number of the export that `scratch` holds.
+    held: Option<(String, usize)>,
     enchant_color_override: Option<(String, [[u8; 3]; 2])>,
     class_defaults: HashMap<String, std::sync::Arc<Vec<material::ClassDefault>>>,
     engine_classes: HashMap<String, bool>,
@@ -193,6 +195,7 @@ impl Catalog {
         let key = name.to_lowercase();
         self.files.insert(key.clone(), path.to_owned());
         self.packages.remove(&key);
+        self.held = None;
     }
 
     /// Indexes the asset packages under a client root; missing folders are skipped.
@@ -242,6 +245,7 @@ impl Catalog {
     /// Drops every byte read from the packages, keeping the indexes.
     pub fn release_files(&mut self) {
         self.scratch = Vec::new();
+        self.held = None;
         for loaded in self.packages.values_mut().flatten() {
             loaded.whole = None;
         }
@@ -518,12 +522,17 @@ impl Catalog {
         }
     }
 
-    /// Export `index` of the package called `name`, with its bytes read into place.
+    /// Export `index` of the package called `name`, with its bytes read into place. An object is asked for several times
+    /// in a row, by its class, by its sizes and by its contents, and only the first time reads the file.
     fn export(&mut self, name: &str, index: usize) -> Option<Found<'_>> {
         let loaded = self.packages.get_mut(name)?.as_mut()?;
         let export = loaded.package.exports().get(index)?;
         if let Some(window) = loaded.window {
-            read_export(&loaded.path, window, export, &mut self.scratch).ok()?;
+            if self.held.as_ref().is_none_or(|held| held.0 != name || held.1 != index) {
+                self.held = None;
+                read_export(&loaded.path, window, export, &mut self.scratch).ok()?;
+                self.held = Some((name.to_owned(), index));
+            }
         } else if loaded.whole.is_none() {
             loaded.whole = Some(l2_crypto::decrypt_owned(fs::read(&loaded.path).ok()?, &loaded.path).ok()?);
         }
@@ -1037,6 +1046,29 @@ mod tests {
         assert_eq!(catalog.cached_bytes(), end);
         assert!(catalog.texture("Alpha.Missing").is_none());
         assert!(catalog.texture("Nope.Foo").is_none());
+    }
+
+    #[test]
+    fn an_object_asked_for_again_is_read_once() {
+        let body = vec![0xEE; 1000];
+        let (root, _) = client("again", &body);
+        let path = root.join("Textures/alpha.utx");
+        let mut catalog = Catalog::open(&root);
+        assert_eq!(catalog.object("Alpha.Foo", "").unwrap().file.data, body);
+        fs::write(&path, package_bytes(&[0x11; 1000]).0).unwrap();
+        assert_eq!(catalog.object("Alpha.Foo", "").unwrap().file.data, body);
+        catalog.release_files();
+        assert_eq!(catalog.object("Alpha.Foo", "").unwrap().file.data, [0x11; 1000]);
+        fs::write(&path, package_bytes(&[0x22; 1000]).0).unwrap();
+        catalog.register_package("Alpha", &path);
+        assert_eq!(catalog.object("Alpha.Foo", "").unwrap().file.data, [0x22; 1000]);
+        // A read that fails half way leaves nothing behind that could be taken for the object.
+        catalog.register_package("Beta", &path);
+        assert!(catalog.package("beta").is_some());
+        fs::write(&path, &package_bytes(&body).0[..500]).unwrap();
+        assert!(catalog.object("Beta.Foo", "").is_none());
+        assert!(catalog.object("Alpha.Foo", "").is_none());
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

@@ -336,6 +336,30 @@ mod tests {
     }
 
     #[test]
+    fn a_person_and_the_shadow_go_on_with_another_size_of_the_texture() {
+        struct Sizes;
+        impl TextureSource for Sizes {
+            fn texture(&mut self, _: &str) -> Arc<TextureData> {
+                let mips = [[250, 0, 0, 255], [0, 250, 0, 255], [0, 0, 250, 255]].into_iter().zip([256, 128, 64]).map(|(color, side): ([u8; 4], usize)| color.repeat(side * side)).collect();
+                Arc::new(TextureData { width: 256, height: 256, format: TextureFormatKind::Rgba8, mips })
+            }
+        }
+        let mut headless = Headless::new(64, 64).unwrap();
+        let mut person = two_quads_two_bones();
+        person.sections[0].material = texture_material("skin");
+        let id = headless.renderer_mut().upload_character(&person, &mut Sizes);
+        headless.renderer_mut().set_viewer(crate::renderer::Viewer { zone: 0, position: Vec3::new(0.0, -300.0, 0.0), dt: 0.0, veil: None });
+        headless.renderer_mut().set_instances(&[instance(id, 0.0, vec![Mat4::IDENTITY; 2])]);
+        for detail in [0, 2, 1, 0] {
+            headless.renderer_mut().reload_texture_detail(detail, &mut Sizes);
+            let rgba = headless.render(&camera(), &noon()).unwrap();
+            let pixel = &rgba[(32 * 64 + 24) * 4..][..3];
+            assert!(pixel.iter().enumerate().all(|(channel, value)| (*value > 0) == (channel == detail as usize)), "detail {detail}: {pixel:?}");
+            assert_eq!(headless.renderer_mut().shadow_count(), 1);
+        }
+    }
+
+    #[test]
     fn instances_share_one_mesh_at_two_places() {
         let Ok(mut headless) = Headless::new(64, 64) else { return };
         let id = headless.renderer_mut().upload_character(&two_quads_two_bones(), &mut Checker);
