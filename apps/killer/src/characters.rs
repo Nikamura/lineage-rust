@@ -160,32 +160,31 @@ pub fn ignores_range(class: Option<&str>) -> bool {
     class.is_some_and(|c| IGNORED_RANGE_CLASSES.iter().any(|k| k.eq_ignore_ascii_case(c)))
 }
 
+/// Who gets a body, a name and a shop sign: everybody in range, and of them no more than "PC/NPC Limit" allows.
+///
+/// The original keeps whoever appeared last. The server introduces the people around you first, so in a crowd over the limit
+/// that hid the ones you stand next to, and a step or two changed who. This keeps the nearest, and always your target.
 pub fn drawn_pawns(world: &World, tables: &DatTables, frame: &Frame) -> Vec<i32> {
-    let mut candidates: Vec<(bool, u64, i32)> = Vec::new();
+    let mut drawn = Vec::new();
+    let mut near: Vec<(f32, i32)> = Vec::new();
     for entity in world.entities.values() {
         if entity_key(entity).is_none() {
             continue;
         }
         let class = npc_record(tables, &entity.kind).map(|n| n.class.as_str());
-        let exempt = ignores_range(class);
-        if !exempt && !frame.display.pawn_in_range(frame.viewer, entity.position) {
-            continue;
-        }
-        candidates.push((exempt, entity.spawned, entity.object_id));
-    }
-    candidates.sort_by(|a, b| b.1.cmp(&a.1).then(a.2.cmp(&b.2)));
-    let mut drawn = Vec::with_capacity(candidates.len() + 1);
-    let mut counted = 0usize;
-    for (exempt, _, object_id) in candidates {
-        if exempt {
-            drawn.push(object_id);
-            continue;
-        }
-        if counted < frame.display.render_limit {
-            drawn.push(object_id);
-            counted += 1;
+        if ignores_range(class) {
+            drawn.push(entity.object_id);
+        } else if frame.display.pawn_in_range(frame.viewer, entity.position) {
+            let distance = if world.target == Some(entity.object_id) { 0.0 } else { entity.position.distance_squared(frame.viewer) };
+            near.push((distance, entity.object_id));
         }
     }
+    let limit = frame.display.render_limit;
+    if near.len() > limit {
+        near.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        near.truncate(limit);
+    }
+    drawn.extend(near.into_iter().map(|(_, object_id)| object_id));
     drawn
 }
 
@@ -5158,13 +5157,22 @@ mod tests {
         spawn(&mut world, 3, EntityKind::Npc { npc_id: 2, rhand: 0, chest: 0, lhand: 0, attackable: true }, 9000.0);
         spawn(&mut world, 4, EntityKind::Npc { npc_id: 1, rhand: 0, chest: 0, lhand: 0, attackable: true }, 200.0);
         spawn(&mut world, 5, player_kind(0, 0, 0, 0), 300.0);
-        let all = drawn_pawns(&world, &tables, &frame(0.0));
-        assert_eq!(all, [5, 4, 3, 1]);
-        let limited = DisplaySettings { render_limit: 2, ..display() };
-        let two = drawn_pawns(&world, &tables, &Frame { display: limited, viewer: Vec3::ZERO, dt: 0.0 });
-        assert_eq!(two, [5, 4, 3]);
-        let far = Frame { display: display(), viewer: Vec3::new(6000.0, 0.0, 0.0), dt: 0.0 };
-        assert_eq!(drawn_pawns(&world, &tables, &far), [3, 2]);
+        let drawn = |world: &World, render_limit: usize, x: f32| {
+            let display = DisplaySettings { render_limit, ..display() };
+            let mut ids = drawn_pawns(world, &tables, &Frame { display, viewer: Vec3::new(x, 0.0, 0.0), dt: 0.0 });
+            ids.sort_unstable();
+            ids
+        };
+        assert_eq!(drawn(&world, 10000, 0.0), [1, 3, 4, 5]);
+        assert_eq!(drawn(&world, 10000, 6000.0), [2, 3]);
+        // over the limit the nearest stay, even the ones that appeared first
+        assert_eq!(drawn(&world, 2, 0.0), [1, 3, 4]);
+        assert_eq!(drawn(&world, 2, 400.0), [3, 4, 5]);
+        // and so does the target while it is in range
+        world.target = Some(5);
+        assert_eq!(drawn(&world, 2, 0.0), [1, 3, 5]);
+        world.target = Some(2);
+        assert_eq!(drawn(&world, 2, 0.0), [1, 3, 4]);
         assert!(
             ignores_range(Some("LineageNpc.Broadcasting_Tower"))
                 && !ignores_range(Some("LineageMonster.gremlin"))
