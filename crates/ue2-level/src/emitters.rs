@@ -418,6 +418,10 @@ impl Default for Emitter {
     }
 }
 
+/// `StartSizeRange` of `MeshEmitter` and `VertMeshEmitter` in `Engine.u`: a mesh is drawn at its own size unless the
+/// emitter says otherwise, where the other emitters inherit the 100 units of `ParticleEmitter`.
+const MESH_START_SIZE: [Range; 3] = [[1.0; 2]; 3];
+
 pub fn class_emitter(package: &Package, file: &[u8], class: &Export, package_name: Option<&str>) -> Result<Emitter, Error> {
     let properties = class_default_properties(package, file, class)?;
     read(package, file, &properties, None, package_name)
@@ -441,14 +445,16 @@ pub(crate) fn read(package: &Package, file: &[u8], properties: &[Property<'_>], 
         emitter.class = package.class_name(export).to_owned();
         if emitter.class.eq_ignore_ascii_case("MeshEmitter") {
             emitter.mesh = Some(MeshShape {
-                mesh: source.path("StaticMesh"), own_blend: source.flag("UseMeshBlendMode", false),
+                mesh: source.path("StaticMesh"), own_blend: source.flag("UseMeshBlendMode", true),
                 two_sided: source.flag("RenderTwoSided", false), use_particle_color: source.flag("UseParticleColor", false),
             });
+            emitter.start_size = source.ranges("StartSizeRange", MESH_START_SIZE);
         } else if emitter.class.eq_ignore_ascii_case("VertMeshEmitter") {
             emitter.vertex_mesh = Some(MeshShape {
                 mesh: source.path("VertexMesh"), own_blend: source.flag("UseMeshBlendMode", true),
                 two_sided: source.flag("RenderTwoSided", true), use_particle_color: source.flag("UseParticleColor", false),
             });
+            emitter.start_size = source.ranges("StartSizeRange", MESH_START_SIZE);
         } else if emitter.class.eq_ignore_ascii_case("RibbonEmitter") {
             emitter.ribbon = Some(ribbon(&source));
             emitter.max_particles = 1;

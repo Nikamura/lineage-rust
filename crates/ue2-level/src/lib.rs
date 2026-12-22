@@ -452,8 +452,8 @@ fn zone(package: &Package, actor: &[Property<'_>]) -> Option<usize> {
 fn fog(zone: &[Property<'_>]) -> Option<Fog> {
     find(zone, "bDistanceFog").and_then(Property::bool).filter(|&fogged| fogged)?;
     let float = |name| find(zone, name).and_then(Property::float);
-    // Unset values fall back to UT2004's ZoneInfo defaults.
-    let color = find(zone, "DistanceFogColor").and_then(Property::color).unwrap_or([0, 0, 0, 255]);
+    // Unset values fall back to the ZoneInfo defaults of Engine.u.
+    let color = find(zone, "DistanceFogColor").and_then(Property::color).unwrap_or([128, 128, 128, 0]);
     Some(Fog {
         color,
         start: float("DistanceFogStart").unwrap_or(3000.0),

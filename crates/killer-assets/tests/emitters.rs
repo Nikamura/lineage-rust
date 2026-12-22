@@ -123,3 +123,28 @@ fn vertex_emitter_defaults_from_engine_package() {
     assert_eq!(ue2_assets::find(&properties, "RenderTwoSided").and_then(|p| p.bool()), Some(true));
     assert!(!ue2_assets::find(&properties, "UseParticleColor").and_then(|p| p.bool()).unwrap_or(false));
 }
+
+/// The sword of every song and dance has no `StartSizeRange` of its own, so it takes the 1.0 of `MeshEmitter`.
+#[test]
+#[ignore]
+fn mesh_emitters_without_a_start_size_draw_the_mesh_at_its_own_size() {
+    let root = PathBuf::from(std::env::var_os("KILLER_CLIENT_DIR").expect("KILLER_CLIENT_DIR"));
+    let mut client = Client::open(&root).unwrap();
+    for class in ["LineageEffect.s_u009_a", "LineageEffect.s_u012_a"] {
+        let emitter = client.emitter_class(class).unwrap();
+        let sword = emitter.sprites.iter().find(|e| {
+            e.mesh.as_ref().and_then(|m| m.mesh.as_deref()).is_some_and(|path| path.ends_with("sword_mesh00"))
+        });
+        assert_eq!(sword.expect(class).start_size, [[1.0; 2]; 3], "{class}");
+    }
+}
+
+/// Ice daggers leave `UseMeshBlendMode` unset, which `MeshEmitter` takes as true: the mesh keeps its own blending.
+#[test]
+#[ignore]
+fn mesh_emitters_without_a_blend_mode_keep_the_blending_of_the_mesh() {
+    let root = PathBuf::from(std::env::var_os("KILLER_CLIENT_DIR").expect("KILLER_CLIENT_DIR"));
+    let mut client = Client::open(&root).unwrap();
+    let emitter = client.emitter_class("LineageEffect.el_ice_dagger_fl").unwrap();
+    assert!(emitter.sprites.iter().filter_map(|e| e.mesh.as_ref()).any(|m| m.own_blend));
+}

@@ -1,6 +1,7 @@
 {
 "lobby": [
 "animations/skill.usk",
+"l2text/server_help.htm",
 "maps/lobby.unr",
 "music/ls01_f.ogg",
 "sounds/interfacesound.uax",
