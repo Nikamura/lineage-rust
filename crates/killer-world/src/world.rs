@@ -1120,6 +1120,8 @@ pub struct World {
     pub object_cycle: std::cell::Cell<crate::object_scan::ObjectCycle>,
     pub store_matches: std::collections::HashMap<i32, u8>,
     pub teleport_fades: bool,
+    /// `me` is somebody else's character: it follows the server like any other pawn, instead of leading it.
+    pub spectating: bool,
     pub teleport_announce: bool,
     pub rotation_rates: killer_assets::pawn_rotation::RotationRates,
     pub enter_events: std::collections::HashMap<u32, l2_dat::entereventgrp::EnterEvent>,
@@ -1338,7 +1340,7 @@ impl World {
             WorldEvent::MoveToLocation(m) => {
                 let origin = Vec3::new(m.x as f32, m.y as f32, m.z as f32);
                 let dest = Vec3::new(m.to_x as f32, m.to_y as f32, m.to_z as f32);
-                let me = self.is_me(m.object_id);
+                let me = self.is_me(m.object_id) && !self.spectating;
                 self.update(m.object_id, |e| {
                     if !me {
                         movement::adjust_pawn_location(e, origin);
@@ -1349,7 +1351,7 @@ impl World {
             }
             WorldEvent::StopMove(s) => {
                 let position = Vec3::new(s.x as f32, s.y as f32, s.z as f32);
-                let me = self.is_me(s.object_id);
+                let me = self.is_me(s.object_id) && !self.spectating;
                 self.update(s.object_id, |e| {
                     if !me && !e.dead {
                         movement::adjust_pawn_location(e, position);
@@ -1360,7 +1362,7 @@ impl World {
             }
             WorldEvent::ValidateLocation(v) => {
                 let position = Vec3::new(v.x as f32, v.y as f32, v.z as f32);
-                if self.is_me(v.object_id) {
+                if self.is_me(v.object_id) && !self.spectating {
                     if let Some(me) = self.me.as_mut()
                         && let Some(delta) = movement::validate_me(me, position, v.heading)
                     {
@@ -1495,7 +1497,7 @@ impl World {
             WorldEvent::MoveToPawn(m) => {
                 let origin = Vec3::new(m.x as f32, m.y as f32, m.z as f32);
                 let target = self.find(m.target_id).map(|t| t.position);
-                let me = self.is_me(m.object_id);
+                let me = self.is_me(m.object_id) && !self.spectating;
                 self.update(m.object_id, |e| {
                     if !me {
                         movement::adjust_pawn_location(e, origin);
@@ -3651,6 +3653,21 @@ mod tests {
         let e = &world.entities[&1];
         assert_eq!(e.position, Vec3::new(-1.0, -2.0, -3.0));
         assert!(e.dest.is_none());
+    }
+
+    #[test]
+    fn a_spectated_character_follows_the_server_like_any_other_pawn() {
+        let drift = |spectating| {
+            let mut world = World { spectating, me: Some(Entity::from_user_info(&head())), ..World::default() };
+            let start = world.me.as_ref().unwrap().position;
+            let object_id = world.me.as_ref().unwrap().object_id;
+            let [x, y, z] = (start + Vec3::X * 30.0).to_array().map(|v| v as i32);
+            world.apply_world(&WorldEvent::ValidateLocation(l2_net::game::ValidateLocation { object_id, x, y, z, heading: 0 }));
+            let me = world.me.unwrap();
+            ((me.position - start).x, me.dest.is_some())
+        };
+        assert_eq!(drift(false), (30.0, false));
+        assert_eq!(drift(true), (0.0, true), "walks the drift off instead of jumping");
     }
 
     #[test]

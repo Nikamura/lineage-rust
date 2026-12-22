@@ -5,10 +5,15 @@ export class BrowserAudio {
         this.warning=warning;
         this.context=null;
         this.voices=new Map();
+        this.muted=false;
+    }
+    mute(value) {
+        this.muted=value;
+        if (value) void this.context?.suspend(); else void this.unlock();
     }
     bindGestures(target) {
         const unlock=()=>{
-            if (this.context?.state!=='running') void this.unlock();
+            if (!this.muted && this.context?.state!=='running') void this.unlock();
         };
         for (const type of ['pointerdown','pointerup','keydown','click']) target.addEventListener(type,unlock,{capture:true});
         return ()=>{

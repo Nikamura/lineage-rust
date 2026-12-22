@@ -696,6 +696,30 @@ impl OrbitCamera {
         self.target + direction(self.yaw, self.pitch) * (self.view_distance() + ENGINE_CAMERA_HIT_MARGIN) - Vec3::Z * ENGINE_TRACE_END_DROP
     }
 
+    /// The turn that frees a view squeezed against a wall, for a viewer who is not steering. The smallest that gives
+    /// enough room, or else the roomiest if it is clearly better.
+    pub fn clearer_turn(&self, trace: impl Fn(Vec3, Vec3) -> Option<Hit>) -> Option<f32> {
+        let reach = self.view_distance();
+        if self.distance >= reach * 0.6 {
+            return None;
+        }
+        let room = |turn: f32| trace(self.target, self.target + reach * direction(self.yaw + turn, self.pitch)).map_or(reach, |hit| hit.distance);
+        let mut best = (0.0, room(0.0) * 1.5);
+        for step in 1..=6 {
+            for side in [1.0, -1.0] {
+                let turn = side * step as f32 * PI / 6.0;
+                let distance = room(turn);
+                if distance >= reach * 0.8 {
+                    return Some(turn);
+                }
+                if distance > best.1 {
+                    best = (turn, distance);
+                }
+            }
+        }
+        (best.0 != 0.0).then_some(best.0)
+    }
+
     pub fn collide(&mut self, trace: impl Fn(Vec3, Vec3) -> Option<Hit>) {
         if let Some(delta_time) = self.volume.zoom_tick.take() {
             self.volume_zooming(delta_time, &trace);
@@ -1184,6 +1208,22 @@ mod tests {
         let toward_target = (o.camera().target - c.eye).normalize();
         assert!((c.eye - o.camera().eye).length() < 1e-3);
         assert!(((c.target - c.eye).normalize() - toward_target).length() < 1e-4);
+    }
+
+    #[test]
+    fn a_blocked_view_turns_by_the_smallest_angle_with_room() {
+        let mut camera = OrbitCamera::behind(Vec3::ZERO, 0, CameraSettings::default());
+        camera.pitch = 0.0;
+        // A wall across everything behind x = -50.
+        let wall = |from: Vec3, to: Vec3| (to.x < -50.0).then(|| Hit { distance: (to - from).length() * (-50.0 - from.x) / (to.x - from.x), terrain: false });
+        assert_eq!(camera.clearer_turn(wall), None, "nothing in the way yet");
+        camera.distance = 50.0;
+        let turn = camera.clearer_turn(wall).unwrap();
+        assert!((turn.abs() - PI / 2.0).abs() < 1e-4 || turn.abs() < PI / 2.0, "{turn}");
+        let eye = camera.view_distance() * direction(camera.yaw + turn, 0.0);
+        assert!(wall(Vec3::ZERO, eye).is_none_or(|hit| hit.distance >= camera.view_distance() * 0.8));
+        // A cupboard has no better angle.
+        assert_eq!(camera.clearer_turn(|_, _| Some(Hit { distance: 50.0, terrain: false })), None);
     }
 
     #[test]

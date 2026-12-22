@@ -7,7 +7,7 @@ const source = readFileSync(new URL('./worker.js', import.meta.url), 'utf8').rep
 function worker() {
     const messages = [];
     const state = {disconnects:0,closed:0,inputs:0};
-    const context = vm.createContext({postMessage:message=>messages.push(message),console:{error(){}},WebAssembly,state,performance:{now:()=>0},requestAnimationFrame:callback=>{state.nextFrame=callback;}});
+    const context = vm.createContext({postMessage:message=>messages.push(message),console:{error(){},warn(){}},WebAssembly,state,performance:{now:()=>0},requestAnimationFrame:callback=>{state.nextFrame=callback;}});
     vm.runInContext(source+`\nclient={lobby_error(text){state.lobbyError=text;},disconnect(){state.disconnects++;},pointer(){state.inputs++;},compiling(){return false;}};socket={close(){state.closed++;}};`,context);
     return {messages,state,run:code=>vm.runInContext(code,context)};
 }
@@ -225,4 +225,69 @@ test('the game starts even if its options cannot be changed',()=>{
     const {run}=worker();
     run(`console.warn=()=>{};client.start_sharp=()=>{throw new Error('no option.ini');};startingOptions({trusted:true,streaming:false});`);
     assert.equal(run('failed'),false);
+});
+
+// A server whose feeds end when told to. `next()` waits for the worker to ask for one.
+const station=`
+    state.asked=[];state.spectated=0;state.received=[];
+    client.spectate=()=>{state.spectated++;};
+    client.game_receive=bytes=>{state.received.push([...bytes]);return '{}';};
+    client.outgoing=()=>'[]';
+    var setTimeout=(task,delay)=>{if (delay>=5000) state.retry=task; else queueMicrotask(task);};
+    var AbortController=class {constructor(){this.signal={};}abort(){this.signal.aborted=true;}};
+    var fetch=async url=>{
+        state.asked.push(url);
+        const chunks=[],waiting=[];
+        const push=value=>waiting.length?waiting.shift()(value):chunks.push(value);
+        state.feed={send:bytes=>push({value:new Uint8Array(bytes)}),end:()=>push({done:true})};
+        return {ok:!state.offline,status:state.offline?404:200,body:{getReader:()=>({cancel:async()=>push({done:true}),read:()=>chunks.length?Promise.resolve(chunks.shift()):new Promise(resolve=>waiting.push(resolve))})}};
+    };
+`;
+const turn=()=>new Promise(resolve=>setImmediate(resolve));
+
+test('a spectator feeds the client, answers nothing and tunes in again when the signal is lost',async()=>{
+    const {messages,state,run}=worker();
+    run(station+'void watch("Tilda","/feed");');
+    await turn();
+    assert.deepEqual([...state.asked],['/feed?name=Tilda']);
+    state.feed.send([1,2]);
+    await turn();
+    assert.equal(JSON.stringify(state.received),'[[1,2]]');
+    state.feed.end();
+    await turn();
+    assert.deepEqual(messages.map(message=>[message.type,message.reason]),[['onAir',undefined],['offAir','lost']]);
+    state.offline=true;
+    state.retry();
+    await turn();
+    assert.equal(messages.at(-1).reason,'offline');
+    assert.equal(state.spectated,1,'the last picture stays until there is a new one');
+    state.offline=false;
+    state.retry();
+    await turn();
+    assert.equal(messages.at(-1).type,'onAir');
+    assert.equal(state.spectated,2);
+});
+
+test('changing the channel drops what the old one still sends',async()=>{
+    const {state,run}=worker();
+    run(station+'void watch("Tilda","/feed");');
+    await turn();
+    const old=state.feed;
+    run('void watch("Vexis","/feed");');
+    await turn();
+    old.send([9]);
+    state.feed.send([1]);
+    await turn();
+    assert.deepEqual([...state.asked],['/feed?name=Tilda','/feed?name=Vexis']);
+    assert.equal(JSON.stringify(state.received),'[[1]]');
+});
+
+test('a world that fails to load for a spectator retunes instead of opening the lobby',async()=>{
+    const {messages,state,run}=worker();
+    run(station+'void watch("Tilda","/feed");');
+    await turn();
+    run('disconnected(new Error("bad map"));');
+    await turn();
+    assert.equal(state.disconnects,0);
+    assert.equal(messages.at(-1).type,'offAir');
 });

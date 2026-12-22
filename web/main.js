@@ -7,7 +7,7 @@ import {BrowserAudio} from './audio.mjs';
 import {PointerDelta,TouchPointers,CursorBank,mobileControls,textTarget} from './pointer.mjs';
 import {isPasteShortcut} from './paste-key.mjs';
 import {withStyle} from './hud-style.mjs';
-import {LoadingModel,LoadingView,LOBBY_STAGES,WORLD_STAGES} from './loading.mjs';
+import {LoadingModel,LoadingView,LOBBY_STAGES,WORLD_STAGES,WATCH_STAGES} from './loading.mjs';
 import {attachTouchKeyboard,touchDevice} from './touch-keyboard.mjs';
 const canvas = document.querySelector('#game');
 const status = document.querySelector('#status');
@@ -70,6 +70,11 @@ const cursors=new CursorBank(image=>{
     return `url("${surface.toDataURL()}") ${image.hotspot[0]} ${image.hotspot[1]}, default`;
 });
 const mode=new URLSearchParams(location.search).get('mode');
+// ?watch=Name shows somebody else's game instead of the login screen. The page around it (the website's /tv/) may change the channel.
+let watching=new URLSearchParams(location.search).get('watch') || '';
+const spectator=Boolean(watching);
+const FIRST_STAGES=spectator?WATCH_STAGES:LOBBY_STAGES;
+const feed=new URL(config.feed || '/live-api/tv/stream',location.href).href;
 const controls=document.querySelector('#controls');
 const requestedUI=new URLSearchParams(location.search).get('ui');
 if (['auto','mobile','desktop'].includes(requestedUI)) controls.value=requestedUI;
@@ -90,6 +95,29 @@ const audio=new BrowserAudio({available:value=>worker.postMessage({type:'audioAv
 audio.bindGestures(document);
 notice.querySelector('button').addEventListener('click',()=>{notice.hidden=true;canvas.focus();});
 
+const tell=message=>{if (parent!==window) parent.postMessage(message,location.origin);};
+function tune(name) {
+    watching=name;
+    worldVisible=false;
+    worker.postMessage({type:'watch',name,feed});
+}
+if (spectator) {
+    let hiddenTimer=0,paused='';
+    addEventListener('message',({data,origin,source})=>{
+        if (origin!==location.origin || source!==parent) return;
+        if (data?.type==='interface') {worker.postMessage({type:'interface',value:Boolean(data.value)});return;}
+        if (data?.type==='mute') {audio.mute(Boolean(data.value));return;}
+        if (data?.type!=='watch' || typeof data.name!=='string') return;
+        if (paused) paused=data.name; else if (data.name!==watching) tune(data.name);
+    });
+    // A tab nobody looks at gives up its seat.
+    document.addEventListener('visibilitychange',()=>{
+        clearTimeout(hiddenTimer);
+        if (document.hidden) hiddenTimer=setTimeout(()=>{paused=watching;tune('');},60000);
+        else if (paused) {const name=paused;paused='';tune(name);}
+    });
+}
+
 let hosted=false;
 // Starts the engine ahead of the game files, so it loads while they download.
 function boot() {
@@ -107,12 +135,12 @@ function boot() {
     let preferences = '';
     let settings = '{}';
     let login = '';
-    try { login = localStorage.getItem('killer.login') || ''; } catch {}
+    if (!spectator) try { login = localStorage.getItem('killer.login') || ''; } catch {}
     try { preferences = localStorage.getItem('killer.hud') || ''; settings = localStorage.getItem('killer.settings') || '{}'; } catch {warn('Could not read the preferences saved in this browser.');}
     preferences = withStyle(preferences, document.querySelector('#hud-style').value);
     try { localStorage.setItem('killer.hud', preferences); } catch {}
     const chronicle = new URLSearchParams(location.search).get('chronicle') || config.chronicle || '';
-    mobile=mobileControls(controls.value);
+    mobile=!spectator && mobileControls(controls.value);
     if (mobile) {
         document.body.classList.add('mobile');
         const safe=document.createElement('div');
@@ -120,7 +148,7 @@ function boot() {
         safe.style.cssText='position:fixed;visibility:hidden;pointer-events:none;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)';
         document.body.append(safe);
     }
-    worker.postMessage({ type: 'start', ...viewSettings(), canvas: surface, mode, crowd, varied, scale: devicePixelRatio, preferences, settings, login, chronicle }, [surface]);
+    worker.postMessage({ type: 'start', ...viewSettings(), canvas: surface, mode, watch: watching, feed, crowd, varied, scale: devicePixelRatio, preferences, settings, login, chronicle }, [surface]);
     return true;
 }
 function start(files,trusted=false,streaming=false) {
@@ -129,7 +157,7 @@ function start(files,trusted=false,streaming=false) {
     hosted=trusted;
     welcome.hidden = true;
     status.hidden = true;
-    if (!loading) showLoading(LOBBY_STAGES);
+    if (!loading) showLoading(FIRST_STAGES);
     stageEvent('begin','engine');
     worker.postMessage({type:'files',files,trusted,streaming,gateway:document.querySelector('#gateway').value});
 }
@@ -216,6 +244,14 @@ worker.addEventListener('message', ({ data }) => {
         canvas.style.cursor=cursors.select(data.key,data.bytes);
     } else if (data.type === 'audio') {
         for (const [command,encoded] of data.commands) audio.command(command,encoded);
+    } else if (spectator && ['preferences','settings','login'].includes(data.type)) {
+        // The viewer's own game keeps its settings.
+    } else if (data.type === 'onAir' || data.type === 'offAir') {
+        const text={offline:`${data.name} is offline. This picks up again when they return.`,full:'Every seat is taken. Trying again shortly.',lost:'Signal lost. Tuning in again…'}[data.reason];
+        if (text) hideLoading(false);
+        status.hidden=!text;
+        status.textContent=text || '';
+        tell({type:data.type,name:data.name,reason:data.reason});
     } else if (data.type === 'preferences' || data.type === 'settings') {
         try { localStorage.setItem(data.type === 'settings' ? 'killer.settings' : 'killer.hud', data.text); }
         catch {warn('Could not save preferences in this browser.');}
@@ -243,7 +279,7 @@ worker.addEventListener('message', ({ data }) => {
         canvas.focus();
         touchKeyboard?.show(true);
     } else if (data.type === 'ready') {
-        if (!mode) worker.postMessage({type:'openedRequest',lobby:true});
+        if (!mode && !spectator) worker.postMessage({type:'openedRequest',lobby:true});
         requestOpened(2500);
         if (lobbyDemo && !mode) worker.postMessage({type:'lobbyDemo',name:lobbyDemo});
         clearInterval(statsTimer);
@@ -252,7 +288,7 @@ worker.addEventListener('message', ({ data }) => {
         worldVisible=mode==='demo' || mode==='cache';
         worker.postMessage({type:'audioAvailable',value:audio.context?.state==='running'});
         status.hidden=true;
-        hideLoading();
+        if (!spectator) hideLoading();
         canvas.focus();
     } else if (data.type === 'lobby' || data.type === 'disconnected') {
         worldVisible=false;
@@ -262,6 +298,7 @@ worker.addEventListener('message', ({ data }) => {
     } else if (data.type === 'entered') {
         requestOpened(6000);
         worldVisible=true;
+        tell({type:'watching',name:watching});
         status.hidden=true;
         hideLoading();
         canvas.focus();
@@ -296,7 +333,7 @@ async function openHandle(handle) {
     const open=document.querySelector('#open');
     open.disabled=true;reuse.disabled=true;
     status.hidden=true;
-    showLoading(LOBBY_STAGES);
+    showLoading(FIRST_STAGES);
     stageEvent('begin','folder','0 files');
     try {
         if (!boot()) return;
@@ -319,7 +356,7 @@ play.addEventListener('click', async () => {
     const open = document.querySelector('#open');
     play.disabled = true;open.disabled = true;reuse.disabled = true;
     status.hidden = true;
-    showLoading(LOBBY_STAGES);
+    showLoading(FIRST_STAGES);
     stageEvent('begin','folder','reading the file list');
     try {
         if (!boot()) return;
@@ -333,8 +370,9 @@ play.addEventListener('click', async () => {
         if (cache) {
             // Only the first screen's files hold the page back. The rest follow in the background, the character screens' first.
             const demo = mode==='demo';
-            const wanted = demo ? wantedFiles(lists.world, localStorage) : wantedFiles([], localStorage, LOBBY_KEY);
-            const required = new Set(demo ? [] : lists.lobby);
+            const wanted = spectator ? new Set() : demo ? wantedFiles(lists.world, localStorage) : wantedFiles([], localStorage, LOBBY_KEY);
+            const inWorld = new Set(lists.world);
+            const required = new Set(demo ? [] : spectator ? lists.lobby.filter(path => inWorld.has(path)) : lists.lobby);
             stageEvent('begin','download','preparing');
             const result = await prefetch(entries, wanted, {cache, required, limitBytes:(config.prefetchMB ?? 8)*1048576, progress: p => stageEvent('begin','download',`${p.files}/${p.total} files · ${megabytes(p.bytes)}/${megabytes(p.totalBytes)} MB`)});
             files = result.files;
@@ -344,7 +382,7 @@ play.addEventListener('click', async () => {
         }
         if (cache && config.backgroundMB) pendingUpgrade=()=>{
             const first=[new Set(lists.characters),wantedFiles([],localStorage),new Set(lists.world)];
-            upgrade(files,{cache,first,budgetBytes:config.backgroundMB*1048576,send:(name,file)=>worker.postMessage({type:'upgrade',name,file}),progress:p=>{upgraded=p;}})
+            upgrade(files,{cache,first,budgetBytes:(spectator?Math.min(1000,config.backgroundMB):config.backgroundMB)*1048576,send:(name,file)=>worker.postMessage({type:'upgrade',name,file}),progress:p=>{upgraded=p;}})
                 .then(result=>console.info('Background download',JSON.stringify(result)));
         };
         start(files,true,streaming);

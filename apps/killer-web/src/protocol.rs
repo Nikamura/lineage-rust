@@ -112,6 +112,7 @@ pub struct Game {
     chronicle: l2_dat::Chronicle,
     crypt: Option<GameCrypt>,
     frames: Frames,
+    replaying: bool,
 }
 
 pub struct GameUpdate {
@@ -125,7 +126,12 @@ impl Game {
     }
 
     pub fn new_for(chronicle: l2_dat::Chronicle, account: String, auth: Authorization) -> Self {
-        Self {session:Session::new_for(chronicle,account,auth),chronicle,crypt:None,frames:Frames::default()}
+        Self {session:Session::new_for(chronicle,account,auth),chronicle,crypt:None,frames:Frames::default(),replaying:false}
+    }
+
+    /// Reads what somebody else's client is sent: no login, no cipher, and nothing ever goes back.
+    pub fn replaying(chronicle: l2_dat::Chronicle) -> Self {
+        Self {session:Session::replaying(chronicle),chronicle,crypt:None,frames:Frames::default(),replaying:true}
     }
 
     fn send(&mut self, mut body: Vec<u8>) -> Result<Vec<u8>,String> {
@@ -137,6 +143,7 @@ impl Game {
     pub fn start(&mut self) -> Result<Vec<u8>,String> {let opening=self.session.opening();self.send(opening)}
 
     pub fn command(&mut self, command: NetCommand) -> Result<Option<Vec<u8>>,String> {
+        if self.replaying {return Ok(None);}
         let body = match command {
             NetCommand::Select(slot)=>Some(self.session.select(slot)),
             NetCommand::Logout | NetCommand::Shutdown=>Some(self.session.logout_packet()),
@@ -154,8 +161,14 @@ impl Game {
             if let Some(crypt)=&mut self.crypt {crypt.decrypt(&mut body);}
             let (event,outgoing,crypt)=self.session.on_body(&body);
             if let Some(crypt)=crypt {self.crypt=Some(crypt);}
-            for body in outgoing {update.outgoing.push(self.send(body)?);}
-            if let Some(event)=event {update.events.push(event);}
+            if !self.replaying {for body in outgoing {update.outgoing.push(self.send(body)?);}}
+            if let Some(mut event)=event {
+                // Where to rise is not the viewer's choice, so they get no window asking.
+                if self.replaying && let SessionEvent::World(killer_world::WorldEvent::Die(die))=&mut event {
+                    (die.to_village,die.to_hideout,die.to_castle,die.to_siege_hq,die.to_fixed_spot)=(false,false,false,false,false);
+                }
+                update.events.push(event);
+            }
         }
         Ok(update)
     }
@@ -187,6 +200,19 @@ mod tests {
         let LoginUpdate::Send(bytes)=&update[0] else {panic!("auth")};
         let body=LoginCipher::c4().open(&bytes[2..]).unwrap();
         assert_eq!(&body[..32],l2_net::login::packets::request_auth_login(b"test",b"secret"));
+    }
+
+    #[test]
+    fn a_replay_is_read_in_the_clear_and_never_answered() {
+        let mut game=Game::replaying(l2_dat::Chronicle::Interlude);
+        let mut die=vec![0x06];
+        for value in [77i32,1,1,1,1,0,1] {die.extend(value.to_le_bytes());}
+        let update=game.receive(&l2_net::transport::frame::encode(&die)).unwrap();
+        let [SessionEvent::World(killer_world::WorldEvent::Die(event))]=update.events.as_slice() else {panic!("{:?}",update.events)};
+        assert_eq!((event.object_id,event.to_village,event.to_fixed_spot),(77,false,false));
+        assert!(update.outgoing.is_empty());
+        assert!(game.command(NetCommand::MoveTo {target:[1,2,3],origin:[0,0,0]}).unwrap().is_none());
+        assert!(game.command(NetCommand::Logout).unwrap().is_none());
     }
 
     #[test]

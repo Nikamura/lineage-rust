@@ -60,8 +60,56 @@ const failure = error => {
     postMessage({ type: 'error', text: panicReason || String(error?.stack || error?.message || error) });
 };
 
+// ?watch=Name: plays the feed of somebody else's game (server: custom/LiveMap/BotTv.java). Nothing is ever sent back.
+let watching;
+let started=false;
+let channel;   // The last one asked for, which may change while the engine is still starting.
+async function watch(name,url) {
+    watching?.abort.abort();
+    const mine=watching={abort:new AbortController(),url};
+    if (!name) return;
+    const current=()=>watching===mine && !failed;
+    while (current()) {
+        let reason='lost';
+        try {
+            const feed=await fetch(`${url}?name=${encodeURIComponent(name)}`,{signal:mine.abort.signal,cache:'no-store'});
+            if (!feed.ok) reason=feed.status===404?'offline':feed.status===503?'full':'lost';
+            else {
+                await settled();
+                if (!current()) return;
+                cancelPreparation();
+                client.spectate();
+                postMessage({type:'onAir',name});
+                const reader=feed.body.getReader();
+                mine.retune=()=>reader.cancel().catch(()=>{});
+                for (;;) {
+                    const {done,value}=await reader.read();
+                    await settled();
+                    if (!current()) return;
+                    if (done) break;
+                    if (loading) {
+                        if (pendingBytes+value.byteLength>8*1024*1024) throw new Error('Incoming queue exceeded while loading');
+                        pendingPackets.push(value);pendingBytes+=value.byteLength;
+                    } else receive(value,true);
+                }
+            }
+        } catch (error) {
+            if (!current()) return;
+            if (panicReason || error instanceof WebAssembly.RuntimeError) {failure(error);return;}
+            console.warn('Feed:',error.message || error);
+        }
+        postMessage({type:'offAir',name,reason});
+        await new Promise(resolve=>setTimeout(resolve,5000));
+    }
+}
+
 function disconnected(error) {
     cancelPreparation();
+    if (watching && !panicReason && !(error instanceof WebAssembly.RuntimeError)) {
+        console.warn('Feed:',error.message || error);
+        watching.retune?.();
+        return;
+    }
     const previous = socket;
     socket = null;
     gameConnected = false;
@@ -287,6 +335,9 @@ async function start(data) {
             if (prepared) client.load_prepared_tile('22_22',prepared.scene,prepared.trace);
             else client.load_tile('22_22');
         }
+        else if (data.watch) {
+            stage('begin','tune',data.watch);
+        }
         else {
             status('Preparing lobby…');
             stage('begin','prepare');
@@ -311,6 +362,7 @@ async function start(data) {
         }
     }
     await shadersReady();
+    if (data.watch) {started=true;void watch(channel.name,channel.url);}
     postMessage({ type: 'ready', localFiles: Boolean(data.files) });
 }
 
@@ -396,7 +448,8 @@ onmessage = ({ data }) => idle(()=>handle(data));
 
 function handle(data) {
     if (failed) return;
-    if (data.type === 'start') { start(data).catch(failure); return; }
+    if (data.type === 'watch') {channel={name:data.name,url:data.feed};if (started) void watch(channel.name,channel.url);return;}
+    if (data.type === 'start') { channel={name:data.watch,url:data.feed};start(data).catch(failure); return; }
     if (data.type === 'files') {deliverFiles(data);return;}
     if (!client) return;
     if (data.type === 'refresh') {refreshFile(data.name,data.file);return;}
@@ -431,6 +484,7 @@ function handle(data) {
         else if (data.type === 'lobbyDemo') client.lobby_demo(data.name);
         else if (data.type === 'paste') client.paste(data.text);
         else if (data.type === 'focus') client.focus(data.focused);
+        else if (data.type === 'interface') client.show_interface(data.value);
         else if (data.type === 'login') {
             const url = new URL(data.gateway);
             if (!['ws:','wss:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) throw new Error('Invalid gateway address');

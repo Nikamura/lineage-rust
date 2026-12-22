@@ -92,6 +92,13 @@ pub struct Runtime {
     windows_saved: Option<String>,
     console_mark: crate::ui_olympiad::ConsoleMark,
     pub online: bool,
+    pub spectating: bool,
+    /// A viewer sees the world and its names, and the windows only on request.
+    pub show_interface: bool,
+    /// Seconds until the camera may turn by itself again, after the viewer turned it.
+    pub camera_rest: f32,
+    camera_turn: f32,
+    camera_check: f32,
     pub disconnect_accepted: bool,
     pub leave_requested: bool,
     pub exit_requested: bool,
@@ -160,7 +167,7 @@ impl Runtime {
         let music_times=client.read_system_text("alaudio.int").map(|text|{let ini=killer_ui::ini::parse_ini(&text);crate::zone_music::MusicTimes::read(|section,key|ini.get(section,key).map(str::to_owned))}).unwrap_or_default();
         if let Err(error)=shared.collision.tile(&mut client,&killer_assets::tiles::tile_name(anchor.x,anchor.y),&level) {log::warn!("colisão do tile: {error}");}
         Ok(Self { layout,mobile:Default::default(),joystick:Default::default(),joystick_sent:None,surface_size:size,client,audio,audio_frame:None,audio_time:0.0,world,ui,orbit,ground,trace,tables,cache:{let mut cache=CharacterCache::default();cache.set_sound_config(sound_config);cache},items:Default::default(),fences:Default::default(),sound_bank:Default::default(),shakes:Default::default(),fade:Default::default(),fade_shown:false,effects:Default::default(),flying_classes:Default::default(),abnormal:Default::default(),shared,walk_warned:Default::default(),walk_state:Default::default(),marks:Default::default(),level,zones,neighbours,moving_trace:Default::default(),options,video:None,labels:Vec::new(),lights,display,
-            bank:TextureBank::new(),radar_toggle:false,binds,modern,context:egui::Context::default(),painter:egui_wgpu::Renderer::new(renderer.device(),format,Default::default()),chat:Vec::new(),crest_inbox:Default::default(),scale,tile:killer_assets::tiles::tile_name(anchor.x,anchor.y),online:spawn.is_some(),disconnect_accepted:false,leave_requested:false,exit_requested:false,keyboard_moving:false,walk_keys:Default::default(),keyboard_sent:None,turn_keys:0.0,cursor:None,hovered:None,loading_profile:[setup_ms,ground_ms-setup_ms,trace_ms-ground_ms,started.elapsed().as_secs_f64()*1000.0-trace_ms],profile:[0.0;4],profile_frames:0,load_worst:0.0,load_total:0.0,loads:0,inflight:Default::default(),banks_age:0.0,zone_music:Default::default(),music_zone:None,music_times,fishing_host:Default::default(),fishing_target:None,appendix:Default::default(),windows_age:0.0,unseen_age:0.0,windows_saved:None,console_mark:Default::default() })
+            bank:TextureBank::new(),radar_toggle:false,binds,modern,context:egui::Context::default(),painter:egui_wgpu::Renderer::new(renderer.device(),format,Default::default()),chat:Vec::new(),crest_inbox:Default::default(),scale,tile:killer_assets::tiles::tile_name(anchor.x,anchor.y),online:spawn.is_some(),spectating:false,show_interface:false,camera_rest:0.0,camera_turn:0.0,camera_check:0.0,disconnect_accepted:false,leave_requested:false,exit_requested:false,keyboard_moving:false,walk_keys:Default::default(),keyboard_sent:None,turn_keys:0.0,cursor:None,hovered:None,loading_profile:[setup_ms,ground_ms-setup_ms,trace_ms-ground_ms,started.elapsed().as_secs_f64()*1000.0-trace_ms],profile:[0.0;4],profile_frames:0,load_worst:0.0,load_total:0.0,loads:0,inflight:Default::default(),banks_age:0.0,zone_music:Default::default(),music_zone:None,music_times,fishing_host:Default::default(),fishing_target:None,appendix:Default::default(),windows_age:0.0,unseen_age:0.0,windows_saved:None,console_mark:Default::default() })
     }
 
     pub fn ground_diagnostic(&self) -> Option<serde_json::Value> {
@@ -697,7 +704,8 @@ impl Runtime {
         let before=self.walk_state.snapshot(&self.world);
         self.world.pawn_clipping=self.display.pawn_clipping;
         self.world.keep_min_frame_rate=self.options.keep_min_frame_rate;
-        self.world.teleport_fades=true;
+        // The fade forgets everyone at the end. A feed has already shown who is at the destination by then.
+        self.world.teleport_fades=!self.spectating;
         let held=self.binds.hold(dt);
         self.exec_engine_commands(held,killer_world::engine_input::InputAction::Hold,dt);
         if self.turn_keys!=0.0 && self.ui.movement_keys_enabled() {
@@ -738,14 +746,27 @@ impl Runtime {
         let extent=if self.orbit.settings.hit_check && !self.orbit.settings.volume_camera {0.1} else {0.0};
         let camera_spawned=self.fences.colliders(&self.world);
         let engine=std::cell::RefCell::new((&mut self.client,&mut self.shared.collision,&mut self.walk_warned));
-        self.orbit.collide(|from,to|{
+        let trace=|from,to|{
             let mut guard=engine.borrow_mut();
             let engine=&mut *guard;
             match crate::walk_world::camera_hit(&mut *engine.0,&mut *engine.1,&camera_views,&camera_spawned,from,to,extent) {
                 Ok(hit)=>hit,
                 Err(error)=>{if engine.2.insert(error.clone()) {log::warn!("colisão da câmera: {error}");}None}
             }
-        });
+        };
+        self.orbit.collide(trace);
+        if self.spectating {
+            self.camera_rest=(self.camera_rest-dt).max(0.0);
+            self.camera_check-=dt;
+            if self.camera_rest>0.0 {self.camera_turn=0.0;}
+            else if self.camera_check<=0.0 && self.camera_turn.abs()<0.05 {
+                self.camera_check=0.5;
+                self.camera_turn=self.orbit.clearer_turn(trace).unwrap_or(0.0);
+            }
+            let step=self.camera_turn*(dt*3.0).min(1.0);
+            self.camera_turn-=step;
+            self.orbit.turn(step);
+        }
         let unshaken = self.orbit.camera();
         self.shakes.measure(dt);
         for quake in self.world.effects.take_earthquakes() {
@@ -968,6 +989,7 @@ impl Runtime {
             renderer.clear_ui_external_texture(killer_ui::fishing::VIEWPORT_TEXTURE);
         }
         self.ui.desktop.raise_newly_shown();
+        if self.spectating {self.ui.keys.hidden=!self.show_interface;}
         let mut list = self.ui.frame(&self.world,&self.labels,&self.chat,target.as_ref(),&views);
         if let Some(layout)=self.layout {
             let anchor=self.world.targeted().and_then(|e| {
@@ -986,7 +1008,7 @@ impl Runtime {
             let mut bank=TextureBank::new();
             renderer.set_radar_meshes(&meshes,&mut BankSource {bank:&mut bank,catalog:self.client.catalog()});
         }
-        let steps=if self.ui.radar_visible(&self.world) {killer_render::radar::radar_steps(&views.radar,|mesh|renderer.radar_mesh_ready(mesh),&mut self.radar_toggle)} else {Vec::new()};
+        let steps=if self.ui.radar_visible(&self.world) && !self.ui.keys.hidden {killer_render::radar::radar_steps(&views.radar,|mesh|renderer.radar_mesh_ready(mesh),&mut self.radar_toggle)} else {Vec::new()};
         renderer.set_radar(steps);
         renderer.set_view_target(self.world.me.as_ref().map(|me|me.position));
         renderer.set_viewer(killer_render::renderer::Viewer {zone:self.neighbours.zone_at(camera.eye).unwrap_or_else(||{let zone=self.level.bsp_tree.zone_at(camera.eye.to_array());if usize::from(zone)<self.zones {zone}else{0}}),position:camera.eye,dt,veil:None});

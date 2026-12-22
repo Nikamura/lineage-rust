@@ -82,6 +82,7 @@ pub struct WebClient {
     ui_drag: bool,
     right_pressed_at: Option<killer_platform::time::Instant>,
     network: crate::network::Network,
+    show_interface: bool,
     validate: crate::pace::ValidatePacer,
     previous_time: Option<f32>,
     demo_crowd: (usize,bool),
@@ -272,6 +273,26 @@ impl WebClient {
         self.network.start_game().map_err(error)
     }
 
+    /// Clears the stage for the feed of somebody else's game, which arrives through `game_receive`.
+    pub fn spectate(&mut self) {
+        self.network.spectate();
+        self.entry_events.clear();
+        self.pending_world=None;
+        self.pending_events.clear();
+        self.validate=Default::default();
+        if let Some(mut runtime)=self.runtime.take() {
+            runtime.audio.stop();
+            self.parked_audio=Some(runtime.audio);
+            self.renderer.clear();
+            self.renderer.clear_ui();
+        }
+    }
+
+    pub fn show_interface(&mut self,show: bool) {
+        self.show_interface=show;
+        if let Some(runtime)=&mut self.runtime {runtime.show_interface=show;}
+    }
+
     pub fn preview_character(&mut self,slot: usize) {
         if let Some(lobby)=&mut self.lobby {lobby.lobby.select(slot);}
     }
@@ -333,6 +354,9 @@ impl WebClient {
                 self.load_world(&tile,Some((spawn,info.heading)),None,None)?;
             }
             if let Some(runtime)=&mut self.runtime {
+                runtime.spectating=self.network.spectating;
+                runtime.world.spectating=self.network.spectating;
+                runtime.show_interface=self.show_interface;
                 for pending in self.entry_events.take() {runtime.apply(&pending,&mut self.renderer).map_err(error)?;}
                 let entering=runtime.world.me.is_none();
                 let teleported=matches!(&event,killer_world::session::SessionEvent::World(killer_world::WorldEvent::TeleportToLocation(value)) if runtime.world.me.as_ref().is_some_and(|me|me.object_id==value.target_id));
@@ -487,7 +511,7 @@ impl WebClient {
             free_camera: FreeCamera { position: Vec3::new(81000.0,146000.0,-2200.0), yaw: direction.y.atan2(direction.x), pitch: direction.z.asin() },
             movement: Movement::default(),
             touch_input: Default::default(), runtime: None, lobby:None, lobby_ui, boot_lobby:crate::lobby::Lobby::new(Default::default()), lobby_ui_enabled:true, lobby_shift:false, lobby_actions:Vec::new(), table_cache:Default::default(), audio_enabled:false, parked_audio:None, entry_events:Default::default(), loading_stats:String::new(), background_loading:false, pending_world:None, loading_art:false, progress:None, pending_events:Vec::new(), render_ms:0.0,hud_ms:0.0,render_frames:0,scale: scale.max(0.1), click: Default::default(), ui_drag: false, right_pressed_at: None,
-            network: Default::default(),
+            show_interface:false,network: Default::default(),
             validate: Default::default(),
             camera: Camera { eye: Vec3::new(81000.0,146000.0,-2200.0), target: Vec3::new(83400.0,148000.0,-3400.0),
                 fov_x_deg: 60.0, near: 10.0, far: 60000.0 }, previous_time: None, demo_crowd: (0,false) })
@@ -684,8 +708,10 @@ impl WebClient {
     pub fn movement(&mut self, forward: bool, back: bool, left: bool, right: bool, fast: bool, turn_left: bool, turn_right: bool) {
         self.movement = Movement { forward, back, left, right, fast };
         if let Some(runtime)=&mut self.runtime {
-            runtime.keyboard_moving=(forward || back || left || right) && runtime.ui.movement_keys_enabled();
-            runtime.walk_keys=self.movement;
+            if !runtime.spectating {
+                runtime.keyboard_moving=(forward || back || left || right) && runtime.ui.movement_keys_enabled();
+                runtime.walk_keys=self.movement;
+            }
             runtime.turn_keys=f32::from(u8::from(turn_right))-f32::from(u8::from(turn_left));
         }
     }
@@ -702,6 +728,10 @@ impl WebClient {
             if kind == "move" && buttons != 0 {self.free_camera.look(dx,dy);}
             return;
         };
+        if runtime.spectating {
+            if kind=="move" && buttons & 3 != 0 {runtime.camera_rest=10.0;runtime.orbit.drag(dx,dy);}
+            return;
+        }
         if kind=="leave" {runtime.cursor=None;return;}
         runtime.cursor=Some((x,y));
         match kind {
@@ -756,7 +786,7 @@ impl WebClient {
             return;
         }
         if self.runtime.is_none() && self.lobby_ui_enabled {self.lobby_ui.input.wheel(ticks);return;}
-        if let Some(runtime) = &mut self.runtime && !runtime.ui.wheel_over(x,y,ticks,&runtime.chat) {
+        if let Some(runtime) = &mut self.runtime && (runtime.spectating || !runtime.ui.wheel_over(x,y,ticks,&runtime.chat)) {
             runtime.orbit.wheel(ticks,runtime.world.me.as_ref().map(|me|me.collision_radius));
             if let Some(command)=runtime.ui.tutorial.fire(killer_ui::tutorial::EVENT_ZOOM) {runtime.ui.keys.send(command);}
         }
@@ -771,6 +801,7 @@ impl WebClient {
         }
         if self.runtime.is_none() && self.lobby_ui_enabled {self.lobby_ui.input.keyboard(text,vk,alt,pressed,repeat);return;}
         let Some(runtime) = &mut self.runtime else {return};
+        if runtime.spectating {return;}
         runtime.ui.keys.alt=alt;
         if vk==0x11 {runtime.ui.keys.ctrl=pressed;}
         if vk==0x10 {runtime.ui.keys.shift=pressed;runtime.ui.shift_changed(pressed);}

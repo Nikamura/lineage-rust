@@ -16,6 +16,8 @@ pub struct Network {
     pub outgoing: Vec<Vec<u8>>,
     pub entered: bool,
     pub disconnect_pending: bool,
+    /// Watching somebody else play (`Game::replaying`).
+    pub spectating: bool,
 }
 
 impl Network {
@@ -23,6 +25,10 @@ impl Network {
         let login=Login::new(&account,password)?;
         *self=Self {login:Some(login),account,..Default::default()};
         Ok(())
+    }
+
+    pub fn spectate(&mut self) {
+        *self=Self {game:Some(Game::replaying(crate::protocol::chronicle())),spectating:true,..Default::default()};
     }
 
     pub fn login_receive(&mut self,bytes: &[u8]) -> Result<Value,String> {

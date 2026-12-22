@@ -21,6 +21,9 @@ export const WORLD_STAGES=[
     {key:'world-runtime',label:'Building the world and interface'},
 ];
 
+// A spectator goes straight into somebody else's world.
+export const WATCH_STAGES=[...LOBBY_STAGES.slice(0,4),{key:'tune',label:'Tuning in'},...WORLD_STAGES];
+
 export class LoadingModel {
     constructor(stages,now=()=>performance.now()) {
         this.stages=stages.map(stage=>({...stage,state:'waiting',startedAt:null,ms:null,detail:''}));
