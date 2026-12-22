@@ -17,7 +17,9 @@ pub mod config;
 
 pub use types::{AudioVolumes, SourceIdentity};
 pub use state::{AudioConfigReader, AudioFrame, InitConfig};
-use state::{SourceGain, native_clamp, nonspatial_priority};
+use state::{FadeKind, SourceGain, native_clamp, nonspatial_priority};
+use killer_platform::deferred_io::{self, Ticket};
+use std::path::{Path, PathBuf};
 
 pub struct Voice {
     id: u32,
@@ -26,6 +28,13 @@ pub struct Voice {
     priority: f32,
     output: f32,
     spatial: Option<(Vec3,(f32,f32))>,
+}
+
+/// Music whose file is still on its way. Its voice has a channel already, but starts only when the file is there.
+struct Arriving {
+    id: u32,
+    path: PathBuf,
+    missing: Ticket,
 }
 
 #[derive(Clone,Copy,Debug,PartialEq)]
@@ -49,6 +58,7 @@ pub struct Audio {
     intro_started: bool,
     pub config: InitConfig,
     sources: Vec<Option<Voice>>,
+    arriving: Vec<Arriving>,
     commands: Vec<Command>,
     next: u32,
     available: bool,
@@ -60,7 +70,7 @@ pub struct Audio {
 
 impl Audio {
     pub fn new(config: InitConfig, channels: i32) -> Self {
-        Self {console:None,intro_started:false,config,sources:(0..channels.clamp(0,32)).map(|_|None).collect(),commands:Vec::new(),next:0,available:false,previous_time:0.0,listener:Vec3::ZERO,spatial_config:None,controller:music_state::MusicController::Lineage {field_a34:0,flags_a38:0}}
+        Self {console:None,intro_started:false,config,sources:(0..channels.clamp(0,32)).map(|_|None).collect(),arriving:Vec::new(),commands:Vec::new(),next:0,available:false,previous_time:0.0,listener:Vec3::ZERO,spatial_config:None,controller:music_state::MusicController::Lineage {field_a34:0,flags_a38:0}}
     }
 
     pub fn inherit(&mut self, mut previous: Self, reset_lobby: bool) {
@@ -104,11 +114,9 @@ impl Audio {
     }
 
     pub fn music(&mut self, root: &std::path::Path, request: music_state::LobbyMusicRequest<'_>, frame: AudioFrame) -> Result<i32,AudioError> {
-        use std::io::Read;
         if !self.available || self.config.volumes.music<=0.0 || request.name.is_empty() {return Ok(0);}
         let path=root.join(if request.voice!=0 {"Voice"}else{"Music"}).join(format!("{}.ogg",request.name));
-        let mut encoded=Vec::new();
-        ogg::ClientOggReader::new(killer_platform::fs::File::open(path)?)?.read_to_end(&mut encoded)?;
+        let encoded=read_music(&path)?;
         if self.sources.iter().flatten().filter(|voice|voice.identity.flags&4!=0).count()>=8 {return Ok(0);}
         let mut gain=SourceGain::new(native_clamp(self.config.volumes.music,0.0,1.0),request.fade);
         let priority=nonspatial_priority(frame,1000.0,gain.base,0x1c);
@@ -120,8 +128,24 @@ impl Audio {
         let output=gain.initial_gain();
         gain.play_music_adjustment(request.volume);
         self.sources[index]=Some(Voice {id,identity:SourceIdentity {flags,actor:None,sound:Some(u64::from(id))},gain,priority,output,spatial:None});
-        self.commands.push(Command::Play {id,encoded,gain:output,spatial:None,looping:request.looping!=0,stream:true});
+        match encoded {
+            Ok(encoded)=>self.commands.push(Command::Play {id,encoded,gain:output,spatial:None,looping:request.looping!=0,stream:true}),
+            Err(missing)=>self.arriving.push(Arriving {id,path,missing}),
+        }
         Ok(index as i32+1)
+    }
+
+    fn start_arrived_music(&mut self) {
+        for mut music in std::mem::take(&mut self.arriving) {
+            // Nobody waits any longer for one that was stopped or is fading out.
+            let Some(voice)=self.sources.iter().flatten().find(|voice|voice.id==music.id && voice.gain.fade!=FadeKind::Out) else {continue;};
+            if !deferred_io::ready(&music.missing) {self.arriving.push(music);continue;}
+            match read_music(&music.path) {
+                Ok(Ok(encoded))=>self.commands.push(Command::Play {id:music.id,encoded,gain:voice.output,spatial:None,looping:voice.identity.flags&0x80!=0,stream:true}),
+                Ok(Err(missing))=>{music.missing=missing;self.arriving.push(music);}
+                Err(error)=>{log::warn!("áudio: música {}: {error}",music.path.display());self.ended(music.id);}
+            }
+        }
     }
 
     pub fn available(&self) -> bool {self.available}
@@ -246,10 +270,13 @@ impl Audio {
     pub fn update(&mut self,frame: Option<AudioFrame>) {
         let Some(frame)=frame else {return;};
         if self.config.volumes.ui_values().iter().all(|value|*value<=0.0) {return;}
+        self.start_arrived_music();
         let delta=state::update_delta(frame.time,self.previous_time);
         self.previous_time=frame.time;
         for slot in &mut self.sources {
             let Some(voice)=slot else {continue;};
+            // A fade-in begins with the music.
+            if voice.gain.fade!=FadeKind::Out && self.arriving.iter().any(|music|music.id==voice.id) {continue;}
             match voice.gain.update(delta,state::channel_gain(voice.identity,self.config.volumes),voice.spatial.map(|(_,attenuation)|attenuation)) {
                 Some(value) if value!=voice.output => {
                     voice.output=value;
@@ -296,6 +323,17 @@ impl Audio {
     }
 }
 
+/// Doesn't wait for a file that has to be downloaded first: the ticket tells when to try again.
+fn read_music(path: &Path) -> std::io::Result<Result<Vec<u8>,Ticket>> {
+    use std::io::Read;
+    let file=match deferred_io::attempt(||killer_platform::fs::read(path)) {
+        Ok(file)=>file?,
+        Err(missing)=>{deferred_io::dispatch();return Ok(Err(missing));}
+    };
+    let mut encoded=Vec::with_capacity(file.len());
+    ogg::ClientOggReader::new(std::io::Cursor::new(file))?.read_to_end(&mut encoded)?;
+    Ok(Ok(encoded))
+}
 
 struct MusicBackend<'a> {
     audio: &'a mut Audio,
@@ -494,6 +532,45 @@ mod tests {
         assert_eq!(audio.sources.iter().flatten().count(),1);
         assert!(audio.sources.iter().flatten().all(|voice|voice.id==33));
         assert!(!audio.drain().iter().any(|command|matches!(command,Command::Stop(33))));
+    }
+
+    #[test]
+    fn music_that_had_to_be_downloaded_starts_when_it_is_there_unless_it_was_stopped() {
+        let root=std::env::temp_dir().join(format!("killer-music-{}",std::process::id()));
+        std::fs::create_dir_all(root.join("Music")).unwrap();
+        std::fs::write(root.join("Music/song.ogg"),b"song").unwrap();
+        let at=|time|Some(AudioFrame {time,..frame()});
+        let waiting=|file: &str| {
+            let mut audio=audio(32);
+            audio.config.volumes.music=0.8;
+            assert_eq!(audio.music(&root,music_state::LobbyMusicRequest {name:"song",fade:1.5,looping:1,voice:0,volume:1.0,force:0},frame()).unwrap(),1);
+            assert_eq!(audio.drain().len(),1);
+            audio.arriving.push(Arriving {id:1,path:root.join("Music").join(file),missing:Default::default()});
+            audio
+        };
+        let mut audio=waiting("song.ogg");
+        audio.update(at(0.5));
+        let commands=audio.drain();
+        assert!(matches!(&commands[..],[Command::Play {id:1,encoded,gain:0.0,looping:true,stream:true,spatial:None},Command::Gain {id:1,..}] if encoded==b"song"));
+        audio.update(at(1.0));
+        assert!(matches!(&audio.drain()[..],[Command::Gain {id:1,..}]));
+
+        let mut audio=waiting("song.ogg");
+        audio.stop();
+        audio.drain();
+        audio.update(at(0.5));
+        assert!(audio.drain().is_empty() && audio.arriving.is_empty());
+
+        let mut audio=waiting("song.ogg");
+        audio.sources[0].as_mut().unwrap().gain.stop(0.6);
+        for time in [0.5,1.0] {audio.update(at(time));}
+        assert!(audio.drain().iter().all(|command|!matches!(command,Command::Play {..})));
+        assert!(audio.sources[0].is_none());
+
+        let mut audio=waiting("nothing.ogg");
+        audio.update(at(0.5));
+        assert!(audio.drain().is_empty() && audio.sources[0].is_none());
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
