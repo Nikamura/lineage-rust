@@ -45,6 +45,7 @@ const NAMES: &[&str] = &[
     "L2GameEvent",
     "EventID",
     "EventCmd",
+    "bDeleteMe",
 ];
 
 fn name(text: &str) -> i32 {
@@ -112,6 +113,10 @@ fn map() -> Vec<u8> {
 }
 
 fn map_with_mesh(mesh: i32) -> Vec<u8> {
+    map_with(mesh, false)
+}
+
+fn map_with(mesh: i32, deleted: bool) -> Vec<u8> {
     let level = |out: &mut Vec<u8>| property(out, "Level", 5, None, &compacts(&[LEVEL_INFO]));
     let mut objects: Vec<(i32, &str, Vec<u8>)> = Vec::new();
 
@@ -127,6 +132,7 @@ fn map_with_mesh(mesh: i32) -> Vec<u8> {
     property(&mut tree, "StaticMesh", 5, None, &compacts(&[mesh]));
     property(&mut tree, "Group", 6, None, &compacts(&[name("None,7thLobby")]));
     flag(&mut tree, "bSunAffect", true);
+    flag(&mut tree, "bDeleteMe", deleted);
     let mut events = Vec::new();
     compact(3, &mut events);
     property(&mut events, "EventID", 2, None, &ints(&[2_418_001]));
@@ -157,6 +163,7 @@ fn map_with_mesh(mesh: i32) -> Vec<u8> {
     property(&mut lamp, "LightHue", 1, None, &[26]);
     property(&mut lamp, "EmitterLightType", 1, None, &[2]);
     flag(&mut lamp, "bTimeLight", true);
+    flag(&mut lamp, "bDeleteMe", deleted);
     objects.push((-13, "Lamp", lamp));
 
     let mut point = Vec::new();
@@ -234,6 +241,16 @@ fn level_context_qualifies_exports_and_preserves_imports_and_null() {
         let tree = level.actors.iter().find(|actor| actor.name == "Tree").unwrap();
         assert_eq!(tree.static_mesh.as_deref(), expected);
     }
+}
+
+#[test]
+fn actors_deleted_in_the_editor_stay_out_of_the_level() {
+    let file = map_with(TREE_MESH, true);
+    let package = Package::parse(&file).unwrap();
+    let level = read_level(&package, &file).unwrap();
+    let names: Vec<_> = level.actors.iter().map(|actor| actor.name.as_str()).collect();
+    assert_eq!(names, ["LevelInfo0", "Scene", "Point"]);
+    assert!(level.lights.is_empty());
 }
 
 #[test]

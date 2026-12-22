@@ -225,6 +225,10 @@ pub fn read_level_in(package: &Package, file: &[u8], package_name: Option<&str>)
         if find(&properties, "Level").is_none() {
             continue;
         }
+        // Deleted in the editor but still exported: missing from the `Actors` list the engine loads.
+        if find(&properties, "bDeleteMe").and_then(Property::bool).unwrap_or(false) {
+            continue;
+        }
         let actor = actor(package, file, index, &properties, package_name)?;
         if actor.class.eq_ignore_ascii_case("LevelInfo") {
             level.detail_mode = find(&properties, "DetailMode").and_then(Property::byte).unwrap_or(2);
