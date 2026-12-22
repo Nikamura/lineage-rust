@@ -31,6 +31,8 @@ pub use std::fs;
 
 #[cfg(target_arch = "wasm32")]
 pub mod fs;
+#[cfg(any(target_arch = "wasm32", test))]
+mod chunks;
 
 pub fn is_dir(path: &std::path::Path) -> bool {
     #[cfg(not(target_arch = "wasm32"))]

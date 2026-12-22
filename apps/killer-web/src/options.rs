@@ -11,6 +11,15 @@ use killer_ui::option_video_apply::{ConfigValue,ResolutionParams,ResolutionReque
 use killer_ui::window::WindowId;
 use killer_world::World;
 
+/// How far away people are drawn while a minimum frame rate is kept, which is what the game's option file starts with. The
+/// original's 0.7 hides up to 60 % of the shops in Giran's square from a player in its corner. Drawing them all costs this
+/// client little.
+const MIN_FRAME_RATE_PAWN_CLIPPING: f32 = 1.5;
+
+fn pawn_clipping(settings: &VideoSettings) -> f32 {
+    if settings.keep_min_frame_rate!=0 {MIN_FRAME_RATE_PAWN_CLIPPING}else{settings.pawn_clipping}
+}
+
 pub struct CanvasDisplay {
     pub params: ResolutionParams,
 }
@@ -135,6 +144,7 @@ impl Runtime {
         renderer.set_antialiasing(adapter,if post.active(){0}else{settings.antialiasing})?;
         renderer.set_postprocess(post)?;
         video.runtime.apply_render_state(renderer,&mut self.options);
+        self.display.pawn_clipping=pawn_clipping(video.runtime.settings());
         self.video=Some(video);
         Ok(())
     }
@@ -181,7 +191,7 @@ impl Runtime {
                 renderer.replace_decorations(name,&draws,&mut BankSource {bank:&mut bank,catalog:self.client.catalog()});
             }
         }
-        self.display.pawn_clipping=if next.settings.keep_min_frame_rate!=0 {f32::from_bits(0x3f333333)}else{next.settings.pawn_clipping};
+        self.display.pawn_clipping=pawn_clipping(&next.settings);
         self.display.render_limit=next.actor_count.max(0) as usize;
         let post=killer_render::postprocess::PostProcessSettings::read(next.settings.post_process_type,next.settings.keep_min_frame_rate!=0,&video.env);
         renderer.set_postprocess(post)?;

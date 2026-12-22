@@ -2255,6 +2255,29 @@ impl CharacterCache {
         !self.pending.is_empty() || !self.wanted.is_empty()
     }
 
+    /// Asks for the looks of the people nearest to `viewer` that the camera hasn't shown yet, so that nobody is missing when
+    /// it turns their way. Whoever is in view goes first: this does nothing while a look is on its way.
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub fn want_unseen(&mut self, world: &World, drawn: &HashSet<i32>, viewer: Vec3, limit: usize) {
+        if self.has_pending() {
+            return;
+        }
+        let mut unseen: Vec<(f32, AppearanceKey)> = world
+            .entities
+            .values()
+            .filter(|entity| drawn.contains(&entity.object_id))
+            .filter_map(|entity| Some((entity.position.distance_squared(viewer), entity_key(entity)?)))
+            .filter(|(_, key)| !self.loaded.contains_key(key) && !self.failed.contains(key))
+            .collect();
+        unseen.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for (_, key) in unseen {
+            if self.wanted.len() >= limit {
+                break;
+            }
+            self.want(key);
+        }
+    }
+
     pub fn retry_pending(&mut self) -> Vec<AppearanceKey> {
         let mut retried = Vec::new();
         for key in std::mem::take(&mut self.pending) {
@@ -6301,6 +6324,29 @@ mod tests {
         cache.want(npc_key(3));
         assert_eq!(cache.take_wanted(1), [npc_key(1)]);
         assert_eq!(cache.take_wanted(2), [npc_key(2), npc_key(3)]);
+    }
+
+    #[test]
+    fn people_behind_the_camera_are_loaded_once_nobody_in_view_is_waiting() {
+        let mut cache = CharacterCache::default();
+        let mut world = World::default();
+        for (id, x) in [(1, 300.0), (2, 100.0), (3, 200.0), (4, 100.0), (5, 50.0), (6, 10.0)] {
+            // The people 2 and 4 look the same.
+            let npc_id = if id == 4 { 2 } else { id };
+            let mut npc = entity(EntityKind::Npc { npc_id, rhand: 0, chest: 0, lhand: 0, attackable: false }, Vec3::new(x, 0.0, 0.0));
+            npc.object_id = id;
+            world.entities.insert(id, npc);
+        }
+        let in_range = HashSet::from([1, 2, 3, 4, 5]);
+        cache.fail(npc_key(5));
+        cache.want_unseen(&world, &in_range, Vec3::ZERO, 2);
+        assert_eq!(cache.take_wanted(usize::MAX), [npc_key(2), npc_key(3)], "the nearest two that can be loaded and are in range");
+        cache.want_unseen(&world, &in_range, Vec3::ZERO, 2);
+        assert!(cache.take_wanted(usize::MAX).is_empty(), "those two are still on their way");
+        cache.insert(npc_key(2), synthetic_character(0));
+        cache.insert(npc_key(3), synthetic_character(0));
+        cache.want_unseen(&world, &in_range, Vec3::ZERO, 2);
+        assert_eq!(cache.take_wanted(usize::MAX), [npc_key(1)]);
     }
 
     fn bone_z(mesh: &CharacterMesh, palette: &[Mat4], name: &str) -> f32 {

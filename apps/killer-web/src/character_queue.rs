@@ -31,7 +31,8 @@ impl CharacterQueue {
         let mut times = LoadTimes::default();
         let started = Instant::now();
         let mut waiting = Vec::new();
-        let queued = std::mem::take(&mut self.inflight);
+        // The look of people who have all left would take up a place that somebody here is waiting for.
+        let queued: Vec<_> = std::mem::take(&mut self.inflight).into_iter().filter(|(key, _)| cache.is_pending(*key)).collect();
         let fresh = cache.take_wanted(INFLIGHT.saturating_sub(queued.len()));
         for (key, ticket) in queued.into_iter().chain(fresh.into_iter().map(|key| (key, Default::default()))) {
             if started.elapsed().as_secs_f64() * 1000.0 >= BUDGET_MS || !deferred_io::ready(&ticket) {

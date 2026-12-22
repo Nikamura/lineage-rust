@@ -1,5 +1,6 @@
+use crate::chunks::{Chunks, Piece};
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -22,49 +23,29 @@ struct Remote {
     size: u64,
 }
 
-#[derive(Default)]
-struct Chunks {
-    map: HashMap<(Rc<str>, u64), Rc<Vec<u8>>>,
-    order: VecDeque<(Rc<str>, u64)>,
-    bytes: usize,
-}
-
-impl Chunks {
-    fn insert(&mut self, key: (Rc<str>, u64), data: Rc<Vec<u8>>) {
-        self.bytes += data.len();
-        self.order.push_back(key.clone());
-        self.map.insert(key, data);
-        while self.bytes > CACHE_LIMIT {
-            let Some(old) = self.order.pop_front() else { break };
-            if let Some(data) = self.map.remove(&old) { self.bytes -= data.len(); }
-        }
-    }
-}
-
 thread_local! {
     static OPENED: RefCell<BTreeSet<String>> = const { RefCell::new(BTreeSet::new()) };
     static STALE: RefCell<BTreeSet<String>> = const { RefCell::new(BTreeSet::new()) };
     static FILES: RefCell<BTreeMap<String, Entry>> = const { RefCell::new(BTreeMap::new()) };
-    static CHUNKS: RefCell<Chunks> = RefCell::new(Chunks::default());
+    static CHUNKS: RefCell<Chunks> = RefCell::new(Chunks::new(CACHE_LIMIT));
     static LAST: RefCell<HashMap<Rc<str>, u64>> = RefCell::new(HashMap::new());
     static STATS: Cell<(u64, u64, f64)> = const { Cell::new((0, 0, 0.0)) };
     static DEFERRED: Cell<bool> = const { Cell::new(false) };
     static BLOCKED: Cell<bool> = const { Cell::new(false) };
     static WANTED: RefCell<Vec<(Origin, u64)>> = const { RefCell::new(Vec::new()) };
-    static PENDING: RefCell<std::collections::HashSet<(Rc<str>, u64)>> = RefCell::new(std::collections::HashSet::new());
-    static BROKEN: RefCell<HashMap<(Rc<str>, u64), String>> = RefCell::new(HashMap::new());
-    static MISSING: RefCell<Vec<(Rc<str>, u64)>> = const { RefCell::new(Vec::new()) };
+    static PENDING: RefCell<HashSet<Piece>> = RefCell::new(HashSet::new());
+    static BROKEN: RefCell<HashMap<Piece, String>> = RefCell::new(HashMap::new());
+    static MISSING: RefCell<Vec<Piece>> = const { RefCell::new(Vec::new()) };
 }
 
-#[derive(Default)]
-pub struct Ticket(Vec<(Rc<str>, u64)>);
+pub use crate::chunks::Ticket;
 
 pub fn take_ticket() -> Ticket {
     Ticket(MISSING.with(|missing| std::mem::take(&mut *missing.borrow_mut())))
 }
 
 pub fn ready(ticket: &Ticket) -> bool {
-    ticket.0.iter().all(|key| CHUNKS.with(|chunks| chunks.borrow().map.contains_key(key)) || BROKEN.with(|broken| broken.borrow().contains_key(key)))
+    PENDING.with(|pending| ticket.ready(&pending.borrow()))
 }
 
 const SPAN: u64 = 8;
@@ -115,7 +96,7 @@ fn read_cached(origin: &Origin, position: u64, buffer: &mut [u8]) -> io::Result<
         if let Some(reason) = BROKEN.with(|broken| broken.borrow().get(&key).cloned()) {
             return Err(io::Error::other(reason));
         }
-        if CHUNKS.with(|chunks| chunks.borrow().map.contains_key(&key)) {
+        if CHUNKS.with(|chunks| chunks.borrow().contains(&key)) {
             continue;
         }
         missing = true;
@@ -131,7 +112,7 @@ fn read_cached(origin: &Origin, position: u64, buffer: &mut [u8]) -> io::Result<
     let mut done = 0;
     while done < buffer.len() {
         let at = position + done as u64;
-        let data = CHUNKS.with(|chunks| chunks.borrow().map.get(&(id.clone(), at / CHUNK)).cloned()).ok_or(io::ErrorKind::WouldBlock)?;
+        let data = CHUNKS.with(|chunks| chunks.borrow_mut().get(&(id.clone(), at / CHUNK))).ok_or(io::ErrorKind::WouldBlock)?;
         let offset = (at % CHUNK) as usize;
         let take = data.len().saturating_sub(offset).min(buffer.len() - done);
         if take == 0 {
@@ -159,7 +140,7 @@ pub fn want_edges(file: &File) {
     let edges = (0..EDGE.min(total)).chain(total.saturating_sub(EDGE)..total);
     for index in edges {
         let key = (id.clone(), index);
-        let known = CHUNKS.with(|chunks| chunks.borrow().map.contains_key(&key)) || PENDING.with(|pending| pending.borrow().contains(&key)) || BROKEN.with(|broken| broken.borrow().contains_key(&key));
+        let known = CHUNKS.with(|chunks| chunks.borrow().contains(&key)) || PENDING.with(|pending| pending.borrow().contains(&key)) || BROKEN.with(|broken| broken.borrow().contains_key(&key));
         if !known {
             WANTED.with(|wanted| wanted.borrow_mut().push((origin.clone(), index)));
         }
@@ -310,7 +291,7 @@ fn fetch_range(remote: &Remote, start: u64, end: u64) -> io::Result<Vec<u8>> {
 
 fn chunk(remote: &Remote, index: u64) -> io::Result<Rc<Vec<u8>>> {
     let key = (remote.url.clone(), index);
-    if let Some(data) = CHUNKS.with(|chunks| chunks.borrow().map.get(&key).cloned()) { return Ok(data); }
+    if let Some(data) = CHUNKS.with(|chunks| chunks.borrow_mut().get(&key)) { return Ok(data); }
     let total = remote.size.div_ceil(CHUNK);
     let sequential = index > 0 && LAST.with(|last| last.borrow().get(&remote.url) == Some(&(index - 1)));
     let last = (index + if sequential { READAHEAD } else { 1 }).min(total) - 1;
@@ -348,8 +329,8 @@ fn read_blob(blob: &web_sys::Blob, path: Option<&str>, start: u64, buffer: &mut 
 /// Each synchronous read of a local file costs over a millisecond whatever its size, and package
 /// indexes are read a few kilobytes at a time, so small reads come from whole cached chunks.
 fn local_chunk(blob: &web_sys::Blob, path: &str, index: u64) -> io::Result<Rc<Vec<u8>>> {
-    let key: (Rc<str>, u64) = (path.into(), index);
-    if let Some(data) = CHUNKS.with(|chunks| chunks.borrow().map.get(&key).cloned()) { return Ok(data); }
+    let key: Piece = (path.into(), index);
+    if let Some(data) = CHUNKS.with(|chunks| chunks.borrow_mut().get(&key)) { return Ok(data); }
     let start = index * CHUNK;
     let mut data = vec![0; (blob.size() as u64 - start).min(CHUNK) as usize];
     read_blob(blob, Some(path), start, &mut data)?;
@@ -532,14 +513,7 @@ pub fn refresh(relative: &str, file: &wasm_bindgen::JsValue) -> bool {
         let local = matches!(&*entry, Entry::Local(_));
         if local {
             *entry = Entry::Local(file);
-            CHUNKS.with(|chunks| {
-                let mut chunks = chunks.borrow_mut();
-                let stale: Vec<_> = chunks.map.keys().filter(|(id, _)| **id == *path).cloned().collect();
-                for key in stale {
-                    if let Some(data) = chunks.map.remove(&key) { chunks.bytes -= data.len(); }
-                }
-                chunks.order.retain(|(id, _)| **id != *path);
-            });
+            CHUNKS.with(|chunks| chunks.borrow_mut().forget(&path));
             BROKEN.with(|broken| broken.borrow_mut().retain(|(id, _), _| **id != *path));
         }
         local
