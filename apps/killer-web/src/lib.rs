@@ -194,6 +194,7 @@ pub mod ui_video;
 pub mod ui_option_apply;
 #[path = "../../killer/src/ui_option_config.rs"]
 pub mod ui_option_config;
+pub mod computer_options;
 #[cfg(target_arch = "wasm32")]
 #[path = "../../killer/src/saved_login.rs"]
 pub mod saved_login;

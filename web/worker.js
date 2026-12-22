@@ -221,6 +221,14 @@ async function compiled(url) {
     catch {return null;}
 }
 
+// The game's option file starts everybody with the blurriest textures. A phone keeps them, for its memory and battery, and so
+// does a game folder the player opened, which holds their own options.
+function startingOptions(data) {
+    if (!data.trusted || data.streaming || mobileView) return;
+    try {client.start_sharp();}
+    catch (error) {console.warn('Starting options:',error.message || error);}
+}
+
 // The engine starts while the page is still downloading the game files, which arrive in a later message.
 async function start(data) {
     const version=new URL(import.meta.url).searchParams.get('v') || 'lobby-1';
@@ -260,6 +268,7 @@ async function start(data) {
         try {postMessage({type:'gameCursors',resources:client.game_cursors()});}
         catch (error) {postMessage({type:'warning',text:`Cursor: ${error.message || error}`});}
         setMounted(data.files);
+        startingOptions(data);
         preparationArgs=[version,status,stats=>{postMessage({...stats,type:'preparationStats'});preloadTables(stats);},Boolean(data.trusted),module];
         // A prepared map is itself a disk-backed File from a second
         // worker. In streaming mode build it directly in the engine.

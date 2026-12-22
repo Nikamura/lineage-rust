@@ -207,3 +207,22 @@ test('the game files can arrive after the engine started',async()=>{
     run('client=undefined;onmessage({data:{type:"files",files:[],gateway:"wss://x/gw"}});');
     assert.equal((await run('delivered')).gateway,'wss://x/gw');
 });
+
+test('only a computer with our game files starts with sharp textures',()=>{
+    const {state,run}=worker();
+    run(`
+        state.sharp=[];
+        const start=(name,data,view)=>{client.start_sharp=()=>{state.sharp.push(name);};mobileView=view;startingOptions(data);};
+        start('computer',{trusted:true,streaming:false});
+        start('touch controls',{trusted:true,streaming:false},[3,0,0,0,0]);
+        start('streaming',{trusted:true,streaming:true});
+        start('own folder',{trusted:false,streaming:false});
+    `);
+    assert.deepEqual(Array.from(state.sharp),['computer']);
+});
+
+test('the game starts even if its options cannot be changed',()=>{
+    const {run}=worker();
+    run(`console.warn=()=>{};client.start_sharp=()=>{throw new Error('no option.ini');};startingOptions({trusted:true,streaming:false});`);
+    assert.equal(run('failed'),false);
+});

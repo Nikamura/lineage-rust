@@ -11,10 +11,9 @@ use killer_ui::option_video_apply::{ConfigValue,ResolutionParams,ResolutionReque
 use killer_ui::window::WindowId;
 use killer_world::World;
 
-/// How far away people are drawn while a minimum frame rate is kept, which is what the game's option file starts with. The
-/// original's 0.7 hides up to 60 % of the shops in Giran's square from a player in its corner. Drawing them all costs this
-/// client little.
-const MIN_FRAME_RATE_PAWN_CLIPPING: f32 = 1.5;
+/// How far away people are drawn while a minimum frame rate is kept. The original's 0.7 hides up to 60 % of the shops in
+/// Giran's square from a player in its corner. Drawing them all costs this client little.
+const MIN_FRAME_RATE_PAWN_CLIPPING: f32 = crate::computer_options::PAWN_CLIPPING;
 
 fn pawn_clipping(settings: &VideoSettings) -> f32 {
     if settings.keep_min_frame_rate!=0 {MIN_FRAME_RATE_PAWN_CLIPPING}else{settings.pawn_clipping}

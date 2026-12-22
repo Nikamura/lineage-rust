@@ -523,6 +523,16 @@ impl WebClient {
         Ok(count)
     }
 
+    /// Gives this browser the options a computer starts with, once.
+    pub fn start_sharp(&mut self) -> Result<(), JsValue> {
+        let mut client = killer_assets::client::Client::open(std::path::Path::new("/client")).map_err(error)?;
+        let saved = client.read_system_text("option.ini").map_err(error)?;
+        if let Some(text) = crate::computer_options::for_a_computer(&saved) {
+            client.write_system_text("option.ini", &text).map_err(error)?;
+        }
+        Ok(())
+    }
+
     pub fn set_progress(&mut self, callback: js_sys::Function) { self.progress = Some(callback); }
 
     pub fn loading_image(&self) -> Result<Vec<u8>, JsValue> {
