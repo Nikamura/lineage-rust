@@ -33,11 +33,18 @@ pub fn prepare_world(files: &js_sys::Array, settings: &str, tile: &str, scene_si
     phase("scene")?;
     let scene = killer_assets::scene::build_scene_with(&mut client, &loaded.level, &options, Default::default());
     drop(loaded);
+    // The lobby is opened on every visit: its textures travel with the scene, so installing it reads no package.
+    // A map would take hundreds of megabytes of browser storage.
+    let mut bank = killer_assets::textures::TextureBank::new();
+    if tile == crate::lobby::LOBBY_MAP { crate::lobby::prefetch_textures(&mut client, &scene, &mut bank); }
     drop(client);
+    let textures: Vec<_> = bank.textures().collect();
+    let alpha_maps: Vec<_> = bank.alpha_maps().collect();
+    drop(bank);
     phase("encode")?;
     let mut writer = BufWriter::with_capacity(1 << 20, lz4_flex::frame::FrameEncoder::new(Sink::new(scene_sink)));
     let mut trace = (tile != crate::lobby::LOBBY_MAP).then(|| crate::trace::TraceBuilder::new(&scene));
-    killer_assets::cache::encode_consuming(&mut writer, &STAMP, scene, |draw| {
+    killer_assets::cache::encode_consuming(&mut writer, &STAMP, scene, &textures, &alpha_maps, |draw| {
         if let Some(trace) = &mut trace { trace.push(draw); }
     }).map_err(error)?;
     writer.flush().map_err(error)?;

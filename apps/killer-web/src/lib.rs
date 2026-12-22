@@ -5,6 +5,10 @@ mod browser;
 #[cfg(target_arch = "wasm32")]
 mod runtime;
 #[cfg(target_arch = "wasm32")]
+mod character_queue;
+#[cfg(target_arch = "wasm32")]
+mod warm_up;
+#[cfg(target_arch = "wasm32")]
 mod crest_file;
 #[cfg(target_arch = "wasm32")]
 mod network;

@@ -135,6 +135,11 @@ Open `http://127.0.0.1:8080` in Chrome or Edge and pick your C4 client folder wi
 `/?mode=demo` opens the offline Giran preview; `/?mode=demo&crowd=300&varied=1` fills it with 300 equipped characters
 of every race, which is the scene used to measure loading and frame times. When `clientUrl` is set in
 `web/config.mjs` the page starts by itself in the saved interface style; `/?gate=1` shows the entry screen instead.
+`/?lobby=login|servers|characters|create` opens that lobby screen with synthetic data and no server.
+
+A hosted client downloads only the `lobby` list of `web/preload-lobby.json` before the login screen. The rest follows in
+the background: its `characters` list, what earlier visits opened, `web/preload.json`, then everything else. A file the
+lobby reads that is missing from the list still works, but is read from the server while the screen waits for it.
 
 On iPhone and iPad the hosted client reads byte ranges on demand. It skips the
 disk-backed game files, prepared map cache and bulk background downloads.

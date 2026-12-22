@@ -1,6 +1,6 @@
 #[path = "options.rs"]
 pub(crate) mod options;
-use crate::characters::{self, CharacterCache, DisplaySettings, Frame, LoadedCharacter};
+use crate::characters::{self, CharacterCache, DisplaySettings, Frame};
 use crate::loader::{LoadResult, Shared};
 use crate::ui2d::{self, GameUi};
 use crate::ui_modern::ModernHud;
@@ -16,8 +16,6 @@ use killer_world::World;
 use std::sync::Arc;
 
 const CARRY_TRACE_EXTENT: f32 = 0.1;
-const CHARACTER_INFLIGHT: usize = 16;
-const CHARACTER_BUDGET_MS: f64 = 4.0;
 
 #[derive(Default)]
 struct Marks {
@@ -107,7 +105,7 @@ pub struct Runtime {
     pub load_worst: f64,
     pub load_total: f64,
     pub loads: u32,
-    inflight: Vec<(characters::AppearanceKey,killer_platform::deferred_io::Ticket)>,
+    inflight: crate::character_queue::CharacterQueue,
 }
 
 impl Runtime {
@@ -184,7 +182,7 @@ impl Runtime {
         let music_times=client.read_system_text("alaudio.int").map(|text|{let ini=killer_ui::ini::parse_ini(&text);crate::zone_music::MusicTimes::read(|section,key|ini.get(section,key).map(str::to_owned))}).unwrap_or_default();
         if let Err(error)=shared.collision.tile(&mut client,&killer_assets::tiles::tile_name(anchor.x,anchor.y),&level) {log::warn!("colisão do tile: {error}");}
         Ok(Self { layout,mobile:Default::default(),joystick:Default::default(),joystick_sent:None,surface_size:size,client,audio,audio_frame:None,audio_time:0.0,world,ui,orbit,ground,trace,tables,cache:{let mut cache=CharacterCache::default();cache.set_sound_config(sound_config);cache},items:Default::default(),fences:Default::default(),sound_bank:Default::default(),shakes:Default::default(),fade:Default::default(),fade_shown:false,effects:Default::default(),flying_classes:Default::default(),abnormal:Default::default(),shared,walk_warned:Default::default(),walk_state:Default::default(),marks:Default::default(),level,zones,neighbours,moving_trace:Default::default(),options,video:None,labels:Vec::new(),lights,display,
-            bank:TextureBank::new(),radar_toggle:false,binds,modern,context:egui::Context::default(),painter:egui_wgpu::Renderer::new(renderer.device(),format,Default::default()),chat:Vec::new(),crest_inbox:Default::default(),scale,tile:killer_assets::tiles::tile_name(anchor.x,anchor.y),online:spawn.is_some(),disconnect_accepted:false,leave_requested:false,exit_requested:false,keyboard_moving:false,walk_keys:Default::default(),keyboard_sent:None,turn_keys:0.0,cursor:None,hovered:None,loading_profile:[setup_ms,ground_ms-setup_ms,trace_ms-ground_ms,started.elapsed().as_secs_f64()*1000.0-trace_ms],profile:[0.0;4],profile_frames:0,load_worst:0.0,load_total:0.0,loads:0,inflight:Vec::new(),banks_age:0.0,zone_music:Default::default(),music_zone:None,music_times,fishing_host:Default::default(),fishing_target:None,appendix:Default::default(),windows_age:0.0,windows_saved:None,console_mark:Default::default() })
+            bank:TextureBank::new(),radar_toggle:false,binds,modern,context:egui::Context::default(),painter:egui_wgpu::Renderer::new(renderer.device(),format,Default::default()),chat:Vec::new(),crest_inbox:Default::default(),scale,tile:killer_assets::tiles::tile_name(anchor.x,anchor.y),online:spawn.is_some(),disconnect_accepted:false,leave_requested:false,exit_requested:false,keyboard_moving:false,walk_keys:Default::default(),keyboard_sent:None,turn_keys:0.0,cursor:None,hovered:None,loading_profile:[setup_ms,ground_ms-setup_ms,trace_ms-ground_ms,started.elapsed().as_secs_f64()*1000.0-trace_ms],profile:[0.0;4],profile_frames:0,load_worst:0.0,load_total:0.0,loads:0,inflight:Default::default(),banks_age:0.0,zone_music:Default::default(),music_zone:None,music_times,fishing_host:Default::default(),fishing_target:None,appendix:Default::default(),windows_age:0.0,windows_saved:None,console_mark:Default::default() })
     }
 
     pub fn ground_diagnostic(&self) -> Option<serde_json::Value> {
@@ -908,39 +906,10 @@ impl Runtime {
         }
         renderer.set_instances(&instances);
         self.ui.keys.social_durations.clone_from(&self.cache.social_durations);
-        let loading_started=Instant::now();
-        let mut waiting=Vec::new();
-        let queued=std::mem::take(&mut self.inflight);
-        let fresh=self.cache.take_wanted(CHARACTER_INFLIGHT.saturating_sub(queued.len()));
-        for (key,ticket) in queued.into_iter().chain(fresh.into_iter().map(|key|(key,Default::default()))) {
-            if loading_started.elapsed().as_secs_f64()*1000.0>=CHARACTER_BUDGET_MS || !killer_platform::deferred_io::ready(&ticket) {waiting.push((key,ticket));continue;}
-            let load_started=Instant::now();
-            let Some(look) = characters::look(key,&self.tables) else { self.cache.fail(key); continue };
-            match crate::loader::try_load_character(&mut self.client,&mut self.shared,key,&look.appearance,look.draw_scale) {
-                Err(ticket)=>{
-                    waiting.push((key,ticket));
-                    self.load_total+=load_started.elapsed().as_secs_f64()*1000.0;
-                    continue;
-                }
-                Ok(LoadResult::Character {parts,animation,draw_scale,weapon_type,mut bank,render_defaults,effects,..}) => {
-                    let parts = parts.into_iter().map(|mesh| {
-                        let id = renderer.upload_character(&mesh,&mut BankSource {bank:&mut bank,catalog:self.client.catalog()});
-                        (id,Arc::new(mesh))
-                    }).collect();
-                    if let Some(mut character) = LoadedCharacter::new(parts,animation,draw_scale,weapon_type) {
-                        character.render_defaults = render_defaults;
-                        self.cache.insert(key,character.with_effects(effects.effects,effects.bank));
-                    } else { self.cache.fail(key); }
-                }
-                Ok(_) => self.cache.fail(key),
-            }
-            let spent=load_started.elapsed().as_secs_f64()*1000.0;
-            self.load_worst=self.load_worst.max(spent);
-            self.load_total+=spent;
-            self.loads+=1;
-        }
-        self.inflight=waiting;
-        killer_platform::deferred_io::dispatch();
+        let times=self.inflight.poll(&mut self.client,&mut self.shared,&mut self.cache,&self.tables,renderer);
+        self.load_worst=self.load_worst.max(times.worst);
+        self.load_total+=times.total;
+        self.loads+=times.loads;
         self.effects.set_viewer(camera.eye,killer_assets::scene::transform::vector_rotation(camera.target-camera.eye),self.neighbours.zone_at(camera.eye).unwrap_or_else(||{let zone=self.level.bsp_tree.zone_at(camera.eye.to_array());if usize::from(zone)<self.zones {zone}else{0}}));
         self.abnormal.sync(&mut self.cache,&mut self.world,&drawn,&mut self.client,&self.tables,dt);
         self.effects.sync(renderer,&mut self.cache,&mut self.client,&self.world,&self.options);

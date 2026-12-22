@@ -43,3 +43,8 @@ test('falha de rede em um arquivo não impede os outros',async()=>{
     assert.ok(!sent.includes('Sounds/a.uax'));
     assert.equal(sent.length,4);
 });
+
+test('the first sets go ahead of the folder priority, smallest file first',()=>{
+    const first=[new Set(['other/z.bin']),new Set(['maps/22_22.unr','sounds/b.uax'])];
+    assert.deepEqual(upgradeOrder(files(),first).map(([name])=>name),['client/Other/z.bin','client/Sounds/b.uax','client/Maps/22_22.unr','client/Sounds/a.uax','client/Animations/x.ukx']);
+});

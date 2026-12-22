@@ -527,6 +527,12 @@ impl WebClient {
         killer_assets::loading_image::from_texture(&raw).map(|image| image.encode()).ok_or_else(|| error("invalid loading texture"))
     }
 
+    /// Reads the game tables ahead of the lobby, while another worker prepares its scene.
+    pub fn preload_tables(&mut self) -> Result<(),JsValue> {
+        let mut client = killer_assets::client::Client::open(std::path::Path::new("/client")).map_err(error)?;
+        self.table_cache.load(&mut client).map(|_|()).map_err(error)
+    }
+
     pub fn load_lobby(&mut self) -> Result<(),JsValue> { self.install_lobby(None) }
 
     pub fn load_prepared_lobby(&mut self, scene: web_sys::Blob) -> Result<(),JsValue> { self.install_lobby(Some(scene)) }
@@ -557,6 +563,14 @@ impl WebClient {
     pub fn loading_stats(&self) -> String {self.loading_stats.clone()}
 
     pub fn load_tile(&mut self, name: &str) -> Result<(), JsValue> {self.load_world(name,None,None,None)}
+
+    /// Opens a lobby screen with synthetic data and no server, like the desktop `--lobby`.
+    pub fn lobby_demo(&mut self, name: &str) -> bool {
+        let Some(demo) = crate::lobby::demo::parse(name) else {return false};
+        if self.lobby.is_none() {return false;}
+        crate::lobby::demo::apply(self.lobby_state(),demo);
+        true
+    }
 
     pub fn enable_background_loading(&mut self) { self.background_loading = true; }
 

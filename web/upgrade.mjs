@@ -9,13 +9,23 @@ const rank=name=>{
     return index<0?PRIORITY.length:index;
 };
 
-export function upgradeOrder(files) {
+// Earlier sets go first; what is in none of them follows the folder priority.
+export function upgradeOrder(files,first=[]) {
+    const tier=name=>{
+        const index=first.findIndex(paths=>paths.has(relative(name)));
+        return index<0?first.length:index;
+    };
     return files.filter(([,value])=>typeof value.url==='string')
-        .sort((a,b)=>rank(a[0])-rank(b[0]) || a[1].size-b[1].size);
+        .map(entry=>[tier(entry[0]),entry])
+        .sort(([x,a],[y,b])=>x-y || (x<first.length?0:rank(a[0])-rank(b[0])) || a[1].size-b[1].size)
+        .map(([,entry])=>entry);
 }
 
-export async function upgrade(files,{cache,fetcher=fetch,concurrency=3,budgetBytes=Infinity,send,progress=()=>{}}) {
-    const queue=upgradeOrder(files);
+// The game reads what it needs right now over the same connection.
+const background=(url,options)=>fetch(url,{...options,priority:'low'});
+
+export async function upgrade(files,{cache,first=[],fetcher=background,concurrency=3,budgetBytes=Infinity,send,progress=()=>{}}) {
+    const queue=upgradeOrder(files,first);
     let next=0;
     let bytes=0;
     let done=0;

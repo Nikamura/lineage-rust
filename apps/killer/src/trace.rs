@@ -460,7 +460,7 @@ mod tests {
         let scene = Scene { draws, zones: vec![ZoneLighting::default(), ZoneLighting { is_sky: true, ..Default::default() }], ..Default::default() };
         let expected = TraceMesh::from_scene(&scene);
         let mut builder = TraceBuilder::new(&scene);
-        killer_assets::cache::encode_consuming(std::io::sink(), &killer_assets::cache::SourceStamp { size: 0, hash: 0 }, scene, |draw| builder.push(draw)).unwrap();
+        killer_assets::cache::encode_consuming(std::io::sink(), &killer_assets::cache::SourceStamp { size: 0, hash: 0 }, scene, &[], &[], |draw| builder.push(draw)).unwrap();
         let actual = builder.build();
         assert_eq!(actual.positions, expected.positions);
         assert_eq!(actual.indices, expected.indices);

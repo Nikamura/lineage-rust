@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {encodePath,remoteEntries,loadRemoteClient,streamAssets} from './remote.mjs';
+import {encodePath,remoteEntries,loadRemoteClient,streamAssets,stamp} from './remote.mjs';
 
 const manifest={files:[
     {path:'system/L2.ini',size:10,sha256:'aa'},
@@ -44,4 +44,9 @@ test('Apple mobile browsers stream hosted files regardless of the HUD choice',()
     assert.equal(streamAssets({...mac,maxTouchPoints:0},'?ui=mobile'),false);
     assert.equal(streamAssets(mac,'?stream=1&ui=mobile'),true);
     assert.equal(streamAssets({platform:'Linux',userAgent:'Android',maxTouchPoints:5},''),false);
+});
+
+test('the file stamp fits in 40 bits and still follows the hash',()=>{
+    assert.equal(stamp('f'.repeat(64)),2**40-1);
+    assert.notEqual(stamp('0123456789'+'0'.repeat(54)),stamp('0123456788'+'0'.repeat(54)));
 });

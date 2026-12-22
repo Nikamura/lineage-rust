@@ -20,9 +20,10 @@ export async function fetchBlob(entry,cache,fetcher) {
     return blob;
 }
 
-export async function prefetch(entries,wanted,{cache,fetcher=fetch,concurrency=16,limitBytes=Infinity,progress=()=>{}}) {
-    const asked=entries.map((entry,index)=>[index,entry]).filter(([,[name]])=>wanted.has(relative(name)));
-    const stored=await Promise.all(asked.map(([,[,entry]])=>entry.size<=limitBytes?true:cache.match(versioned(entry)).then(Boolean,()=>false)));
+// Files over the limit are only taken from the cache, except the required ones.
+export async function prefetch(entries,wanted,{cache,required=new Set(),fetcher=fetch,concurrency=16,limitBytes=Infinity,progress=()=>{}}) {
+    const asked=entries.map((entry,index)=>[index,entry]).filter(([,[name]])=>wanted.has(relative(name)) || required.has(relative(name)));
+    const stored=await Promise.all(asked.map(([,[name,entry]])=>entry.size<=limitBytes || required.has(relative(name))?true:cache.match(versioned(entry)).then(Boolean,()=>false)));
     const picked=asked.filter((_,index)=>stored[index]);
     const total=picked.reduce((sum,[,[,entry]])=>sum+entry.size,0);
     const result=entries.slice();
@@ -66,25 +67,26 @@ export async function openCache() {
 }
 
 export const LEARNED_KEY='killer.learned';
+export const LOBBY_KEY='killer.learned.lobby';
 
-export function learnedPaths(storage) {
+export function learnedPaths(storage,key=LEARNED_KEY) {
     try {
-        const value=JSON.parse(storage.getItem(LEARNED_KEY) || '[]');
+        const value=JSON.parse(storage.getItem(key) || '[]');
         return Array.isArray(value)?value.filter(path=>typeof path==='string'):[];
     } catch {return [];}
 }
 
-export function learnPaths(storage,paths,limit=20000) {
-    const known=new Set(learnedPaths(storage));
+export function learnPaths(storage,paths,limit=20000,key=LEARNED_KEY) {
+    const known=new Set(learnedPaths(storage,key));
     for (const path of paths) {
         if (typeof path!=='string' || !path.startsWith('/client/')) continue;
         known.add(path.slice('/client/'.length));
         if (known.size>=limit) break;
     }
-    try {storage.setItem(LEARNED_KEY,JSON.stringify([...known]));} catch {}
+    try {storage.setItem(key,JSON.stringify([...known]));} catch {}
     return known.size;
 }
 
-export function wantedFiles(preload,storage) {
-    return new Set([...(preload || []),...learnedPaths(storage)].map(path=>path.toLowerCase()));
+export function wantedFiles(preload,storage,key=LEARNED_KEY) {
+    return new Set([...(preload || []),...learnedPaths(storage,key)].map(path=>path.toLowerCase()));
 }

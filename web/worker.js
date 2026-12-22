@@ -5,6 +5,18 @@ let client;
 let mobileView, keyboardRects;
 let preparation;
 let mountedFiles=[];
+let mountedIndex=new Map();
+function setMounted(files) {
+    mountedFiles=files;
+    mountedIndex=new Map(files.map(([path],index)=>[path.slice(path.indexOf('/')+1).toLowerCase(),index]));
+}
+// The array is shared with the preparation, which would otherwise download the file again.
+function replaceMounted(name,file) {
+    const index=mountedIndex.get(name.toLowerCase());
+    if (index!==undefined) mountedFiles[index]=[mountedFiles[index][0],file];
+}
+let deliverFiles;
+const delivered=new Promise(resolve=>{deliverFiles=resolve;});
 let preparationArgs=null;
 let refreshWaiter=null;
 const staleError=error=>error?.name==='NotReadableError' || /state had changed|NotReadable|could not be read/i.test(String(error?.message ?? error));
@@ -147,9 +159,7 @@ function refreshAll() {
 
 function refreshFile(name,file) {
     client.refresh_file(name,file);
-    const suffix=`/${name.toLowerCase()}`;
-    const index=mountedFiles.findIndex(([path])=>path.toLowerCase().endsWith(suffix));
-    if (index>=0) mountedFiles[index]=[mountedFiles[index][0],file];
+    replaceMounted(name,file);
 }
 
 async function loadWorld(tile) {
@@ -186,31 +196,46 @@ async function response(path) {
     return result;
 }
 
+// Reads the game tables while the other worker builds the lobby, which takes longer.
+function preloadTables(stats) {
+    if (stats.tile!=='lobby' || stats.phase!=='read') return;
+    idle(()=>{
+        try {client?.preload_tables();}
+        catch (error) {console.warn('Tables:',error.message || error);}
+    });
+}
+
+// Compiled once for this worker and the preparation. A server without the WebAssembly type gets the slower path.
+async function compiled(url) {
+    try {return await WebAssembly.compileStreaming(fetch(url));}
+    catch {return null;}
+}
+
+// The engine starts while the page is still downloading the game files, which arrive in a later message.
 async function start(data) {
-    status('Loading the WebAssembly engine…');
     const version=new URL(import.meta.url).searchParams.get('v') || 'lobby-1';
     const {default:init,WebClient,set_chronicle}=await import(`./pkg/killer_web.js?v=${encodeURIComponent(version)}`);
     const wasmUrl=new URL('./pkg/killer_web_bg.wasm',import.meta.url);
     wasmUrl.searchParams.set('v',version);
-    await init({module_or_path:fetch(wasmUrl)});
+    const module=await compiled(wasmUrl);
+    await init({module_or_path:module || fetch(wasmUrl)});
     if (data.chronicle && !set_chronicle(data.chronicle)) throw new Error(`Unknown chronicle: ${data.chronicle}`);
-    status('Initializing WebGPU…');
     canvas = data.canvas;
     client = guarded(await WebClient.create(canvas, data.scale));
     mobileView=data.mobileView;
     if (mobileView) client.set_mobile_view(...mobileView);
     client.set_progress((name)=>stage('complete',name));
-    const url=new URL(data.gateway);
-    if (!['ws:','wss:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) throw new Error('Invalid gateway address');
-    gateway=url.href.replace(/\/$/,'');
     beginFrames(data.preferences);
     postMessage({type:'engineReady'});
-    stage('complete','engine');
-    status('Restoring preferences…');
     client.restore_preferences(data.preferences);
     client.restore_saved_login(data.login || '');
     try {client.restore_settings(data.settings || '{}');}
     catch {postMessage({type:'warning',text:'The saved settings are invalid. Using the original files for this session.'});}
+    Object.assign(data,await delivered);
+    const url=new URL(data.gateway);
+    if (!['ws:','wss:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) throw new Error('Invalid gateway address');
+    gateway=url.href.replace(/\/$/,'');
+    stage('complete','engine');
     if (data.files) {
         status(data.trusted?'Opening game files…':'Reading the local client files…');
         stage('begin','mount');
@@ -224,8 +249,8 @@ async function start(data) {
         } catch (error) {postMessage({type:'warning',text:`Loading image: ${error.message || error}`});}
         try {postMessage({type:'gameCursors',resources:client.game_cursors()});}
         catch (error) {postMessage({type:'warning',text:`Cursor: ${error.message || error}`});}
-        mountedFiles=data.files;
-        preparationArgs=[version,status,stats=>postMessage({...stats,type:'preparationStats'}),Boolean(data.trusted)];
+        setMounted(data.files);
+        preparationArgs=[version,status,stats=>{postMessage({...stats,type:'preparationStats'});preloadTables(stats);},Boolean(data.trusted),module];
         // A prepared map is itself a disk-backed File from a second
         // worker. In streaming mode build it directly in the engine.
         if (!data.streaming) {
@@ -352,25 +377,26 @@ onmessage = ({ data }) => idle(()=>handle(data));
 function handle(data) {
     if (failed) return;
     if (data.type === 'start') { start(data).catch(failure); return; }
+    if (data.type === 'files') {deliverFiles(data);return;}
     if (!client) return;
     if (data.type === 'refresh') {refreshFile(data.name,data.file);return;}
     if (data.type === 'refreshAll') {
         if (data.files) {
             client.mount_files(data.files);
-            mountedFiles=data.files;
+            setMounted(data.files);
             preparation=new Preparation(mountedFiles,...preparationArgs);
         }
         const waiter=refreshWaiter;refreshWaiter=null;
         waiter?.(Boolean(data.files));
         return;
     }
-    if (loading && !['resize','audioAvailable','audioEnded'].includes(data.type)) return;
+    if (loading && !['resize','audioAvailable','audioEnded','upgrade'].includes(data.type)) return;
     try {
         if (data.type === 'audioAvailable') client.audio_available(data.value);
         else if (data.type === 'audioEnded') client.audio_ended(data.id);
         else if (data.type === 'statsRequest') postMessage({type:'remoteStats',stats:JSON.parse(client.remote_stats())});
-        else if (data.type === 'upgrade') client.replace_file(data.name,data.file);
-        else if (data.type === 'openedRequest') postMessage({type:'opened',paths:[...new Set([...JSON.parse(client.opened_paths()),...(preparation?.paths || [])])]});
+        else if (data.type === 'upgrade') {client.replace_file(data.name,data.file);replaceMounted(data.name,data.file);}
+        else if (data.type === 'openedRequest') postMessage({type:'opened',lobby:Boolean(data.lobby),paths:[...new Set([...JSON.parse(client.opened_paths()),...(preparation?.paths || [])])]});
         else if (data.type === 'resize') {
             canvas.width = data.width;
             canvas.height = data.height;
@@ -382,6 +408,7 @@ function handle(data) {
         else if (data.type === 'pointer') client.pointer(...data.values);
         else if (data.type === 'wheel') client.wheel(...data.values);
         else if (data.type === 'keyboard') client.keyboard(...data.values);
+        else if (data.type === 'lobbyDemo') client.lobby_demo(data.name);
         else if (data.type === 'paste') client.paste(data.text);
         else if (data.type === 'focus') client.focus(data.focused);
         else if (data.type === 'login') {

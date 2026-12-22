@@ -673,7 +673,12 @@ impl App {
         );
         self.lobby.install(&mut loaded);
         if let Some(demo) = self.lobby_demo.take() {
-            self.screen = crate::lobby::demo::apply(&mut self.lobby, demo);
+            self.screen = match crate::lobby::demo::apply(&mut self.lobby, demo) {
+                crate::lobby::LobbyScreen::Login => Screen::Login,
+                crate::lobby::LobbyScreen::Servers => Screen::Servers,
+                crate::lobby::LobbyScreen::Characters => Screen::Characters,
+                crate::lobby::LobbyScreen::Create => Screen::Create,
+            };
         }
     }
 

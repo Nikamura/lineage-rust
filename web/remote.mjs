@@ -2,7 +2,9 @@ export function encodePath(path) {
     return path.split('/').map(encodeURIComponent).join('/');
 }
 
-export const stamp=sha256=>parseInt(sha256.slice(0,13),16) || 0;
+// 40 bits: a File posted to a worker can come out with a longer timestamp one millisecond off, and the
+// prepared scenes are keyed by it.
+export const stamp=sha256=>parseInt(sha256.slice(0,10),16) || 0;
 
 export function relative(name) {
     return name.slice(name.indexOf('/')+1).toLowerCase();

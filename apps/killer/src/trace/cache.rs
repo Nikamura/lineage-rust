@@ -101,7 +101,7 @@ mod tests {
         drop(level);
         drop(client);
         let mut builder = super::super::TraceBuilder::new(&scene);
-        killer_assets::cache::encode_consuming(std::io::sink(), &killer_assets::cache::SourceStamp { size: 0, hash: 0 }, scene, |draw| builder.push(draw)).unwrap();
+        killer_assets::cache::encode_consuming(std::io::sink(), &killer_assets::cache::SourceStamp { size: 0, hash: 0 }, scene, &[], &[], |draw| builder.push(draw)).unwrap();
         let original = builder.build();
         let size = std::fs::metadata(&path).unwrap().len();
         let loaded = TraceMesh::read_cache(std::io::BufReader::with_capacity(1 << 20,std::fs::File::open(&path).unwrap()),size).unwrap();

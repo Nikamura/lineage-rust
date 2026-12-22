@@ -21,13 +21,20 @@ export function validMetadata(metadata,scene,trace) {
         metadata.sceneSize===scene.size && metadata.traceSize===trace.size;
 }
 
-export async function discardUnpublished(root,exclusive) {
+// Removes entries that were never finished and, given the current build, those that another build prepared.
+export async function discardUnpublished(root,exclusive,build) {
     if (!exclusive) return 0;
     let removed=0;
     for await (const [name,directory] of root.entries()) {
         if (directory.kind!=='directory' || !/^[a-f0-9]{64}$/.test(name)) continue;
-        try {await directory.getFileHandle('metadata.json');}
-        catch (error) {
+        try {
+            const handle=await directory.getFileHandle('metadata.json');
+            if (build===undefined) continue;
+            let metadata=null;
+            const text=await (await handle.getFile()).text();
+            try {metadata=JSON.parse(text);} catch {}
+            if (metadata?.build!==build) throw {name:'NotFoundError'};
+        } catch (error) {
             if (error?.name!=='NotFoundError') continue;
             try {await root.removeEntry(name,{recursive:true});removed++;} catch {}
         }
@@ -36,9 +43,10 @@ export async function discardUnpublished(root,exclusive) {
 }
 
 export class Preparation {
-    constructor(files,version,report=()=>{},profile=()=>{},trusted=false) {
+    constructor(files,version,report=()=>{},profile=()=>{},trusted=false,module=null) {
         this.files=files;
         this.trusted=trusted;
+        this.module=module;
         this.version=version;
         this.report=report;
         this.profile=profile;
@@ -75,7 +83,7 @@ export class Preparation {
                 else if (data.type==='error') finish(new Error(data.text));
             };
             worker.onerror=event=>{event.preventDefault();finish(new Error(event.message || 'Preparation worker failed'));};
-            worker.postMessage({files:this.files,settings,tile,trusted:this.trusted});
+            worker.postMessage({files:this.files,settings,tile,trusted:this.trusted,module:this.module});
         });
     }
 }

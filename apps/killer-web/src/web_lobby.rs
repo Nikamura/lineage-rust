@@ -1,5 +1,7 @@
-use crate::characters::{self, CharacterCache, LoadedCharacter};
-use crate::loader::{LoadResult, Shared, load_character};
+use crate::character_queue::CharacterQueue;
+use crate::warm_up::WarmUp;
+use crate::characters::CharacterCache;
+use crate::loader::Shared;
 use crate::lobby::{Lobby, LoadedLobby, scene::SceneBook};
 use killer_assets::client::{Client, DatTables};
 use killer_assets::scene::actor_lighting::LightMap;
@@ -7,6 +9,24 @@ use killer_assets::textures::{BankSource, TextureBank};
 use killer_assets::timeenv::TimeEnv;
 use killer_render::renderer::{Renderer, Viewer};
 use std::sync::Arc;
+
+/// Interface textures of the screens that follow the login.
+const NEXT_SCREENS: [&str; 58] = [
+    "L2UI_CH3.LobbyWnd.lobby_menuback", "L2UI_CH3.LobbyWnd.select1_back", "L2UI_CH3.LobbyWnd.select2_back", "L2UI_CH3.LobbyWnd.lobby_startbtnback",
+    "L2UI_CH3.LobbyWnd.lobby3_back", "L2UI_CH3.Serverselectwnd.Serverselect_back", "L2UI_CH3.Serverselectwnd.Serverinfo_back",
+    "L2UI_CH3.PlayerStatusWnd.ps_sizecontrol1", "L2UI_CH3.PlayerStatusWnd.ps_hpbar", "L2UI_CH3.PlayerStatusWnd.ps_mpbar", "L2UI_CH3.PlayerStatusWnd.ps_expbar",
+    "L2UI_CH3.Button.Btn1_normal", "L2UI_CH3.Button.Btn1_normalOn", "L2UI_CH3.Button.BigButton", "L2UI_CH3.Button.BigButton_down",
+    "L2UI_CH3.Button.BigButton2", "L2UI_CH3.Button.BigButton2_down", "L2UI_CH3.Button.PREV1", "L2UI_CH3.Button.PREV1_down", "L2UI_CH3.Button.NEXT1", "L2UI_CH3.Button.NEXT1_down",
+    "L2UI_CH3.Etc.textbackline", "L2UI_CH3.Etc.textbox1", "L2UI_CH3.Etc.textbox2", "L2UI_CH3.Etc.textbox3",
+    "L2UI_CH3.Etc.inputbox1", "L2UI_CH3.Etc.inputbox2", "L2UI_CH3.Etc.inputbox3", "L2UI_CH3.dialog.system_back",
+    "L2UI_CH3.SmallWnd.SmallWindow_Back1", "L2UI_CH3.SmallWnd.SmallWindow_Back2", "L2UI_CH3.SmallWnd.SmallWindow_Back3", "L2UI_CH3.SmallWnd.SmallWindow_Back3_ex",
+    "L2UI_CH3.SmallWnd.SmallWindow2_Back1", "L2UI_CH3.SmallWnd.SmallWindow2_Back2", "L2UI_CH3.SmallWnd.SmallWindow2_Back3_ex",
+    "L2UI_CH3.FrameCtrl.FrameBackLeft", "L2UI_CH3.FrameCtrl.FrameBackMid", "L2UI_CH3.FrameCtrl.FrameBackRight", "L2UI_CH3.ListCtrl.TextSelect", "L2UI_CH3.ListCtrl.TextSelect2",
+    "L2UI_CH3.ListCtrl.tab1", "L2UI_CH3.ListCtrl.tab1_down", "L2UI_CH3.ListCtrl.tab2", "L2UI_CH3.ListCtrl.tab3",
+    "L2UI_CH3.Button.downbutton", "L2UI_CH3.Button.downbutton_down", "L2UI_CH3.Etc.textbox1_disable", "L2UI_CH3.Etc.textbox2_disable", "L2UI_CH3.Etc.textbox3_disable",
+    "L2UI.LobbyWnd.left", "L2UI.LobbyWnd.left_click", "L2UI.LobbyWnd.right", "L2UI.LobbyWnd.right_click",
+    "L2UI.LobbyWnd.zoomin", "L2UI.LobbyWnd.zoomin_click", "L2UI.LobbyWnd.zoomout", "L2UI.LobbyWnd.zoomout_click",
+];
 
 pub struct WebLobby {
     pub lobby: Lobby,
@@ -17,6 +37,8 @@ pub struct WebLobby {
     client: Client,
     tables: Arc<DatTables>,
     pub cache: CharacterCache,
+    queue: CharacterQueue,
+    warm_up: WarmUp,
     shared: Shared,
     effects: crate::pawn_effects::Effects,
     font: killer_ui::font::BitmapFont,
@@ -56,9 +78,11 @@ impl WebLobby {
         renderer.set_no_fractal_anim(options.no_fractal_anim);
         renderer.set_projectors(options.projectors);
         renderer.set_pawn_shadow(options.pawn_shadow,options.keep_min_frame_rate);
+        let mut bank=TextureBank::new();
         let scene=Arc::new(if let Some(file)=prepared {
             let reader=std::io::BufReader::with_capacity(1 << 20,killer_platform::fs::File::from_blob(file));
-            let mut scene=killer_assets::cache::decode(lz4_flex::frame::FrameDecoder::new(reader),&crate::preparation::STAMP).map_err(|e|format!("lobby cache: {e:?}"))?.scene;
+            let (mut scene,textures)=killer_assets::cache::decode(lz4_flex::frame::FrameDecoder::new(reader),&crate::preparation::STAMP).map_err(|e|format!("lobby cache: {e:?}"))?.into_bank();
+            bank=textures;
             scene.emitters=killer_assets::scene::emitters::build(&mut client,&loaded.level,&options);
             scene
         } else {killer_assets::scene::build_scene_with(&mut client,&loaded.level,&killer_assets::options::ClientOptions {shared_sky:false,..options.clone()},Default::default())});
@@ -67,7 +91,6 @@ impl WebLobby {
         let ground=crate::ground::GroundGrid::build(&scene);
         let ground_ms=started.elapsed().as_secs_f64()*1000.0;
         report("ground",ground_ms);
-        let mut bank=TextureBank::new();
         renderer.upload(&scene,&mut BankSource {bank:&mut bank,catalog:client.catalog()});
         let upload_ms=started.elapsed().as_secs_f64()*1000.0;
         report("upload",upload_ms);
@@ -78,10 +101,13 @@ impl WebLobby {
         lobby.install_ground(ground);
         let font=crate::ui2d::load_lobby_font(&mut client).map_err(|e|e.to_string())?;
         let credit_font=crate::ui2d::load_named_font(&mut client,killer_ui::lobby_credit::FONT_TEXTURE,killer_ui::lobby_credit::FONT_FILE).map_err(|e|log::warn!("fonte dos créditos: {e}")).ok();
+        // Names 0 and up: the login's music, the character screens', and one per race.
+        let music=audio.console.iter().flat_map(|console|&console.names).filter(|name|!name.is_empty()).map(|name|std::path::Path::new("/client/Music").join(format!("{name}.ogg")));
+        let warm_up=WarmUp::new(std::iter::once(font.atlas.to_string()).chain(NEXT_SCREENS.map(str::to_owned)),music);
         client.catalog().release_files();
         let total_ms=started.elapsed().as_secs_f64()*1000.0;
         let loading_stats=serde_json::json!({"tile":"lobby","read_tables_ms":read_ms,"open_ms":open_ms,"level_ms":level_ms-open_ms,"config_ms":config_ms-level_ms,"tables_ms":read_ms-config_ms,"ground_ms":ground_ms-scene_ms,"upload_ms":upload_ms-ground_ms,"scene_ms":scene_ms-read_ms,"ground_upload_ms":upload_ms-scene_ms,"install_ms":total_ms-upload_ms,"total_ms":total_ms}).to_string();
-        Ok(Self {audio,audio_time:0.0,audio_frame:None,lobby,loading_stats,client,tables,cache:Default::default(),shared:Default::default(),effects:Default::default(),font,credit_font,c4:None,ui_bank:TextureBank::new(),options:None})
+        Ok(Self {audio,audio_time:0.0,audio_frame:None,lobby,loading_stats,client,tables,cache:Default::default(),queue:Default::default(),warm_up,shared:Default::default(),effects:Default::default(),font,credit_font,c4:None,ui_bank:TextureBank::new(),options:None})
     }
 
     fn interface_sound(&mut self,name: &str) {
@@ -116,23 +142,8 @@ impl WebLobby {
         let camera=self.lobby.camera();
         renderer.set_viewer(Viewer {
             zone:self.lobby.view.as_ref().map_or(0,|view|view.zone_at(camera.eye)),position:camera.eye,dt,veil:None});
-        for key in self.cache.take_wanted(1) {
-            let Some(look)=characters::look(key,&self.tables) else {self.cache.fail(key);continue;};
-            match load_character(&mut self.client,&mut self.shared,key,&look.appearance,look.draw_scale) {
-                LoadResult::Character {parts,animation,draw_scale,weapon_type,mut bank,render_defaults,effects,..}=>{
-                    let parts=parts.into_iter().map(|mesh| {
-                        let id=renderer.upload_character(&mesh,&mut BankSource {bank:&mut bank,catalog:self.client.catalog()});
-                        (id,Arc::new(mesh))
-                    }).collect();
-                    if let Some(mut character)=LoadedCharacter::new(parts,animation,draw_scale,weapon_type) {
-                        character.render_defaults=render_defaults;
-                        self.cache.insert(key,character.with_effects(effects.effects,effects.bank));
-                    } else {self.cache.fail(key);}
-                }
-                _=>self.cache.fail(key),
-            }
-            self.client.catalog().release_files();
-        }
+        self.queue.poll(&mut self.client,&mut self.shared,&mut self.cache,&self.tables,renderer);
+        self.warm_up.poll(&mut self.client);
         self.effects.sync(renderer,&mut self.cache,&mut self.client,&self.lobby.world,&Default::default());
     }
 

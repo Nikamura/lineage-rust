@@ -1,6 +1,6 @@
 import {savedFolder,rememberFolder,allowFolder,folderFiles,folderFile} from './folder.mjs';
 import {loadRemoteClient,streamAssets} from './remote.mjs';
-import {prefetch,discardStale,openCache,learnPaths,wantedFiles} from './prefetch.mjs';
+import {prefetch,discardStale,openCache,learnPaths,wantedFiles,LOBBY_KEY} from './prefetch.mjs';
 import {upgrade} from './upgrade.mjs';
 import {config} from './config.mjs';
 import {BrowserAudio} from './audio.mjs';
@@ -56,7 +56,9 @@ function hideLoading(summary=true) {
 const workerUrl=new URL('./worker.js',import.meta.url);
 workerUrl.searchParams.set('v',config.build || String(Date.now()));
 const worker = new Worker(workerUrl, { type: 'module' });
+let booted = false;
 let started = false;
+let broken = false;
 let ready = false;
 let engineReady=false;
 let worldVisible=false;
@@ -77,6 +79,8 @@ function viewSettings() {
     const insets=['Left','Top','Right','Bottom'].map(side=>parseFloat(style['padding'+side]) || 0);
     return {mobileView:[devicePixelRatio,...insets]};
 }
+// ?lobby=login|servers|characters|create opens that screen with synthetic data and no server.
+const lobbyDemo=new URLSearchParams(location.search).get('lobby');
 const varied=new URLSearchParams(location.search).get('varied')==='1';
 const crowd=Math.max(0,Math.min(2000,Number(new URLSearchParams(location.search).get('crowd'))||0));
 const notice = document.querySelector('#notice');
@@ -86,20 +90,16 @@ audio.bindGestures(document);
 notice.querySelector('button').addEventListener('click',()=>{notice.hidden=true;canvas.focus();});
 
 let hosted=false;
-function start(files,trusted=false,streaming=false) {
-    if (started) return;
+// Starts the engine ahead of the game files, so it loads while they download.
+function boot() {
+    if (booted) return !broken;
     if (!navigator.gpu || !canvas.transferControlToOffscreen) {
         hideLoading(false);
         status.hidden = false;
         status.textContent = 'This browser must support WebGPU and OffscreenCanvas. Use an up-to-date Chrome or Edge over HTTPS or localhost.';
-        return;
+        return false;
     }
-    started = true;
-    hosted=trusted;
-    welcome.hidden = true;
-    status.hidden = true;
-    if (!loading) showLoading(LOBBY_STAGES);
-    stageEvent('begin','engine');
+    booted = true;
     canvas.width = Math.max(1, Math.round(innerWidth * devicePixelRatio));
     canvas.height = Math.max(1, Math.round(innerHeight * devicePixelRatio));
     const surface = canvas.transferControlToOffscreen();
@@ -119,7 +119,18 @@ function start(files,trusted=false,streaming=false) {
         safe.style.cssText='position:fixed;visibility:hidden;pointer-events:none;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)';
         document.body.append(safe);
     }
-    worker.postMessage({ type: 'start', ...viewSettings(), canvas: surface, files, trusted, streaming, mode, crowd, varied, scale: devicePixelRatio, preferences, settings, login, chronicle, gateway:document.querySelector('#gateway').value }, [surface]);
+    worker.postMessage({ type: 'start', ...viewSettings(), canvas: surface, mode, crowd, varied, scale: devicePixelRatio, preferences, settings, login, chronicle }, [surface]);
+    return true;
+}
+function start(files,trusted=false,streaming=false) {
+    if (started || !boot()) return;
+    started = true;
+    hosted=trusted;
+    welcome.hidden = true;
+    status.hidden = true;
+    if (!loading) showLoading(LOBBY_STAGES);
+    stageEvent('begin','engine');
+    worker.postMessage({type:'files',files,trusted,streaming,gateway:document.querySelector('#gateway').value});
 }
 
 let remoteStats=null;
@@ -161,18 +172,23 @@ async function refreshStale({paths=[],all=false}) {
 }
 
 const megabytes=bytes=>(bytes/1048576).toFixed(0);
-async function preloadList() {
-    try {
-        const response=await fetch('./preload.json',{cache:'no-cache'});
-        const list=response.ok?await response.json():[];
-        return Array.isArray(list)?list.filter(path=>typeof path==='string'):[];
-    } catch {return [];}
+const pathList=list=>Array.isArray(list)?list.filter(path=>typeof path==='string'):[];
+// The files the lobby opens, those of the character screens, and the world's.
+async function preloadLists() {
+    const read=async name=>{
+        try {
+            const response=await fetch(name,{cache:'no-cache'});
+            return response.ok?await response.json():null;
+        } catch {return null;}
+    };
+    const [screens,world]=await Promise.all([read('./preload-lobby.json'),read('./preload.json')]);
+    return {lobby:pathList(screens?.lobby),characters:pathList(screens?.characters),world:pathList(world)};
 }
 
 worker.addEventListener('message', ({ data }) => {
     if (data.type==='keyboardTargets') {keyboardTargets=data.rects;return;}
     if (data.type === 'opened') {
-        try {learnPaths(localStorage,data.paths);} catch {}
+        try {learnPaths(localStorage,data.paths);if (data.lobby) learnPaths(localStorage,data.paths,20000,LOBBY_KEY);} catch {}
     } else if (data.type === 'remoteStats') {
         remoteStats=data.stats;
     } else if (data.type === 'performance') {
@@ -216,6 +232,7 @@ worker.addEventListener('message', ({ data }) => {
         warn(data.text);
     } else if (data.type === 'stage') {
         stageEvent(data.op,data.key,data.detail);
+        if (data.op==='complete' && data.key==='mount' && pendingUpgrade) {pendingUpgrade();pendingUpgrade=null;}
     } else if (data.type === 'loadingImage') {
         loadingView.image(data.width,data.height,data.rgba);
     } else if (data.type === 'engineReady') {
@@ -225,8 +242,9 @@ worker.addEventListener('message', ({ data }) => {
         canvas.focus();
         touchKeyboard?.show(true);
     } else if (data.type === 'ready') {
+        if (!mode) worker.postMessage({type:'openedRequest',lobby:true});
         requestOpened(2500);
-        if (pendingUpgrade) {pendingUpgrade();pendingUpgrade=null;}
+        if (lobbyDemo && !mode) worker.postMessage({type:'lobbyDemo',name:lobbyDemo});
         clearInterval(statsTimer);
         statsTimer=setInterval(()=>worker.postMessage({type:'statsRequest'}),2000);
         ready=true;
@@ -249,7 +267,7 @@ worker.addEventListener('message', ({ data }) => {
     } else if (data.type === 'exit') {
         location.reload();
     } else if (data.type === 'status' || data.type === 'error') {
-        if (data.type === 'error') hideLoading(false);
+        if (data.type === 'error') {broken=true;hideLoading(false);}
         if (loading && data.type==='status') {
             loadingView.noteText=data.text;
             loadingView.render();
@@ -263,6 +281,7 @@ worker.addEventListener('message', ({ data }) => {
     }
 });
 worker.addEventListener('error', event => {
+    broken=true;
     worker.terminate();
     hideLoading(false);
     status.hidden = false;
@@ -279,6 +298,7 @@ async function openHandle(handle) {
     showLoading(LOBBY_STAGES);
     stageEvent('begin','folder','0 files');
     try {
+        if (!boot()) return;
         const files=await folderFiles(handle,count=>stageEvent('begin','folder',`${count} files`));
         stageEvent('complete','folder',`${files.length} files`);
         try {await rememberFolder(handle);} catch {warn('The folder was opened, but it could not be remembered.');}
@@ -301,24 +321,29 @@ play.addEventListener('click', async () => {
     showLoading(LOBBY_STAGES);
     stageEvent('begin','folder','reading the file list');
     try {
+        if (!boot()) return;
         // Streaming keeps every entry as a URL and byte length. Never turn
         // downloads into File snapshots or start the background upgrade.
         const streaming=streamAssets(navigator,location.search);
         const cacheReady = streaming ? Promise.resolve(null) : openCache();
-        const [entries, cache, preload] = await Promise.all([loadRemoteClient(config.clientUrl), cacheReady, cacheReady.then(opened => opened ? preloadList() : null)]);
+        const [entries, cache, lists] = await Promise.all([loadRemoteClient(config.clientUrl), cacheReady, cacheReady.then(opened => opened ? preloadLists() : null)]);
         stageEvent('complete','folder',`${entries.length} files`);
         let files = entries;
         if (cache) {
-            const wanted = wantedFiles(preload, localStorage);
+            // Only the first screen's files hold the page back. The rest follow in the background, the character screens' first.
+            const demo = mode==='demo';
+            const wanted = demo ? wantedFiles(lists.world, localStorage) : wantedFiles([], localStorage, LOBBY_KEY);
+            const required = new Set(demo ? [] : lists.lobby);
             stageEvent('begin','download','preparing');
-            const result = await prefetch(entries, wanted, {cache, limitBytes:(config.prefetchMB ?? 8)*1048576, progress: p => stageEvent('begin','download',`${p.files}/${p.total} files · ${megabytes(p.bytes)}/${megabytes(p.totalBytes)} MB`)});
+            const result = await prefetch(entries, wanted, {cache, required, limitBytes:(config.prefetchMB ?? 8)*1048576, progress: p => stageEvent('begin','download',`${p.files}/${p.total} files · ${megabytes(p.bytes)}/${megabytes(p.totalBytes)} MB`)});
             files = result.files;
             stageEvent('complete','download',`${megabytes(result.bytes)} MB`);
             if (result.failures.length) console.warn('Files still remote',result.failures);
             discardStale(entries, cache).catch(() => {});
         }
         if (cache && config.backgroundMB) pendingUpgrade=()=>{
-            upgrade(files,{cache,budgetBytes:config.backgroundMB*1048576,send:(name,file)=>worker.postMessage({type:'upgrade',name,file}),progress:p=>{upgraded=p;}})
+            const first=[new Set(lists.characters),wantedFiles([],localStorage),new Set(lists.world)];
+            upgrade(files,{cache,first,budgetBytes:config.backgroundMB*1048576,send:(name,file)=>worker.postMessage({type:'upgrade',name,file}),progress:p=>{upgraded=p;}})
                 .then(result=>console.info('Background download',JSON.stringify(result)));
         };
         start(files,true,streaming);
@@ -344,7 +369,7 @@ if (window.showDirectoryPicker) savedFolder().then(handle=>{
     remembered=handle;reuse.textContent=`Continue with ${handle.name}`;reuse.hidden=false;
 }).catch(()=>warn('Could not restore the previous folder. Select the folder again.'));
 addEventListener('resize', () => {
-    if (started) worker.postMessage({ type: 'resize', ...viewSettings(), width: Math.max(1, Math.round(innerWidth * devicePixelRatio)), height: Math.max(1, Math.round(innerHeight * devicePixelRatio)) });
+    if (booted) worker.postMessage({ type: 'resize', ...viewSettings(), width: Math.max(1, Math.round(innerWidth * devicePixelRatio)), height: Math.max(1, Math.round(innerHeight * devicePixelRatio)) });
 });
 const keys = new Set();
 const movement = () => worker.postMessage({ type: 'movement', values: [keys.has('KeyW'), keys.has('KeyS'), keys.has('KeyA'), keys.has('KeyD'), keys.has('ShiftLeft') || keys.has('ShiftRight'), keys.has('KeyQ'), keys.has('KeyE')] });

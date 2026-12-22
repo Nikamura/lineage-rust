@@ -149,3 +149,17 @@ test('streamed world entry skips prepared files without a cache warning',async()
     assert.equal(messages.some(message=>message.type==='entered'),true);
     assert.equal(run('loading'),false);
 });
+
+test('a file that finishes downloading replaces the remote one for the engine and the next preparation, even while loading',()=>{
+    const {state,run}=worker();
+    run('client.replace_file=(name,file)=>{state.replaced=[name,file];};globalThis.shared=[["client/Maps/A.unr",{url:"a"}],["client/Maps/B.unr",{url:"b"}]];setMounted(shared);loading=true;onmessage({data:{type:"upgrade",name:"maps/a.unr",file:"local"}});');
+    assert.deepEqual([...state.replaced],['maps/a.unr','local']);
+    assert.equal(run('shared[0][1]'),'local');
+    assert.equal(run('shared[1][1].url'),'b');
+});
+
+test('the game files can arrive after the engine started',async()=>{
+    const {run}=worker();
+    run('client=undefined;onmessage({data:{type:"files",files:[],gateway:"wss://x/gw"}});');
+    assert.equal((await run('delivered')).gateway,'wss://x/gw');
+});

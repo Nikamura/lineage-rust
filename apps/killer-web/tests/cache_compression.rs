@@ -65,7 +65,7 @@ fn original_scene_compression_preserves_every_encoded_byte() {
 
     let input = io::BufReader::with_capacity(1 << 20, std::fs::File::open(&path).unwrap());
     let mut compared = Compare { input: lz4_flex::frame::FrameDecoder::new(input), scratch: Vec::new(), bytes: 0 };
-    killer_assets::cache::encode_consuming(&mut compared, &stamp, scene, |_| {}).unwrap();
+    killer_assets::cache::encode_consuming(&mut compared, &stamp, scene, &[], &[], |_| {}).unwrap();
     assert_eq!(compared.input.read(&mut [0]).unwrap(), 0);
     std::fs::remove_file(path).unwrap();
     eprintln!("{tile}: zlib {zlib_ms:.1} ms / {zlib_bytes} bytes; LZ4 {lz4_ms:.1} ms / {lz4_bytes} bytes; {} bytes conferidos", compared.bytes);

@@ -1080,9 +1080,9 @@ pub fn encode<W: Write>(out: W, stamp: &SourceStamp, scene: &Scene, textures: &[
     encode_draws(out, stamp, scene, textures, alpha_maps, scene.draws.iter(), |_| {})
 }
 
-pub fn encode_consuming<W: Write>(out: W, stamp: &SourceStamp, mut scene: Scene, consume: impl FnMut(MeshDraw)) -> io::Result<()> {
+pub fn encode_consuming<W: Write>(out: W, stamp: &SourceStamp, mut scene: Scene, textures: &[(String, Arc<TextureData>)], alpha_maps: &[(String, Arc<TextureData>)], consume: impl FnMut(MeshDraw)) -> io::Result<()> {
     let draws = std::mem::take(&mut scene.draws);
-    encode_draws(out, stamp, &scene, &[], &[], draws.into_iter(), consume)
+    encode_draws(out, stamp, &scene, textures, alpha_maps, draws.into_iter(), consume)
 }
 
 fn encode_draws<W: Write, T: std::borrow::Borrow<MeshDraw>>(out: W, stamp: &SourceStamp, scene: &Scene, textures: &[(String, Arc<TextureData>)], alpha_maps: &[(String, Arc<TextureData>)], draws: impl ExactSizeIterator<Item = T>, mut consume: impl FnMut(T)) -> io::Result<()> {
@@ -1401,7 +1401,7 @@ mod tests {
         assert_eq!(bytemuck::cast_slice::<_, u8>(&scene.draws[0].instances), bytemuck::cast_slice::<_, u8>(&restored.scene.draws[0].instances));
         assert!(restored.scene.draws[1].instances.is_empty());
         let mut consuming = Vec::new();
-        encode_consuming(&mut consuming, &stamp, scene, |_| {}).unwrap();
+        encode_consuming(&mut consuming, &stamp, scene, &[], &[], |_| {}).unwrap();
         assert_eq!(consuming, bytes);
     }
 
@@ -1426,7 +1426,7 @@ mod tests {
         let count = scene.draws.len();
         let mut actual = Vec::new();
         let mut consumed = 0;
-        encode_consuming(&mut actual, &stamp, scene, |_| consumed += 1).unwrap();
+        encode_consuming(&mut actual, &stamp, scene, &[], &[], |_| consumed += 1).unwrap();
         assert_eq!(actual, expected);
         assert_eq!(consumed, count);
 
@@ -1436,7 +1436,7 @@ mod tests {
             fn flush(&mut self) -> io::Result<()> { Ok(()) }
         }
         let mut consumed = 0;
-        assert!(encode_consuming(Failing, &stamp, sample_scene(), |_| consumed += 1).is_err());
+        assert!(encode_consuming(Failing, &stamp, sample_scene(), &[], &[], |_| consumed += 1).is_err());
         assert_eq!(consumed, 0);
     }
 

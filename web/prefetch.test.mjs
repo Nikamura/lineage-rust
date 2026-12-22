@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {prefetch,discardStale,learnPaths,learnedPaths,wantedFiles} from './prefetch.mjs';
+import {prefetch,discardStale,learnPaths,learnedPaths,wantedFiles,LOBBY_KEY} from './prefetch.mjs';
 import {remoteEntries,stamp} from './remote.mjs';
 
 function memoryCache() {
@@ -118,4 +118,22 @@ test('arquivo acima do limite fica remoto até já estar no cache',async()=>{
     const second=await prefetch(entries,wanted,{cache,fetcher:fetcher(again),limitBytes:4});
     assert.ok(second.files[2][1] instanceof File);
     assert.deepEqual(again,[]);
+});
+
+test('required files are downloaded even when they are over the size limit',async()=>{
+    const log=[];
+    const {files}=await prefetch(entries,new Set(['system/a.ini']),{cache:memoryCache(),required:new Set(['sounds/big.ogg']),fetcher:fetcher(log),limitBytes:3});
+    assert.ok(files[0][1] instanceof File);
+    assert.ok(files[2][1] instanceof File);
+    assert.equal(files[1][1].url,'https://cdn.test/maps/lobby.unr');
+    assert.equal(log.length,2);
+});
+
+test('the lobby files are learned apart from those of the world',()=>{
+    const map=new Map();
+    const storage={getItem:key=>map.get(key) ?? null,setItem:(key,value)=>map.set(key,value)};
+    learnPaths(storage,['/client/Maps/22_22.unr']);
+    learnPaths(storage,['/client/Maps/lobby.unr'],20000,LOBBY_KEY);
+    assert.deepEqual([...wantedFiles([],storage,LOBBY_KEY)],['maps/lobby.unr']);
+    assert.deepEqual([...wantedFiles([],storage)],['maps/22_22.unr']);
 });

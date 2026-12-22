@@ -71,3 +71,19 @@ test('cache key does not depend on locale ordering of paths or options',async()=
     const forward=await cacheKey(accents,'{"é":"1","z":"2","a":"3"}','a','build');
     assert.equal(forward,await cacheKey([...accents].reverse(),'{"a":"3","z":"2","é":"1"}','a','build'));
 });
+
+test('cleanup removes what another build prepared and keeps the current one',async()=>{
+    const removed=[];
+    const entry=text=>({kind:'directory',async getFileHandle(){return {async getFile(){return {async text(){return text;}};}};}});
+    const root={
+        async *entries(){
+            yield ['a'.repeat(64),entry('{"build":"old"}')];
+            yield ['b'.repeat(64),entry('{"build":"new"}')];
+            yield ['c'.repeat(64),entry('{"version":1}')];
+            yield ['d'.repeat(64),entry('not json')];
+        },
+        async removeEntry(name){removed.push(name[0]);},
+    };
+    assert.equal(await discardUnpublished(root,true,'new'),3);
+    assert.deepEqual(removed,['a','c','d']);
+});

@@ -39,14 +39,18 @@ async function writer(directory,name) {
     };
 }
 
-async function prepare({files,settings,tile,trusted},exclusive=false) {
+async function prepare({files,settings,tile,trusted,module},exclusive=false) {
     const started=performance.now();
     if (!navigator.storage?.getDirectory) throw new Error('Local OPFS cache unavailable');
-    const root=await (await navigator.storage.getDirectory()).getDirectoryHandle('killer-prepared-v1',{create:true});
-    await discardUnpublished(root,exclusive);
+    const storage=await navigator.storage.getDirectory();
+    // Its keys changed on every visit, so it only ever grew.
+    await storage.removeEntry('killer-prepared-v1',{recursive:true}).catch(()=>{});
+    const root=await storage.getDirectoryHandle('killer-prepared-v2',{create:true});
     const stable=Boolean(config.build);
-    const bytes=stable?null:await wasmBytes();
+    // The engine compiled by the page's worker saves downloading and compiling it again.
+    const bytes=stable?module:await wasmBytes();
     const build=stable?config.build:await digest(bytes);
+    await discardUnpublished(root,exclusive,build).catch(()=>{});
     const key=await cacheKey(files,settings,tile,build);
     const directory=await root.getDirectoryHandle(key,{create:true});
     try {
@@ -79,6 +83,7 @@ async function prepare({files,settings,tile,trusted},exclusive=false) {
         sceneWriter.close();sceneWriter=null;
         traceWriter.close();traceWriter=null;
         metadata.version=1;
+        metadata.build=build;
         metadata.dependencies=trusted?'manifest':fingerprint_files(files,JSON.stringify(metadata.paths));
         const scene=await read(directory,'scene');
         const trace=await read(directory,'trace');

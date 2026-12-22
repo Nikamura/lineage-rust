@@ -1,4 +1,3 @@
-use crate::app::Screen;
 use crate::lobby::{Lobby, LobbyScreen};
 use l2_net::game::CharSelectEntry;
 use l2_net::login::GameServer;
@@ -83,29 +82,26 @@ pub fn servers() -> Vec<GameServer> {
     ]
 }
 
-pub fn apply(lobby: &mut Lobby, demo: LobbyDemo) -> Screen {
+pub fn apply(lobby: &mut Lobby, demo: LobbyDemo) -> LobbyScreen {
     match demo {
         LobbyDemo::Login => {
             lobby.enter(LobbyScreen::Login);
-            Screen::Login
         }
         LobbyDemo::Servers => {
             lobby.set_servers(&servers());
-            Screen::Servers
         }
         LobbyDemo::Characters => {
             lobby.set_characters(characters());
             lobby.select(0);
-            Screen::Characters
         }
         LobbyDemo::Create => {
             lobby.set_characters(characters());
             lobby.enter(LobbyScreen::Create);
             lobby.create.race = Some(1);
             lobby.choose();
-            Screen::Create
         }
     }
+    lobby.screen
 }
 
 #[cfg(test)]

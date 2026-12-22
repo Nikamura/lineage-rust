@@ -327,6 +327,51 @@ fn chunk(remote: &Remote, index: u64) -> io::Result<Rc<Vec<u8>>> {
     first.ok_or_else(|| io::ErrorKind::UnexpectedEof.into())
 }
 
+fn read_blob(blob: &web_sys::Blob, path: Option<&str>, start: u64, buffer: &mut [u8]) -> io::Result<()> {
+    let slice = blob.slice_with_f64_and_f64(start as f64, (start + buffer.len() as u64) as f64).map_err(js_error)?;
+    let reader = web_sys::FileReaderSync::new().map_err(js_error)?;
+    let data = match reader.read_as_array_buffer(&slice) {
+        Ok(data) => data,
+        Err(error) => {
+            if let Some(path) = path {
+                STALE.with(|stale| { stale.borrow_mut().insert(path.to_owned()); });
+            }
+            return Err(js_error(error));
+        }
+    };
+    let bytes = js_sys::Uint8Array::new(data.as_ref());
+    if bytes.length() as usize != buffer.len() { return Err(io::ErrorKind::UnexpectedEof.into()); }
+    bytes.copy_to(buffer);
+    Ok(())
+}
+
+/// Each synchronous read of a local file costs over a millisecond whatever its size, and package
+/// indexes are read a few kilobytes at a time, so small reads come from whole cached chunks.
+fn local_chunk(blob: &web_sys::Blob, path: &str, index: u64) -> io::Result<Rc<Vec<u8>>> {
+    let key: (Rc<str>, u64) = (path.into(), index);
+    if let Some(data) = CHUNKS.with(|chunks| chunks.borrow().map.get(&key).cloned()) { return Ok(data); }
+    let start = index * CHUNK;
+    let mut data = vec![0; (blob.size() as u64 - start).min(CHUNK) as usize];
+    read_blob(blob, Some(path), start, &mut data)?;
+    let data = Rc::new(data);
+    CHUNKS.with(|chunks| chunks.borrow_mut().insert(key, data.clone()));
+    Ok(data)
+}
+
+fn read_chunks(position: u64, buffer: &mut [u8], mut chunk: impl FnMut(u64) -> io::Result<Rc<Vec<u8>>>) -> io::Result<()> {
+    let mut done = 0;
+    while done < buffer.len() {
+        let at = position + done as u64;
+        let data = chunk(at / CHUNK)?;
+        let offset = (at % CHUNK) as usize;
+        let take = data.len().saturating_sub(offset).min(buffer.len() - done);
+        if take == 0 { return Err(io::ErrorKind::UnexpectedEof.into()); }
+        buffer[done..done + take].copy_from_slice(&data[offset..offset + take]);
+        done += take;
+    }
+    Ok(())
+}
+
 fn read_direct(remote: &Remote, position: u64, buffer: &mut [u8]) -> io::Result<()> {
     let mut done = 0;
     while done < buffer.len() {
@@ -435,35 +480,12 @@ impl Read for File {
                 return Ok(count);
             }
         }
-        match &self.file {
-            Source::Blob(file) => {
-                let blob = file.slice_with_f64_and_f64(self.position as f64, self.position as f64 + count as f64).map_err(js_error)?;
-                let reader = web_sys::FileReaderSync::new().map_err(js_error)?;
-                let buffer_data = match reader.read_as_array_buffer(&blob) {
-                    Ok(data) => data,
-                    Err(error) => {
-                        if let Some(path) = &self.path {
-                            STALE.with(|stale| { stale.borrow_mut().insert(path.clone()); });
-                        }
-                        return Err(js_error(error));
-                    }
-                };
-                let bytes = js_sys::Uint8Array::new(buffer_data.as_ref());
-                if bytes.length() as usize != count { return Err(io::ErrorKind::UnexpectedEof.into()); }
-                bytes.copy_to(&mut buffer[..count]);
-            }
-            Source::Remote(remote) if count as u64 >= 4 * CHUNK => read_direct(remote, self.position, &mut buffer[..count])?,
-            Source::Remote(remote) => {
-                let mut done = 0;
-                while done < count {
-                    let position = self.position + done as u64;
-                    let data = chunk(remote, position / CHUNK)?;
-                    let offset = (position % CHUNK) as usize;
-                    let take = (data.len() - offset).min(count - done);
-                    buffer[done..done + take].copy_from_slice(&data[offset..offset + take]);
-                    done += take;
-                }
-            }
+        let buffer = &mut buffer[..count];
+        match (&self.file, self.path.as_deref()) {
+            (Source::Blob(blob), Some(path)) if (count as u64) < CHUNK => read_chunks(self.position, buffer, |index| local_chunk(blob, path, index))?,
+            (Source::Blob(blob), path) => read_blob(blob, path, self.position, buffer)?,
+            (Source::Remote(remote), _) if count as u64 >= 4 * CHUNK => read_direct(remote, self.position, buffer)?,
+            (Source::Remote(remote), _) => read_chunks(self.position, buffer, |index| chunk(remote, index))?,
         }
         self.position += count as u64;
         Ok(count)
