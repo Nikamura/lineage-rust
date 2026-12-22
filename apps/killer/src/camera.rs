@@ -696,6 +696,16 @@ impl OrbitCamera {
         self.target + direction(self.yaw, self.pitch) * (self.view_distance() + ENGINE_CAMERA_HIT_MARGIN) - Vec3::Z * ENGINE_TRACE_END_DROP
     }
 
+    /// Put the camera where a director wants it. `collide` still keeps it out of walls.
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub fn direct(&mut self, focus: Vec3, yaw: f32, pitch: f32, distance: f32) {
+        self.default_move.moving = false;
+        self.target = focus;
+        self.yaw = yaw;
+        self.pitch = pitch;
+        self.desired_zoom = distance - ENGINE_BASE_DISTANCE;
+    }
+
     /// The turn that frees a view squeezed against a wall, for a viewer who is not steering. The smallest that gives
     /// enough room, or else the roomiest if it is clearly better.
     pub fn clearer_turn(&self, trace: impl Fn(Vec3, Vec3) -> Option<Hit>) -> Option<f32> {

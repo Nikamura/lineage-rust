@@ -105,7 +105,7 @@ if (spectator) {
     let hiddenTimer=0,paused='';
     addEventListener('message',({data,origin,source})=>{
         if (origin!==location.origin || source!==parent) return;
-        if (data?.type==='interface') {worker.postMessage({type:'interface',value:Boolean(data.value)});return;}
+        if (data?.type==='interface' || data?.type==='director') {worker.postMessage({type:data.type,value:Boolean(data.value)});return;}
         if (data?.type==='mute') {audio.mute(Boolean(data.value));return;}
         if (data?.type!=='watch' || typeof data.name!=='string') return;
         if (paused) paused=data.name; else if (data.name!==watching) tune(data.name);

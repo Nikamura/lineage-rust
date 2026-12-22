@@ -13,6 +13,8 @@ mod crest_file;
 #[cfg(target_arch = "wasm32")]
 mod network;
 pub mod protocol;
+#[cfg(any(target_arch = "wasm32", test))]
+mod director;
 pub mod entry_events;
 pub mod table_cache;
 #[cfg(target_arch = "wasm32")]

@@ -99,6 +99,7 @@ pub struct Runtime {
     pub camera_rest: f32,
     camera_turn: f32,
     camera_check: f32,
+    director: Option<crate::director::Director>,
     pub disconnect_accepted: bool,
     pub leave_requested: bool,
     pub exit_requested: bool,
@@ -167,7 +168,7 @@ impl Runtime {
         let music_times=client.read_system_text("alaudio.int").map(|text|{let ini=killer_ui::ini::parse_ini(&text);crate::zone_music::MusicTimes::read(|section,key|ini.get(section,key).map(str::to_owned))}).unwrap_or_default();
         if let Err(error)=shared.collision.tile(&mut client,&killer_assets::tiles::tile_name(anchor.x,anchor.y),&level) {log::warn!("colisão do tile: {error}");}
         Ok(Self { layout,mobile:Default::default(),joystick:Default::default(),joystick_sent:None,surface_size:size,client,audio,audio_frame:None,audio_time:0.0,world,ui,orbit,ground,trace,tables,cache:{let mut cache=CharacterCache::default();cache.set_sound_config(sound_config);cache},items:Default::default(),fences:Default::default(),sound_bank:Default::default(),shakes:Default::default(),fade:Default::default(),fade_shown:false,effects:Default::default(),flying_classes:Default::default(),abnormal:Default::default(),shared,walk_warned:Default::default(),walk_state:Default::default(),marks:Default::default(),level,zones,neighbours,moving_trace:Default::default(),options,video:None,labels:Vec::new(),lights,display,
-            bank:TextureBank::new(),radar_toggle:false,binds,modern,context:egui::Context::default(),painter:egui_wgpu::Renderer::new(renderer.device(),format,Default::default()),chat:Vec::new(),crest_inbox:Default::default(),scale,tile:killer_assets::tiles::tile_name(anchor.x,anchor.y),online:spawn.is_some(),spectating:false,show_interface:false,camera_rest:0.0,camera_turn:0.0,camera_check:0.0,disconnect_accepted:false,leave_requested:false,exit_requested:false,keyboard_moving:false,walk_keys:Default::default(),keyboard_sent:None,turn_keys:0.0,cursor:None,hovered:None,loading_profile:[setup_ms,ground_ms-setup_ms,trace_ms-ground_ms,started.elapsed().as_secs_f64()*1000.0-trace_ms],profile:[0.0;4],profile_frames:0,load_worst:0.0,load_total:0.0,loads:0,inflight:Default::default(),banks_age:0.0,zone_music:Default::default(),music_zone:None,music_times,fishing_host:Default::default(),fishing_target:None,appendix:Default::default(),windows_age:0.0,unseen_age:0.0,windows_saved:None,console_mark:Default::default() })
+            bank:TextureBank::new(),radar_toggle:false,binds,modern,context:egui::Context::default(),painter:egui_wgpu::Renderer::new(renderer.device(),format,Default::default()),chat:Vec::new(),crest_inbox:Default::default(),scale,tile:killer_assets::tiles::tile_name(anchor.x,anchor.y),online:spawn.is_some(),spectating:false,show_interface:false,camera_rest:0.0,camera_turn:0.0,camera_check:0.0,director:None,disconnect_accepted:false,leave_requested:false,exit_requested:false,keyboard_moving:false,walk_keys:Default::default(),keyboard_sent:None,turn_keys:0.0,cursor:None,hovered:None,loading_profile:[setup_ms,ground_ms-setup_ms,trace_ms-ground_ms,started.elapsed().as_secs_f64()*1000.0-trace_ms],profile:[0.0;4],profile_frames:0,load_worst:0.0,load_total:0.0,loads:0,inflight:Default::default(),banks_age:0.0,zone_music:Default::default(),music_zone:None,music_times,fishing_host:Default::default(),fishing_target:None,appendix:Default::default(),windows_age:0.0,unseen_age:0.0,windows_saved:None,console_mark:Default::default() })
     }
 
     pub fn ground_diagnostic(&self) -> Option<serde_json::Value> {
@@ -384,6 +385,14 @@ impl Runtime {
         self.surface_size = size;
         self.scale = scale;
         self.ui.resized(((size.0 as f32 / scale) as i32,(size.1 as f32 / scale) as i32));
+    }
+
+    pub fn direct(&mut self,on: bool) {
+        if on==self.director.is_some() {return;}
+        self.director=on.then(Default::default);
+        if !on && let Some(me)=&self.world.me {
+            self.orbit=crate::camera::OrbitCamera::behind(me.position,me.heading,self.orbit.settings);
+        }
     }
 
     pub fn begin_game(&mut self) -> Result<(),String> {
@@ -754,9 +763,22 @@ impl Runtime {
                 Err(error)=>{if engine.2.insert(error.clone()) {log::warn!("colisão da câmera: {error}");}None}
             }
         };
+        if self.spectating {self.camera_rest=(self.camera_rest-dt).max(0.0);}
+        let directing=self.spectating && self.camera_rest==0.0 && !self.orbit.special.active();
+        if let Some(director)=&mut self.director {
+            if !directing {director.cut();}
+            else if let Some(me)=&self.world.me {
+                let focus=self.orbit.target;
+                let subject=crate::director::Subject {id:me.object_id,focus,facing:crate::camera::ue_angle(me.heading as f32),moving:me.dest.is_some(),dead:me.dead};
+                let foe=self.world.target.or(me.target).filter(|&id|id!=me.object_id).and_then(|id|self.world.find(id))
+                    .map(|foe|crate::director::Foe {id:foe.object_id,focus:foe.position+(focus-me.position),radius:foe.collision_radius,dead:foe.dead});
+                let room=|from:Vec3,to:Vec3|trace(from,to).map_or(from.distance(to),|hit|hit.distance);
+                let view=director.update(dt,&subject,foe.as_ref(),self.orbit.distance,room);
+                self.orbit.direct(view.focus,view.yaw,view.pitch,view.distance);
+            }
+        }
         self.orbit.collide(trace);
-        if self.spectating {
-            self.camera_rest=(self.camera_rest-dt).max(0.0);
+        if self.spectating && self.director.is_none() {
             self.camera_check-=dt;
             if self.camera_rest>0.0 {self.camera_turn=0.0;}
             else if self.camera_check<=0.0 && self.camera_turn.abs()<0.05 {

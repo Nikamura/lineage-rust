@@ -485,6 +485,7 @@ function handle(data) {
         else if (data.type === 'paste') client.paste(data.text);
         else if (data.type === 'focus') client.focus(data.focused);
         else if (data.type === 'interface') client.show_interface(data.value);
+        else if (data.type === 'director') client.direct(data.value);
         else if (data.type === 'login') {
             const url = new URL(data.gateway);
             if (!['ws:','wss:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) throw new Error('Invalid gateway address');

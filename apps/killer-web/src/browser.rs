@@ -83,6 +83,7 @@ pub struct WebClient {
     right_pressed_at: Option<killer_platform::time::Instant>,
     network: crate::network::Network,
     show_interface: bool,
+    direct: bool,
     validate: crate::pace::ValidatePacer,
     previous_time: Option<f32>,
     demo_crowd: (usize,bool),
@@ -293,6 +294,12 @@ impl WebClient {
         if let Some(runtime)=&mut self.runtime {runtime.show_interface=show;}
     }
 
+    /// The camera cuts between shots by itself while watching.
+    pub fn direct(&mut self,on: bool) {
+        self.direct=on;
+        if let Some(runtime)=&mut self.runtime {runtime.direct(on);}
+    }
+
     pub fn preview_character(&mut self,slot: usize) {
         if let Some(lobby)=&mut self.lobby {lobby.lobby.select(slot);}
     }
@@ -357,6 +364,7 @@ impl WebClient {
                 runtime.spectating=self.network.spectating;
                 runtime.world.spectating=self.network.spectating;
                 runtime.show_interface=self.show_interface;
+                runtime.direct(self.direct);
                 for pending in self.entry_events.take() {runtime.apply(&pending,&mut self.renderer).map_err(error)?;}
                 let entering=runtime.world.me.is_none();
                 let teleported=matches!(&event,killer_world::session::SessionEvent::World(killer_world::WorldEvent::TeleportToLocation(value)) if runtime.world.me.as_ref().is_some_and(|me|me.object_id==value.target_id));
@@ -511,7 +519,7 @@ impl WebClient {
             free_camera: FreeCamera { position: Vec3::new(81000.0,146000.0,-2200.0), yaw: direction.y.atan2(direction.x), pitch: direction.z.asin() },
             movement: Movement::default(),
             touch_input: Default::default(), runtime: None, lobby:None, lobby_ui, boot_lobby:crate::lobby::Lobby::new(Default::default()), lobby_ui_enabled:true, lobby_shift:false, lobby_actions:Vec::new(), table_cache:Default::default(), audio_enabled:false, parked_audio:None, entry_events:Default::default(), loading_stats:String::new(), background_loading:false, pending_world:None, loading_art:false, progress:None, pending_events:Vec::new(), render_ms:0.0,hud_ms:0.0,render_frames:0,scale: scale.max(0.1), click: Default::default(), ui_drag: false, right_pressed_at: None,
-            show_interface:false,network: Default::default(),
+            show_interface:false,direct:false,network: Default::default(),
             validate: Default::default(),
             camera: Camera { eye: Vec3::new(81000.0,146000.0,-2200.0), target: Vec3::new(83400.0,148000.0,-3400.0),
                 fov_x_deg: 60.0, near: 10.0, far: 60000.0 }, previous_time: None, demo_crowd: (0,false) })
@@ -787,6 +795,7 @@ impl WebClient {
         }
         if self.runtime.is_none() && self.lobby_ui_enabled {self.lobby_ui.input.wheel(ticks);return;}
         if let Some(runtime) = &mut self.runtime && (runtime.spectating || !runtime.ui.wheel_over(x,y,ticks,&runtime.chat)) {
+            if runtime.spectating {runtime.camera_rest=10.0;}
             runtime.orbit.wheel(ticks,runtime.world.me.as_ref().map(|me|me.collision_radius));
             if let Some(command)=runtime.ui.tutorial.fire(killer_ui::tutorial::EVENT_ZOOM) {runtime.ui.keys.send(command);}
         }
