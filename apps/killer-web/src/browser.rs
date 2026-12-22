@@ -574,6 +574,9 @@ impl WebClient {
 
     pub fn enable_background_loading(&mut self) { self.background_loading = true; }
 
+    /// Whether the scene is incomplete because the browser is still compiling its shaders.
+    pub fn compiling(&mut self) -> bool { self.renderer.compiling() }
+
     pub fn set_demo_crowd(&mut self, crowd: u32, varied: bool) { self.demo_crowd = (crowd as usize,varied); }
 
     pub fn finish_world(&mut self, scene: Option<web_sys::Blob>, trace: Option<web_sys::Blob>) -> Result<String,JsValue> {

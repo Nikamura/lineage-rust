@@ -162,6 +162,13 @@ function refreshFile(name,file) {
     replaceMounted(name,file);
 }
 
+// A new scene stays behind the loading screen until its shaders are compiled. That takes a second or two the first time and
+// next to nothing afterwards, when the browser has them. Should one never arrive, the scene is shown without it.
+async function shadersReady() {
+    const limit=performance.now()+20000;
+    while (!failed && client?.compiling() && performance.now()<limit) await new Promise(resolve=>setTimeout(resolve,10));
+}
+
 async function loadWorld(tile) {
     const epoch=++loadEpoch;
     loading=true;
@@ -181,7 +188,10 @@ async function loadWorld(tile) {
         if (epoch!==loadEpoch || failed) return;
         stage('complete','world-prepare',prepared?(prepared.hit?'warm cache':'cold cache'):'no cache');
         status(prepared?.hit?'Installing map from cache…':'Installing map and interface…');
-        applyResult(JSON.parse(client.finish_world(prepared?.scene,prepared?.trace)));
+        const entered=JSON.parse(client.finish_world(prepared?.scene,prepared?.trace));
+        await shadersReady();
+        if (epoch!==loadEpoch || failed) return;
+        applyResult(entered);
         postMessage({type:'loadingStats',...JSON.parse(client.loading_stats()),cacheHit:prepared?.hit || false,prepareMs:prepared?.prepareMs || 0});
         loading=false;
         const queued=pendingPackets;
@@ -291,6 +301,7 @@ async function start(data) {
             client.load_scene(name, new Uint8Array(bytes), header.getBigUint64(12, true), header.getBigUint64(20, true));
         }
     }
+    await shadersReady();
     postMessage({ type: 'ready', localFiles: Boolean(data.files) });
 }
 

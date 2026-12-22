@@ -302,7 +302,7 @@ impl Items {
                 let lighting = view.actor_lighting(Query { position:placement.position,center,radius,bounds });
                 rendered.push(CharacterInstance { overlay: [0.0; 4], actor_id:object_id,actor_position:placement.position,collision_height:placement.shape.height,
                     shadow_caster:false,light_sphere:[center.x,center.y,center.z,radius],mesh:mesh.id,world,
-                    palette:vec![Mat4::IDENTITY;mesh.mesh.bones.len()],zone:view.zone_at(placement.position),lights:lighting.lights,pawn_lights:Vec::new(),
+                    palette:vec![Mat4::IDENTITY;mesh.mesh.bones.len()].into(),zone:view.zone_at(placement.position),lights:lighting.lights,pawn_lights:Vec::new(),
                     ambient:lighting.ambient,sun_affect:lighting.sun_affect });
             }
         }

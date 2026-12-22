@@ -144,7 +144,8 @@ impl Renderer {
                 }
             }
         }
-        for draw in &mut self.draws {
+        for draw in self.draws.moving(&self.zones) {
+            let draw = self.draws.get_mut(draw);
             let Some(moving) = &mut draw.moving else {
                 continue;
             };

@@ -1,4 +1,5 @@
 pub mod camera;
+mod compile;
 pub mod coronas;
 pub mod display_modes;
 pub mod environment;
@@ -10,6 +11,7 @@ pub mod pipeline;
 pub mod particles;
 pub mod present;
 pub mod radar;
+pub mod recipe;
 pub mod renderer;
 pub mod shadow;
 pub mod shadow_blur;

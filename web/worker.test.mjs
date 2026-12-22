@@ -8,7 +8,7 @@ function worker() {
     const messages = [];
     const state = {disconnects:0,closed:0,inputs:0};
     const context = vm.createContext({postMessage:message=>messages.push(message),console:{error(){}},WebAssembly,state,performance:{now:()=>0},requestAnimationFrame:callback=>{state.nextFrame=callback;}});
-    vm.runInContext(source+`\nclient={lobby_error(text){state.lobbyError=text;},disconnect(){state.disconnects++;},pointer(){state.inputs++;}};socket={close(){state.closed++;}};`,context);
+    vm.runInContext(source+`\nclient={lobby_error(text){state.lobbyError=text;},disconnect(){state.disconnects++;},pointer(){state.inputs++;},compiling(){return false;}};socket={close(){state.closed++;}};`,context);
     return {messages,state,run:code=>vm.runInContext(code,context)};
 }
 
@@ -148,6 +148,50 @@ test('streamed world entry skips prepared files without a cache warning',async()
     assert.equal(messages.some(message=>message.type==='warning'),false);
     assert.equal(messages.some(message=>message.type==='entered'),true);
     assert.equal(run('loading'),false);
+});
+
+// Starts to enter a world whose shaders are still compiling. `tick` lets one waiting timer go off.
+async function compilingWorld() {
+    const context=worker();
+    const turn=()=>new Promise(resolve=>setImmediate(resolve));
+    const task=context.run(`
+        state.timers=[];
+        globalThis.setTimeout=callback=>{state.timers.push(callback);};
+        state.compiling=true;
+        client.compiling=()=>state.compiling;
+        client.finish_world=()=>{state.installed=true;return '{"entered":true}';};
+        client.loading_stats=()=>"{}";
+        client.game_receive=bytes=>{state.received=bytes[0];return "{}";};
+        loadWorld("23_24");
+    `);
+    await turn();
+    return {...context,task,tick:async()=>{context.state.timers.shift()();await turn();}};
+}
+
+test('a new world stays behind the loading screen until its shaders are compiled',async()=>{
+    const {state,messages,run,task,tick}=await compilingWorld();
+    run('pendingPackets.push(new Uint8Array([7]).buffer);');
+    await tick();
+    assert.equal(state.installed,true);
+    assert.equal(run('loading'),true);
+    assert.equal(state.received,undefined);
+    assert.equal(messages.some(message=>message.type==='entered'),false);
+    state.compiling=false;
+    await tick();
+    await task;
+    assert.equal(run('loading'),false);
+    assert.equal(state.received,7);
+    assert.equal(messages.some(message=>message.type==='entered'),true);
+});
+
+test('a world whose shaders were still compiling is not entered after a disconnect',async()=>{
+    const {state,messages,run,task,tick}=await compilingWorld();
+    run('disconnected(new Error("closed"));');
+    state.compiling=false;
+    await tick();
+    await task;
+    assert.equal(messages.some(message=>message.type==='entered'),false);
+    assert.equal(run('failed'),false);
 });
 
 test('a file that finishes downloading replaces the remote one for the engine and the next preparation, even while loading',()=>{

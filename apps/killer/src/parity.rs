@@ -231,7 +231,7 @@ fn skinning_parity(mesh: &CharacterMesh, master: &CharacterMesh, label: &str, re
 }
 
 fn attached_world(character: &LoadedCharacter, part: usize, pose: &[Mat4], collision: Collision) -> Option<Mat4> {
-    let palette = character.palette(part, pose, collision)?;
+    let palette = character.palette(part, pose, &character.skin(pose), collision)?;
     Some(character.world(part, Vec3::ZERO, 0) * palette[0])
 }
 
@@ -620,7 +620,7 @@ fn the_beret_sits_on_the_dwarf_head() {
     let center = beret.vertices.iter().map(|v| world.transform_point3(Vec3::from(v.position))).sum::<Vec3>()
         / beret.vertices.len() as f32;
     let body = character.parts().iter().position(|(_, m)| m.slot == SLOT_BODY).unwrap();
-    let body_palette = character.palette(body, &pose, collision).unwrap();
+    let body_palette = character.palette(body, &pose, &character.skin(&pose), collision).unwrap();
     let body_mesh = character.parts()[body].1.clone();
     let body_top = body_mesh
         .vertices

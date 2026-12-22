@@ -61,11 +61,7 @@ struct Material {
     projection: array<mat4x4<f32>, 8>,
 };
 
-const KIND_STATIC_MESH: u32 = 0u;
 const KIND_BSP: u32 = 1u;
-const KIND_TERRAIN: u32 = 2u;
-const KIND_ACTOR: u32 = 3u;
-const KIND_SPRITE: u32 = 4u;
 const MODULATE_2X: f32 = 2.0;
 const STATIC_MESH_LIGHT_HALF: f32 = 0.5;
 const D3D_SUN_SCALE: f32 = 0.875;
@@ -106,8 +102,11 @@ struct VertexOutput {
     @location(2) color: vec4<f32>,
     @location(3) normal: vec3<f32>,
     @location(4) world_pos: vec3<f32>,
-    @location(5) actor_fade: f32,
+    // What the actor's alpha does to a pass: a factor on its colour, a factor on its alpha, an alpha of its own.
+    @location(5) @interpolate(flat) modifier: vec3<f32>,
 };
+
+const UNMODIFIED: vec3<f32> = vec3<f32>(1.0, 1.0, 0.0);
 
 fn sun_term(normal: vec3<f32>) -> vec3<f32> {
     let lambert = max(dot(normalize(normal), -environment.sun_dir.xyz), 0.0);
@@ -121,21 +120,20 @@ fn lightmap_slice() -> u32 {
     return u32(trunc(environment.hour.x * f32(slices) / HOURS_PER_DAY)) % slices;
 }
 
-fn bsp_light(lightmap_uv: vec2<f32>) -> vec3<f32> {
-    if (material.lightmap_slices == 0u) {
-        return vec3<f32>(BSP_LIGHTMAP);
-    }
+fn lightmap(lightmap_uv: vec2<f32>) -> vec3<f32> {
     return textureSample(lightmap_texture, lightmap_sampler, lightmap_uv, lightmap_slice()).rgb;
+}
+
+fn bsp_light(lightmap: vec3<f32>) -> vec3<f32> {
+    let tint = mix(vec3<f32>(1.0), MODULATE_2X * environment.bsp_ambient.rgb, f32(object_sun_affect()));
+    return tint * MODULATE_2X * lightmap;
 }
 
 const INTENSITY_SLICE_HOURS: f32 = 3.0;
 const INTENSITY_FIRST_HOUR: f32 = 1.5;
 
-fn terrain_intensity(mask_uv: vec2<f32>, vertex_alpha: f32) -> f32 {
+fn terrain_intensity(mask_uv: vec2<f32>) -> f32 {
     let slices = material.lightmap_slices;
-    if (slices == 0u) {
-        return vertex_alpha;
-    }
     let dims = vec2<f32>(textureDimensions(lightmap_texture));
     let uv = mask_uv * (dims - 1.0) / dims;
     let hour = environment.hour.x - floor(environment.hour.x / HOURS_PER_DAY) * HOURS_PER_DAY;
@@ -155,68 +153,36 @@ fn terrain_intensity(mask_uv: vec2<f32>, vertex_alpha: f32) -> f32 {
     return trunc(a * (1.0 - fraction) + b * fraction + 1e-3) / 255.0;
 }
 
-fn light_factor(normal: vec3<f32>, color: vec4<f32>, lightmap_uv: vec2<f32>) -> vec3<f32> {
-    let sun_affect = f32(object_sun_affect());
-    switch material.kind {
-        case KIND_BSP: {
-            let lm = bsp_light(lightmap_uv);
-            if (material.modulate_2x == 0u) {
-                return lm;
-            }
-            let tint = mix(vec3<f32>(1.0), MODULATE_2X * environment.bsp_ambient.rgb, sun_affect);
-            return tint * MODULATE_2X * lm;
-        }
-        case KIND_TERRAIN: {
-            let sun = environment.terrain_sun.rgb * environment.terrain_sun.a * terrain_intensity(lightmap_uv, color.a);
-            let d = color.rgb + 0.5 * sun + 0.5 * environment.terrain_ambient.rgb;
-            return MODULATE_2X * clamp(d, vec3<f32>(0.0), vec3<f32>(1.0));
-        }
-        case KIND_ACTOR: {
-            let ambient = select(object_ambient(), environment.actor_ambient.rgb * 0.5, sun_affect != 0.0);
-            let d = ambient + sun_term(normal) * D3D_SUN_SCALE * object_sun_visible() + color.rgb;
-            return MODULATE_2X * clamp(d, vec3<f32>(0.0), vec3<f32>(1.0));
-        }
-        case KIND_SPRITE: {
-            return color.rgb;
-        }
-        case 5u, 6u: {
-            return 2.0 * color.rgb;
-        }
-        case KIND_STATIC_MESH, default: {
-            if (material.modulate_2x == 0u) {
-                return vec3<f32>(1.0);
-            }
-            let ambient = select(material.ambient.rgb, environment.static_mesh_ambient.rgb * 0.5, sun_affect != 0.0);
-            let sun = sun_term(normal) * STATIC_MESH_LIGHT_HALF * D3D_SUN_SCALE * zones[object_zone()].sun.x;
-            let d = ambient + sun + color.rgb;
-            return MODULATE_2X * clamp(d, vec3<f32>(0.0), vec3<f32>(1.0));
-        }
-    }
+fn terrain_light(color: vec3<f32>, intensity: f32) -> vec3<f32> {
+    let sun = environment.terrain_sun.rgb * environment.terrain_sun.a * intensity;
+    let d = color + 0.5 * sun + 0.5 * environment.terrain_ambient.rgb;
+    return MODULATE_2X * clamp(d, vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
-fn fog_target() -> vec4<f32> {
-    if (material.padding.x != 0u) {
-        return vec4<f32>(0.0);
-    }
-    switch material.fog_mode {
-        case 1u: {
-            return vec4<f32>(0.0, 0.0, 0.0, environment.fog_color.a);
-        }
-        case 2u: {
-            return vec4<f32>(vec3<f32>(127.0 / 255.0), environment.fog_color.a);
-        }
-        default: {
-            return environment.fog_color;
-        }
-    }
+fn actor_light(normal: vec3<f32>, color: vec3<f32>) -> vec3<f32> {
+    let ambient = select(object_ambient(), environment.actor_ambient.rgb * 0.5, object_sun_affect() != 0u);
+    let d = ambient + sun_term(normal) * D3D_SUN_SCALE * object_sun_visible() + color;
+    return MODULATE_2X * clamp(d, vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
+fn static_mesh_light(normal: vec3<f32>, color: vec3<f32>) -> vec3<f32> {
+    let ambient = select(material.ambient.rgb, environment.static_mesh_ambient.rgb * 0.5, object_sun_affect() != 0u);
+    let sun = sun_term(normal) * STATIC_MESH_LIGHT_HALF * D3D_SUN_SCALE * zones[object_zone()].sun.x;
+    let d = ambient + sun + color;
+    return MODULATE_2X * clamp(d, vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
+// The zone's fog, or what a pass that adds to or filters the picture has to fade to: black and mid grey.
+fn fog_color() -> vec3<f32> {
+    let constant = select(0.0, 127.0 / 255.0, material.fog_mode == 2u);
+    return select(vec3<f32>(constant), environment.fog_color.rgb, material.fog_mode == 0u);
 }
 
 fn distance_fog(color: vec3<f32>, world_pos: vec3<f32>) -> vec3<f32> {
-    let fog_to = fog_target();
-    if (fog_to.a == 0.0 || environment.fog_range.y <= environment.fog_range.x) {
+    if (material.padding.x != 0u || environment.fog_color.a == 0.0 || environment.fog_range.y <= environment.fog_range.x) {
         return color;
     }
     let depth = (camera.view * vec4<f32>(world_pos, 1.0)).z;
     let fog = clamp((depth - environment.fog_range.x) / (environment.fog_range.y - environment.fog_range.x), 0.0, 1.0);
-    return mix(color, fog_to.rgb, fog);
+    return mix(color, fog_color(), fog);
 }

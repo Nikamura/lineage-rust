@@ -1,3 +1,5 @@
+use crate::compile::Pipeline;
+use crate::recipe::{Bindings, Recipe};
 use crate::skinned::{ObjectUniform, SkinnedVertex};
 use bytemuck::{Pod, Zeroable};
 use killer_assets::scene::sky::SkyTint;
@@ -9,6 +11,13 @@ use std::num::NonZeroU64;
 
 pub const MAX_STAGES: usize = 8;
 pub const MATERIAL_STRIDE: u64 = 1024;
+
+/// The bindings of `shader_common.wgsl`'s material group; the sampler of a texture comes right after it.
+pub const STAGE_BINDINGS: [u32; MAX_STAGES] = [0, 2, 4, 13, 15, 17, 19, 21];
+pub const CUBE_BINDING: u32 = 6;
+pub const MASK_BINDING: u32 = 8;
+pub const MATERIAL_BINDING: u32 = 10;
+pub const LIGHTMAP_BINDING: u32 = 11;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -252,6 +261,17 @@ pub enum CullMode {
     Front,
 }
 
+/// Where a draw's vertices come from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Vertices {
+    Static,
+    /// Decorations: one mesh, placed by an instance buffer.
+    Instanced,
+    /// An actor under `UL2ColorModifier`'s alpha, which the instance carries.
+    Faded,
+    Skinned,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct PipelineKey {
     pub src: BlendFactor,
@@ -261,18 +281,18 @@ pub struct PipelineKey {
     pub z_test: bool,
     pub cull: CullMode,
     pub bsp_projector: bool,
-    pub instanced: bool,
-    pub faded: bool,
+    pub vertices: Vertices,
+    pub recipe: Recipe,
 }
 
 impl PipelineKey {
-    pub fn of(pass: &Pass, kind: DrawKind) -> Self {
+    pub fn of(pass: &Pass, kind: DrawKind, vertices: Vertices, recipe: Recipe) -> Self {
         let cull = match (pass.two_sided, kind) {
             (true, _) => CullMode::None,
             (false, DrawKind::Bsp) => CullMode::Front,
             (false, _) => CullMode::Back,
         };
-        Self { src: pass.src, dst: pass.dst, alpha_blend: pass.alpha_blend, z_write: pass.z_write, z_test: pass.z_test, cull, bsp_projector: false, instanced: false, faded: false }
+        Self { src: pass.src, dst: pass.dst, alpha_blend: pass.alpha_blend, z_write: pass.z_write, z_test: pass.z_test, cull, bsp_projector: false, vertices, recipe }
     }
 
     /// The pipeline of a pass under `UL2ColorModifier`'s alpha: `ONE/ZERO` is promoted to `SRCALPHA/INVSRCALPHA` and the alpha comes from the instance.
@@ -282,8 +302,7 @@ impl PipelineKey {
             src: if promote { BlendFactor::SrcAlpha } else { self.src },
             dst: if promote { BlendFactor::InvSrcAlpha } else { self.dst },
             alpha_blend: self.alpha_blend || promote,
-            instanced: false,
-            faded: true,
+            vertices: Vertices::Faded,
             ..self
         }
     }
@@ -324,9 +343,9 @@ pub fn blend_state(key: &PipelineKey) -> Option<wgpu::BlendState> {
 pub const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 pub const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
-pub const STATIC_SHADER: &str = concat!(include_str!("shader_common.wgsl"), include_str!("material.wgsl"), include_str!("shader.wgsl"));
-pub const SKINNED_SHADER: &str = concat!(include_str!("shader_common.wgsl"), include_str!("material.wgsl"), include_str!("skinned.wgsl"));
-pub const SHADOW_SHADER: &str = include_str!("shadow.wgsl");
+const STATIC_SHADER: &str = concat!(include_str!("shader_common.wgsl"), include_str!("material.wgsl"), include_str!("shader.wgsl"));
+const SKINNED_SHADER: &str = concat!(include_str!("shader_common.wgsl"), include_str!("material.wgsl"), include_str!("skinned.wgsl"));
+const SHADOW_SHADER: &str = include_str!("shadow.wgsl");
 
 fn vertex_layout() -> wgpu::VertexBufferLayout<'static> {
     const ATTRIBUTES: [wgpu::VertexAttribute; 5] = wgpu::vertex_attr_array![
@@ -355,71 +374,74 @@ fn skinned_vertex_layout() -> wgpu::VertexBufferLayout<'static> {
     wgpu::VertexBufferLayout { array_stride: size_of::<SkinnedVertex>() as u64, step_mode: wgpu::VertexStepMode::Vertex, attributes: &ATTRIBUTES }
 }
 
-struct Variant {
-    label: &'static str,
-    layout: wgpu::PipelineLayout,
-    shader: wgpu::ShaderModule,
-    vertex: wgpu::VertexBufferLayout<'static>,
-    pipelines: FxHashMap<PipelineKey, wgpu::RenderPipeline>,
+/// The fragment shader of a pipeline: what is left of its key once blending, depth and culling are set aside.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct FragmentKey {
+    recipe: Recipe,
+    skinned: bool,
+    bias: bool,
 }
 
-impl Variant {
-    fn prepare(&mut self, device: &wgpu::Device, color_format: wgpu::TextureFormat, key: PipelineKey, sample_count: u32) {
-        self.pipelines.entry(key).or_insert_with(|| {
-            let mut buffers = vec![Some(self.vertex.clone())];
-            if key.instanced { buffers.push(Some(decoration_instance_layout())); }
-            if key.faded { buffers.push(Some(fade_instance_layout())); }
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some(self.label),
-                layout: Some(&self.layout),
-                vertex: wgpu::VertexState { module: &self.shader, entry_point: Some(if key.instanced { "vs_instanced" } else if key.faded { "vs_faded" } else { "vs_main" }), buffers: &buffers, compilation_options: Default::default() },
-                fragment: Some(wgpu::FragmentState {
-                    module: &self.shader,
-                    entry_point: Some(if key.bsp_projector { "fs_bsp_projector" } else { "fs_main" }),
-                    targets: &[Some(wgpu::ColorTargetState { format: color_format, blend: blend_state(&key), write_mask: wgpu::ColorWrites::ALL })],
-                    compilation_options: Default::default(),
-                }),
-                primitive: wgpu::PrimitiveState {
-                    topology: wgpu::PrimitiveTopology::TriangleList,
-                    front_face: wgpu::FrontFace::Ccw,
-                    cull_mode: match key.cull {
-                        CullMode::None => None,
-                        CullMode::Back => Some(wgpu::Face::Back),
-                        CullMode::Front => Some(wgpu::Face::Front),
-                    },
-                    ..Default::default()
-                },
-                depth_stencil: Some(wgpu::DepthStencilState {
-                    format: DEPTH_FORMAT,
-                    depth_write_enabled: Some(key.z_write),
-                    depth_compare: Some(if key.z_test { wgpu::CompareFunction::LessEqual } else { wgpu::CompareFunction::Always }),
-                    stencil: Default::default(),
-                    bias: Default::default(),
-                }),
-                multisample: wgpu::MultisampleState { count: sample_count, ..Default::default() },
-                multiview_mask: None,
-                cache: None,
-            })
-        });
-    }
-}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PipelineId(u32);
 
 pub struct Pipelines {
     pub group0_layout: wgpu::BindGroupLayout,
-    pub material_layout: wgpu::BindGroupLayout,
     pub object_layout: wgpu::BindGroupLayout,
     pub shadow: wgpu::RenderPipeline,
     color_format: wgpu::TextureFormat,
     sample_count: u32,
-    statics: Variant,
-    skinned: Variant,
+    static_vertices: wgpu::ShaderModule,
+    skinned_vertices: wgpu::ShaderModule,
+    fragments: FxHashMap<FragmentKey, wgpu::ShaderModule>,
+    material_layouts: FxHashMap<Bindings, wgpu::BindGroupLayout>,
+    layouts: FxHashMap<(Bindings, bool), wgpu::PipelineLayout>,
+    ids: FxHashMap<PipelineKey, PipelineId>,
+    made: Vec<(PipelineKey, Pipeline)>,
+    compiling: Vec<PipelineId>,
+}
+
+fn wgsl(device: &wgpu::Device, label: &str, source: std::borrow::Cow<'_, str>) -> wgpu::ShaderModule {
+    device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(label), source: wgpu::ShaderSource::Wgsl(source) })
+}
+
+fn material_layout(device: &wgpu::Device, bindings: Bindings) -> wgpu::BindGroupLayout {
+    let texture = |binding, view_dimension| wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension, multisampled: false },
+        count: None,
+    };
+    let sampler = |binding| wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+        count: None,
+    };
+    let mut entries = vec![wgpu::BindGroupLayoutEntry {
+        binding: MATERIAL_BINDING,
+        visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+        ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: true, min_binding_size: NonZeroU64::new(size_of::<MaterialGpu>() as u64) },
+        count: None,
+    }];
+    for (_, binding) in STAGE_BINDINGS.into_iter().enumerate().filter(|&(slot, _)| bindings.samples_stage(slot)) {
+        entries.extend([texture(binding, wgpu::TextureViewDimension::D2Array), sampler(binding + 1)]);
+    }
+    if bindings.samples_cube() {
+        entries.extend([texture(CUBE_BINDING, wgpu::TextureViewDimension::Cube), sampler(CUBE_BINDING + 1)]);
+    }
+    if bindings.samples_mask() {
+        entries.extend([texture(MASK_BINDING, wgpu::TextureViewDimension::D2), sampler(MASK_BINDING + 1)]);
+    }
+    if bindings.samples_lightmap() {
+        entries.extend([texture(LIGHTMAP_BINDING, wgpu::TextureViewDimension::D2Array), sampler(LIGHTMAP_BINDING + 1)]);
+    }
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("material"), entries: &entries })
 }
 
 impl Pipelines {
     pub fn new(device: &wgpu::Device, color_format: wgpu::TextureFormat) -> Self {
-        let statics_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("killer"), source: wgpu::ShaderSource::Wgsl(STATIC_SHADER.into()) });
-        let skinned_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("skinned"), source: wgpu::ShaderSource::Wgsl(SKINNED_SHADER.into()) });
-        let shadow_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("shadow"), source: wgpu::ShaderSource::Wgsl(SHADOW_SHADER.into()) });
+        let shadow_shader = wgsl(device, "shadow", SHADOW_SHADER.into());
         let uniform_entry = |binding: u32, visibility: wgpu::ShaderStages| wgpu::BindGroupLayoutEntry {
             binding,
             visibility,
@@ -436,51 +458,6 @@ impl Pipelines {
             label: Some("group0"),
             entries: &[uniform_entry(0, wgpu::ShaderStages::VERTEX_FRAGMENT), uniform_entry(1, wgpu::ShaderStages::FRAGMENT), storage_entry(2, wgpu::ShaderStages::FRAGMENT)],
         });
-        let texture_entry = |binding, view_dimension| wgpu::BindGroupLayoutEntry {
-            binding,
-            visibility: wgpu::ShaderStages::FRAGMENT,
-            ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension, multisampled: false },
-            count: None,
-        };
-        let sampler_entry = |binding| wgpu::BindGroupLayoutEntry {
-            binding,
-            visibility: wgpu::ShaderStages::FRAGMENT,
-            ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-            count: None,
-        };
-        let material_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("material"),
-            entries: &[
-                texture_entry(0, wgpu::TextureViewDimension::D2Array),
-                sampler_entry(1),
-                texture_entry(2, wgpu::TextureViewDimension::D2Array),
-                sampler_entry(3),
-                texture_entry(4, wgpu::TextureViewDimension::D2Array),
-                sampler_entry(5),
-                texture_entry(6, wgpu::TextureViewDimension::Cube),
-                sampler_entry(7),
-                texture_entry(8, wgpu::TextureViewDimension::D2),
-                sampler_entry(9),
-                texture_entry(11, wgpu::TextureViewDimension::D2Array),
-                sampler_entry(12),
-                texture_entry(13, wgpu::TextureViewDimension::D2Array),
-                sampler_entry(14),
-                texture_entry(15, wgpu::TextureViewDimension::D2Array),
-                sampler_entry(16),
-                texture_entry(17, wgpu::TextureViewDimension::D2Array),
-                sampler_entry(18),
-                texture_entry(19, wgpu::TextureViewDimension::D2Array),
-                sampler_entry(20),
-                texture_entry(21, wgpu::TextureViewDimension::D2Array),
-                sampler_entry(22),
-                wgpu::BindGroupLayoutEntry {
-                    binding: 10,
-                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                    ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: true, min_binding_size: NonZeroU64::new(size_of::<MaterialGpu>() as u64) },
-                    count: None,
-                },
-            ],
-        });
         let object_entry = wgpu::BindGroupLayoutEntry {
             binding: 0,
             visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
@@ -490,16 +467,6 @@ impl Pipelines {
         let object_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("objeto"),
             entries: &[object_entry, storage_entry(1, wgpu::ShaderStages::VERTEX)],
-        });
-        let statics_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("killer"),
-            bind_group_layouts: &[Some(&group0_layout), Some(&material_layout)],
-            immediate_size: 0,
-        });
-        let skinned_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("skinned"),
-            bind_group_layouts: &[Some(&group0_layout), Some(&material_layout), Some(&object_layout)],
-            immediate_size: 0,
         });
         let shadow_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("shadow"),
@@ -517,42 +484,134 @@ impl Pipelines {
             multiview_mask: None,
             cache: None,
         });
-        let statics = Variant { label: "killer", layout: statics_layout, shader: statics_shader, vertex: vertex_layout(), pipelines: FxHashMap::default() };
-        let skinned = Variant { label: "skinned", layout: skinned_layout, shader: skinned_shader, vertex: skinned_vertex_layout(), pipelines: FxHashMap::default() };
-        Self { group0_layout, material_layout, object_layout, shadow, color_format, sample_count: 1, statics, skinned }
+        Self {
+            group0_layout,
+            object_layout,
+            shadow,
+            color_format,
+            sample_count: 1,
+            static_vertices: wgsl(device, "killer", STATIC_SHADER.into()),
+            skinned_vertices: wgsl(device, "skinned", SKINNED_SHADER.into()),
+            fragments: FxHashMap::default(),
+            material_layouts: FxHashMap::default(),
+            layouts: FxHashMap::default(),
+            ids: FxHashMap::default(),
+            made: Vec::new(),
+            compiling: Vec::new(),
+        }
     }
 
-    pub fn prepare(&mut self, device: &wgpu::Device, key: PipelineKey, skinned: bool) {
-        let variant = if skinned { &mut self.skinned } else { &mut self.statics };
-        variant.prepare(device, self.color_format, key, self.sample_count);
+    pub fn material_layout(&mut self, device: &wgpu::Device, bindings: Bindings) -> &wgpu::BindGroupLayout {
+        self.material_layouts.entry(bindings).or_insert_with(|| material_layout(device, bindings))
+    }
+
+    pub fn prepare(&mut self, device: &wgpu::Device, key: PipelineKey) -> PipelineId {
+        if let Some(&id) = self.ids.get(&key) {
+            return id;
+        }
+        let id = PipelineId(self.made.len() as u32);
+        let pipeline = self.start(device, key, id);
+        self.made.push((key, pipeline));
+        self.ids.insert(key, id);
+        id
+    }
+
+    fn start(&mut self, device: &wgpu::Device, key: PipelineKey, id: PipelineId) -> Pipeline {
+        let pipeline = Pipeline::start(device, || self.build(device, key));
+        if pipeline.get().is_none() {
+            self.compiling.push(id);
+        }
+        pipeline
+    }
+
+    /// `None` while it is being compiled: what needs it is left out of the frame.
+    pub fn get(&self, id: PipelineId) -> Option<&wgpu::RenderPipeline> {
+        self.made[id.0 as usize].1.get()
+    }
+
+    /// Takes in the pipelines compiled since the last call. Returns whether any is still being compiled.
+    pub fn collect(&mut self, device: &wgpu::Device) -> bool {
+        for id in std::mem::take(&mut self.compiling) {
+            let (key, pipeline) = &self.made[id.0 as usize];
+            if pipeline.compiled() {
+                self.made[id.0 as usize].1 = self.build(device, *key).into();
+            } else {
+                self.compiling.push(id);
+            }
+        }
+        !self.compiling.is_empty()
+    }
+
+    fn build(&mut self, device: &wgpu::Device, key: PipelineKey) -> wgpu::RenderPipeline {
+        let skinned = key.vertices == Vertices::Skinned;
+        let bindings = key.recipe.bindings();
+        self.material_layout(device, bindings);
+        let layout = self.layouts.entry((bindings, skinned)).or_insert_with(|| {
+            let groups = [Some(&self.group0_layout), self.material_layouts.get(&bindings), Some(&self.object_layout)];
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("material"), bind_group_layouts: &groups[..if skinned { 3 } else { 2 }], immediate_size: 0 })
+        });
+        let fragment = FragmentKey { recipe: key.recipe, skinned, bias: key.bsp_projector };
+        let fragment = self.fragments.entry(fragment).or_insert_with(|| {
+            let shared = if skinned { SKINNED_SHADER } else { STATIC_SHADER };
+            wgsl(device, "material", (shared.to_owned() + &key.recipe.fragment(key.bsp_projector)).into())
+        });
+        let (vertices, entry, buffers) = match key.vertices {
+            Vertices::Static => (&self.static_vertices, "vs_main", vec![Some(vertex_layout())]),
+            Vertices::Instanced => (&self.static_vertices, "vs_instanced", vec![Some(vertex_layout()), Some(decoration_instance_layout())]),
+            Vertices::Faded => (&self.static_vertices, "vs_faded", vec![Some(vertex_layout()), Some(fade_instance_layout())]),
+            Vertices::Skinned => (&self.skinned_vertices, "vs_main", vec![Some(skinned_vertex_layout())]),
+        };
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("material"),
+            layout: Some(layout),
+            vertex: wgpu::VertexState { module: vertices, entry_point: Some(entry), buffers: &buffers, compilation_options: Default::default() },
+            fragment: Some(wgpu::FragmentState {
+                module: fragment,
+                entry_point: Some("fs_main"),
+                targets: &[Some(wgpu::ColorTargetState { format: self.color_format, blend: blend_state(&key), write_mask: wgpu::ColorWrites::ALL })],
+                compilation_options: Default::default(),
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                front_face: wgpu::FrontFace::Ccw,
+                cull_mode: match key.cull {
+                    CullMode::None => None,
+                    CullMode::Back => Some(wgpu::Face::Back),
+                    CullMode::Front => Some(wgpu::Face::Front),
+                },
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH_FORMAT,
+                depth_write_enabled: Some(key.z_write),
+                depth_compare: Some(if key.z_test { wgpu::CompareFunction::LessEqual } else { wgpu::CompareFunction::Always }),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: wgpu::MultisampleState { count: self.sample_count, ..Default::default() },
+            multiview_mask: None,
+            cache: None,
+        })
+    }
+
+    fn rebuild(&mut self, device: &wgpu::Device) {
+        self.compiling.clear();
+        for (index, (key, _)) in std::mem::take(&mut self.made).into_iter().enumerate() {
+            let pipeline = self.start(device, key, PipelineId(index as u32));
+            self.made.push((key, pipeline));
+        }
     }
 
     pub fn set_color_format(&mut self, device: &wgpu::Device, format: wgpu::TextureFormat) {
         if self.color_format == format { return; }
         self.color_format = format;
-        for variant in [&mut self.statics, &mut self.skinned] {
-            let keys: Vec<_> = variant.pipelines.keys().copied().collect();
-            variant.pipelines.clear();
-            for key in keys { variant.prepare(device, format, key, self.sample_count); }
-        }
+        self.rebuild(device);
     }
 
     pub fn set_sample_count(&mut self, device: &wgpu::Device, count: u32) {
         if self.sample_count == count { return; }
         self.sample_count = count;
-        for variant in [&mut self.statics, &mut self.skinned] {
-            let keys: Vec<_> = variant.pipelines.keys().copied().collect();
-            variant.pipelines.clear();
-            for key in keys { variant.prepare(device, self.color_format, key, count); }
-        }
-    }
-
-    pub fn statics(&self, key: &PipelineKey) -> Option<&wgpu::RenderPipeline> {
-        self.statics.pipelines.get(key)
-    }
-
-    pub fn skinned(&self, key: &PipelineKey) -> Option<&wgpu::RenderPipeline> {
-        self.skinned.pipelines.get(key)
+        self.rebuild(device);
     }
 
     pub fn color_format(&self) -> wgpu::TextureFormat {
@@ -574,6 +633,45 @@ mod tests {
         let uniform = ZoneUniform::from(&ZoneLighting::default());
         assert_eq!(uniform.sun[0], 1.0);
         assert_eq!(ZoneUniform::from(&ZoneLighting { sun_affect: false, ..ZoneLighting::default() }).sun[0], 0.0);
+    }
+
+    fn two_stages(material: &MaterialGpu, color_op: u32, alpha_op: u32, flags: u32) -> MaterialGpu {
+        MaterialGpu { stage_count: 2, stages: [StageGpu { color_op, alpha_op, flags, frame: 0 }; MAX_STAGES], ..*material }
+    }
+
+    #[test]
+    fn the_shader_of_every_stage_and_surface_compiles() {
+        let Ok(mut headless) = crate::headless::Headless::new(16, 16) else { return };
+        let material = texture_material("Pack.Tex");
+        let context = DrawContext { ambient: Default::default(), kind: DrawKind::StaticMesh, sun_affect: true, zone: 0, has_mask: false, lightmap_slices: 0, modulate_2x: true, fade: None, tint: None };
+        let plain = MaterialGpu::new(&material, &material.passes[0], &context, 0.0);
+        let mut materials = Vec::new();
+        for source in 0..5 {
+            for op in 0..27 {
+                materials.push(two_stages(&plain, op, 0, source << 1));
+                materials.push(two_stages(&plain, op, 0, source << 1 | 1));
+            }
+            for coord in 0..8 {
+                materials.push(two_stages(&plain, 2, 0, source << 1 | coord << 4));
+            }
+        }
+        for op in 0..7 {
+            materials.push(two_stages(&plain, 2, op, 0));
+        }
+        for kind in 0..7 {
+            for (lightmap_slices, modulate_2x) in [(0, 0), (0, 1), (8, 0), (8, 1)] {
+                materials.push(MaterialGpu { kind, lightmap_slices, modulate_2x, ..plain });
+            }
+            materials.push(MaterialGpu { kind, has_mask: 1, alpha_test: 1, alpha_ref: 0.5, fade: [1.0, 2.0], ..two_stages(&plain, 2, 0, 5 << 4) });
+        }
+        let recipes: std::collections::HashSet<_> = materials.iter().map(Recipe::of).collect();
+        assert!(recipes.len() > 300, "{}", recipes.len());
+        // wgpu panics on a shader that does not validate
+        for recipe in recipes {
+            for (shader, bias) in [(STATIC_SHADER, false), (SKINNED_SHADER, false), (STATIC_SHADER, true)] {
+                wgsl(headless.renderer_mut().device(), "test", format!("{shader}{}", recipe.fragment(bias)).into());
+            }
+        }
     }
 
     #[test]
@@ -610,17 +708,18 @@ mod tests {
     #[test]
     fn the_pipeline_key_carries_blend_depth_and_cull_from_the_pass() {
         let material = texture_material("Pack.Tex");
-        let key = PipelineKey::of(&material.passes[0], DrawKind::Bsp);
-        assert_eq!(key, PipelineKey { src: BlendFactor::One, dst: BlendFactor::Zero, alpha_blend: false, z_write: true, z_test: true, cull: CullMode::Front, bsp_projector: false, instanced: false, faded: false });
+        let of = |pass: &Pass, kind| PipelineKey::of(pass, kind, Vertices::Static, Recipe::default());
+        let key = of(&material.passes[0], DrawKind::Bsp);
+        assert_eq!(key, PipelineKey { src: BlendFactor::One, dst: BlendFactor::Zero, alpha_blend: false, z_write: true, z_test: true, cull: CullMode::Front, bsp_projector: false, vertices: Vertices::Static, recipe: Recipe::default() });
         let mut bsp_two_sided = material.passes[0].clone();
         bsp_two_sided.two_sided = true;
-        assert_eq!(PipelineKey::of(&bsp_two_sided, DrawKind::Bsp).cull, CullMode::None);
-        assert_eq!(PipelineKey::of(&material.passes[0], DrawKind::StaticMesh).cull, CullMode::Back);
-        assert_eq!(PipelineKey::of(&material.passes[0], DrawKind::Actor).cull, CullMode::Back);
-        assert_eq!(PipelineKey::of(&material.passes[0], DrawKind::Terrain).cull, CullMode::Back);
+        assert_eq!(of(&bsp_two_sided, DrawKind::Bsp).cull, CullMode::None);
+        assert_eq!(of(&material.passes[0], DrawKind::StaticMesh).cull, CullMode::Back);
+        assert_eq!(of(&material.passes[0], DrawKind::Actor).cull, CullMode::Back);
+        assert_eq!(of(&material.passes[0], DrawKind::Terrain).cull, CullMode::Back);
         let mut two_sided = material.passes[0].clone();
         two_sided.two_sided = true;
-        assert_eq!(PipelineKey::of(&two_sided, DrawKind::StaticMesh).cull, CullMode::None);
+        assert_eq!(of(&two_sided, DrawKind::StaticMesh).cull, CullMode::None);
         assert!(blend_state(&key).is_none());
         let additive = PipelineKey { src: BlendFactor::One, dst: BlendFactor::One, alpha_blend: true, ..key };
         let state = blend_state(&additive).unwrap();

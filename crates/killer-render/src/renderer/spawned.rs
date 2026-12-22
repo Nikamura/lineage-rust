@@ -24,7 +24,7 @@ impl Renderer {
     }
 
     pub fn has_spawned(&self, key: u64) -> bool {
-        self.draws.iter().any(|draw| draw.spawned == Some(key))
+        self.draws.iter().rev().any(|draw| draw.spawned == Some(key))
     }
 
     pub fn despawn(&mut self, key: u64) {
@@ -38,8 +38,9 @@ impl Renderer {
     }
 
     pub fn remove_spawned(&mut self, key: u64) {
-        let mut kept = Vec::with_capacity(self.draws.len());
-        for draw in self.draws.drain(..) {
+        let loaded = self.draws.take();
+        let mut kept = Vec::with_capacity(loaded.len());
+        for draw in loaded {
             if draw.spawned == Some(key) {
                 for pass in draw.material.passes {
                     self.textures.release_material(pass.slot);
@@ -49,6 +50,6 @@ impl Renderer {
                 kept.push(draw);
             }
         }
-        self.draws = kept;
+        self.draws.replace(kept);
     }
 }

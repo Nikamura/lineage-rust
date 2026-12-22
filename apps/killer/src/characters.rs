@@ -15,7 +15,7 @@ use killer_assets::scene::transform::{ortho_rotation, rotator_matrix, vector_rot
 use killer_assets::shots::{SoulShotData, activation_effects, shot_skill};
 use killer_assets::textures::TextureBank;
 use killer_render::camera::Camera;
-use killer_render::skinned::{CharacterId, CharacterInstance};
+use killer_render::skinned::{CharacterId, CharacterInstance, Palette};
 use killer_ui::font::BitmapFont;
 use killer_ui::ini::IniFile;
 use killer_world::anim::names::social_anim_duration;
@@ -1603,34 +1603,36 @@ impl LoadedCharacter {
         }
     }
 
-    pub fn palette(&self, part: usize, master_pose: &[Mat4], collision: Collision) -> Option<Vec<Mat4>> {
+    /// What a pose does to the parts that move with the character's own skeleton.
+    pub fn skin(&self, master_pose: &[Mat4]) -> Palette {
+        let bind = self.parts.get(self.master).map_or(&[][..], |(_, master)| &master.inverse_bind);
+        master_pose.iter().zip(bind).map(|(pose, inverse)| *pose * *inverse).collect::<Vec<_>>().into()
+    }
+
+    /// The matrices of one part. `skin` is `Self::skin` of the same pose.
+    pub fn palette(&self, part: usize, master_pose: &[Mat4], skin: &Palette, collision: Collision) -> Option<Palette> {
         let (_, mesh) = &self.parts[part];
         let master = &self.parts.get(self.master)?.1;
+        let rigid = |matrix: Mat4| Some(vec![matrix; mesh.bones.len()].into());
         match self.kinds[part] {
-            PartKind::Skinned => Some(
-                (0..mesh.bones.len())
-                    .map(|b| {
-                        master_pose.get(b).zip(master.inverse_bind.get(b)).map_or(Mat4::IDENTITY, |(p, i)| *p * *i)
-                    })
-                    .collect(),
-            ),
-            PartKind::Extra => Some(vec![Mat4::IDENTITY; mesh.bones.len()]),
+            PartKind::Skinned => Some(skin.for_part(mesh.bones.len())),
+            PartKind::Extra => rigid(Mat4::IDENTITY),
             PartKind::DynamicHair { head } => {
                 let head_pose = *master_pose.get(head?)?;
                 let root_inverse = *mesh.inverse_bind.first()?;
-                Some(vec![head_pose * root_inverse; mesh.bones.len()])
+                rigid(head_pose * root_inverse)
             }
             PartKind::Attached { bone, local, dual_fist } => {
                 let bone = bone?;
                 let pose = *master_pose.get(bone)?;
                 let scale = dual_fist.map_or_else(|| attached_scale(mesh, collision), |d| Vec3::splat(d.scale));
-                Some(vec![attached_palette(pose, master, self.draw_scale, local, scale, dual_fist); mesh.bones.len()])
+                rigid(attached_palette(pose, master, self.draw_scale, local, scale, dual_fist))
             }
             PartKind::Enchanted { bone, scale, offset } => {
                 let bone = bone?;
                 let pose = *master_pose.get(bone)?;
                 let scale = scale * weapon_scale(collision.radius, collision.height, 0.0);
-                Some(vec![enchanted_palette(pose, master, self.draw_scale, mesh, scale, offset); mesh.bones.len()])
+                rigid(enchanted_palette(pose, master, self.draw_scale, mesh, scale, offset))
             }
         }
     }
@@ -2671,11 +2673,12 @@ pub fn instances_drawn(
                 ribbon,
             });
         }
+        let skin = character.skin(&master_pose);
         for part in 0..character.parts.len() {
             if character.hidden(part, hide) {
                 continue;
             }
-            let Some(palette) = character.palette(part, &master_pose, collision) else { continue };
+            let Some(palette) = character.palette(part, &master_pose, &skin, collision) else { continue };
             let mesh_part = &character.parts[part].1;
             if mesh_part.slot == killer_assets::pawn::SLOT_RIGHT_HAND
                 && let (Some(skin), Some(bind)) = (palette.get(killer_assets::fishing_float::LINE_ROD_BONE), mesh_part.bind.get(killer_assets::fishing_float::LINE_ROD_BONE))
@@ -2707,11 +2710,12 @@ pub fn instances_drawn(
         if let (Some(pose), Some(mount_character)) = (mount_pose.as_ref(), mount_slot.as_deref()) {
             let (mount_center, mount_radius) = mount_character.light_sphere(entity.position, entity.heading);
             let mount_lighting = lights_of(Query { position: entity.position, center: mount_center, radius: mount_radius, bounds: mount_character.light_bounds(entity.position, entity.heading) });
+            let skin = mount_character.skin(pose);
             for part in 0..mount_character.parts.len() {
                 if mount_character.hidden(part, HideWeapons::default()) {
                     continue;
                 }
-                let Some(palette) = mount_character.palette(part, pose, collision) else { continue };
+                let Some(palette) = mount_character.palette(part, pose, &skin, collision) else { continue };
                 out.push(CharacterInstance {
                     overlay: cache.overlays.get(&entity.object_id).copied().unwrap_or([0.0; 4]),
                     actor_id: entity.object_id,
@@ -4183,7 +4187,7 @@ mod tests {
                 light_sphere: [0.0, 0.0, 20.0, 100.0],
                 mesh: *mesh,
                 world: character.world(part, Vec3::ZERO, 0),
-                palette: character.palette(part, pose, collision).unwrap(),
+                palette: character.palette(part, pose, &character.skin(pose), collision).unwrap(),
                 zone: 0,
                 ambient: [128; 3],
                 sun_affect: true,
@@ -4263,7 +4267,7 @@ mod tests {
             light_sphere: [0.0, 0.0, 20.0, 100.0],
             mesh: *mesh,
             world: character.world(part, Vec3::ZERO, 0),
-            palette: character.palette(part, pose, collision).unwrap(),
+            palette: character.palette(part, pose, &character.skin(pose), collision).unwrap(),
             zone: 0,
             ambient: [128; 3],
             sun_affect: true,
@@ -4337,7 +4341,7 @@ mod tests {
             light_sphere: [0.0, 0.0, 20.0, 100.0],
             mesh: *mesh,
             world: character.world(part, Vec3::ZERO, 0),
-            palette: character.palette(part, pose, collision).unwrap(),
+            palette: character.palette(part, pose, &character.skin(pose), collision).unwrap(),
             zone: 0,
             ambient: [128; 3],
             sun_affect: true,
@@ -4711,7 +4715,7 @@ mod tests {
                 light_sphere: [0.0, 0.0, 20.0, 100.0],
                 mesh: *mesh,
                 world: character.world(part, Vec3::ZERO, 0),
-                palette: character.palette(part, pose, collision).unwrap(),
+                palette: character.palette(part, pose, &character.skin(pose), collision).unwrap(),
                 zone: 0,
                 ambient: [128; 3],
                 sun_affect: true,
@@ -4774,7 +4778,7 @@ mod tests {
                 light_sphere: [0.0, 0.0, 20.0, 100.0],
                 mesh: *mesh,
                 world: character.world(part, Vec3::ZERO, 0),
-                palette: character.palette(part, pose, collision).unwrap(),
+                palette: character.palette(part, pose, &character.skin(pose), collision).unwrap(),
                 zone: 0,
                 ambient: [128; 3],
                 sun_affect: true,
@@ -6566,7 +6570,7 @@ mod tests {
         let master_pose = character.frame_pose(sequence, 0.0);
         let collision = Collision { radius: 8.0, height: 24.0 };
         for part in 0..character.parts.len() {
-            let palette = character.palette(part, &master_pose, collision).unwrap();
+            let palette = character.palette(part, &master_pose, &character.skin(&master_pose), collision).unwrap();
             let mesh = character.parts[part].1.clone();
             for vertex in &mesh.vertices {
                 let bind = Vec3::from(vertex.position);

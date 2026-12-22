@@ -135,7 +135,7 @@ impl FishingHost {
             light_sphere: lighting.map_or([actor.location.x, actor.location.y, actor.location.z, 0.0], |l| l.light_sphere),
             mesh: id,
             world,
-            palette: skin,
+            palette: skin.into(),
             zone: lighting.map_or(zone, |l| l.zone),
             lights: lighting.map(|l| l.lights.clone()).unwrap_or_default(),
             pawn_lights: lighting.map(|l| l.pawn_lights.clone()).unwrap_or_default(),

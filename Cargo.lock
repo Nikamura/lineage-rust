@@ -2971,6 +2971,7 @@ version = "0.1.0"
 dependencies = [
  "bytemuck",
  "glam",
+ "js-sys",
  "killer-assets",
  "killer-ui",
  "l2-catalog",
@@ -2982,6 +2983,8 @@ dependencies = [
  "ue2-assets",
  "ue2-level",
  "ue2-package",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
  "wgpu",
 ]
 

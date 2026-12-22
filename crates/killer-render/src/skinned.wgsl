@@ -80,6 +80,7 @@ fn vs_main(input: SkinnedInput) -> VertexOutput {
     out.normal = normalize(normal_matrix * skinned_normal);
     out.color = vec4<f32>(point_lights(world_pos.xyz, out.normal), 1.0);
     out.world_pos = world_pos.xyz;
+    out.modifier = UNMODIFIED;
     return out;
 }
 

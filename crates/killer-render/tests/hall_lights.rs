@@ -64,7 +64,7 @@ fn hall_pennants_stay_lit_with_characters_in_the_frame() {
     let bounds = killer_assets::scene::actor_lighting::Bounds::transformed(mesh.bounding_box, world);
     let lighting = killer_assets::scene::actor_lighting::LightMap::new(&loaded.level, &scene.lights);
     let sample = lighting.sample(killer_assets::scene::actor_lighting::Query { position: world.w_axis.truncate(), center, radius, bounds }, 0, 0.0);
-    let instance = CharacterInstance { overlay: [0.0; 4], actor_id: 1, actor_position: world.w_axis.truncate(), collision_height: 22.0, shadow_caster: true, light_sphere: center.extend(radius).to_array(), mesh: id, world, palette: mesh.bind.clone(), zone: 4, ambient: sample.ambient, sun_affect: sample.sun_affect, lights: sample.lights, pawn_lights: Vec::new() };
+    let instance = CharacterInstance { overlay: [0.0; 4], actor_id: 1, actor_position: world.w_axis.truncate(), collision_height: 22.0, shadow_caster: true, light_sphere: center.extend(radius).to_array(), mesh: id, world, palette: mesh.bind.clone().into(), zone: 4, ambient: sample.ambient, sun_affect: sample.sun_affect, lights: sample.lights, pawn_lights: Vec::new() };
     headless.renderer_mut().set_instances(&[instance]);
     let with = headless.render(&camera, &env).unwrap();
     for (x, y) in tips {

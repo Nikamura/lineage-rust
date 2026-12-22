@@ -60,7 +60,7 @@ fn renders_the_c5_dwarf_set_solid_with_its_shine_pass() {
         let mut source = BankSource { bank: &mut bank, catalog: client.catalog() };
         let id = headless.renderer_mut().upload_character(&mesh, &mut source);
         let (center, radius) = killer_assets::scene::transform::sphere(mesh.bounding_sphere, mesh.local);
-        instances.push(CharacterInstance { overlay: [0.0; 4], actor_id: 1, actor_position: glam::Vec3::ZERO, collision_height: 22.0, shadow_caster: true, light_sphere: center.extend(radius).to_array(), mesh: id, world: mesh.local, palette: vec![Mat4::IDENTITY; mesh.bones.len()], zone: 0, ambient: [0; 3], sun_affect: true, lights: Vec::new(), pawn_lights: Vec::new() });
+        instances.push(CharacterInstance { overlay: [0.0; 4], actor_id: 1, actor_position: glam::Vec3::ZERO, collision_height: 22.0, shadow_caster: true, light_sphere: center.extend(radius).to_array(), mesh: id, world: mesh.local, palette: vec![Mat4::IDENTITY; mesh.bones.len()].into(), zone: 0, ambient: [0; 3], sun_affect: true, lights: Vec::new(), pawn_lights: Vec::new() });
     }
     headless.renderer_mut().set_instances(&instances);
     let middle = (lowest + highest) * 0.5;

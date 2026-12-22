@@ -189,7 +189,7 @@ impl Renderer {
                     pass.set_index_buffer(character.indices.slice(..), wgpu::IndexFormat::Uint32);
                     for section in &character.sections {
                         for gpu_pass in &section.material.passes {
-                            let Some(pipeline) = self.pipelines.skinned(&gpu_pass.key) else { continue };
+                            let Some(pipeline) = self.pipelines.get(gpu_pass.pipeline) else { continue };
                             self.textures.evaluate_material(&self.queue, gpu_pass.slot, f64::from(self.time));
                             pass.set_pipeline(pipeline);
                             pass.set_bind_group(1, &gpu_pass.bind_group, &[0]);

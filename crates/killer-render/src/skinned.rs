@@ -2,6 +2,8 @@ use bytemuck::{Pod, Zeroable};
 use glam::{Mat3, Mat4};
 use killer_assets::characters::{CharacterMesh, CharacterSection};
 use killer_assets::scene::lights::{MAX_HARDWARE_LIGHTS, PointLight};
+use std::ops::Deref;
+use std::sync::Arc;
 use ue2_assets::SkinVertex;
 
 #[repr(C)]
@@ -23,6 +25,48 @@ impl From<&SkinVertex> for SkinnedVertex {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct CharacterId(pub usize);
 
+/// The bone matrices of an instance. The parts of a character that move with the same skeleton share them, and shared ones
+/// go to the GPU once.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Palette {
+    matrices: Arc<[Mat4]>,
+    bones: usize,
+}
+
+impl Palette {
+    /// The same matrices for a part with this many bones. A bone the skeleton doesn't have stays where it was modelled.
+    pub fn for_part(&self, bones: usize) -> Self {
+        if bones <= self.matrices.len() {
+            return Self { matrices: self.matrices.clone(), bones };
+        }
+        let mut matrices = self.matrices.to_vec();
+        matrices.resize(bones, Mat4::IDENTITY);
+        matrices.into()
+    }
+
+    pub(crate) fn matrices(&self) -> &[Mat4] {
+        &self.matrices
+    }
+
+    pub(crate) fn shares_with(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.matrices, &other.matrices)
+    }
+}
+
+impl From<Vec<Mat4>> for Palette {
+    fn from(matrices: Vec<Mat4>) -> Self {
+        Self { bones: matrices.len(), matrices: matrices.into() }
+    }
+}
+
+impl Deref for Palette {
+    type Target = [Mat4];
+
+    fn deref(&self) -> &[Mat4] {
+        &self.matrices[..self.bones]
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct CharacterInstance {
     pub actor_id: i32,
@@ -32,7 +76,7 @@ pub struct CharacterInstance {
     pub light_sphere: [f32; 4],
     pub mesh: CharacterId,
     pub world: Mat4,
-    pub palette: Vec<Mat4>,
+    pub palette: Palette,
     pub zone: u8,
     pub lights: Vec<PointLight>,
     pub pawn_lights: Vec<PointLight>,
@@ -173,7 +217,7 @@ mod tests {
     }
 
     fn instance(id: CharacterId, x: f32, palette: Vec<Mat4>) -> CharacterInstance {
-        CharacterInstance { overlay: [0.0; 4], actor_id: 1, actor_position: Vec3::new(x, 0.0, 0.0), collision_height: 22.0, shadow_caster: true, light_sphere: [x, 0.0, 0.0, 78.1025], mesh: id, world: Mat4::from_translation(Vec3::new(x, 0.0, 0.0)), palette, zone: 0, ambient: [0; 3], sun_affect: true, lights: Vec::new(), pawn_lights: Vec::new() }
+        CharacterInstance { overlay: [0.0; 4], actor_id: 1, actor_position: Vec3::new(x, 0.0, 0.0), collision_height: 22.0, shadow_caster: true, light_sphere: [x, 0.0, 0.0, 78.1025], mesh: id, world: Mat4::from_translation(Vec3::new(x, 0.0, 0.0)), palette: palette.into(), zone: 0, ambient: [0; 3], sun_affect: true, lights: Vec::new(), pawn_lights: Vec::new() }
     }
 
     const LIFT: f32 = 1000.0;
@@ -333,6 +377,39 @@ mod tests {
         headless.renderer_mut().set_instances(&[wide, lifted]);
         let rgba = headless.render(&camera(), &env).unwrap();
         assert!(covered(&rgba, 10, 32) && covered(&rgba, 24, 32) && covered(&rgba, 40, 32) && !covered(&rgba, 54, 32));
+    }
+
+    #[test]
+    fn the_parts_of_a_character_share_what_they_have_in_common() {
+        let mut headless = Headless::new(64, 64).unwrap();
+        let id = headless.renderer_mut().upload_character(&two_quads_two_bones(), &mut Checker);
+        let env = noon();
+        let lifted = vec![Mat4::IDENTITY, Mat4::from_translation(Vec3::new(0.0, 0.0, LIFT)), Mat4::IDENTITY];
+        let skin = Palette::from(lifted.clone());
+        let part = |x: f32, palette: Palette| CharacterInstance { palette, ..instance(id, x, vec![]) };
+        let own = |actor_id: i32, x: f32| CharacterInstance { actor_id, ..instance(id, x, lifted[..2].to_vec()) };
+
+        headless.renderer_mut().set_instances(&[own(1, -20.0), own(1, -20.0), own(1, 30.0), own(2, 30.0)]);
+        assert_eq!(headless.renderer_mut().uploaded_instances(), (4, 8));
+        let expected = headless.render(&camera(), &env).unwrap();
+
+        let other = CharacterInstance { actor_id: 2, ..part(30.0, skin.for_part(2)) };
+        headless.renderer_mut().set_instances(&[part(-20.0, skin.for_part(2)), part(-20.0, skin.for_part(2)), part(30.0, skin.for_part(2)), other]);
+        assert_eq!(headless.renderer_mut().uploaded_instances(), (3, 6), "two places of one character, then another character");
+        assert_eq!(headless.render(&camera(), &env).unwrap(), expected);
+
+        headless.renderer_mut().set_instances(&[part(-20.0, skin.for_part(2)), part(-20.0, vec![Mat4::IDENTITY].into()), part(-20.0, skin.for_part(3))]);
+        assert_eq!(headless.renderer_mut().uploaded_instances(), (3, 4), "a sword in between has its own matrix, and a part with more bones its own slot");
+    }
+
+    #[test]
+    fn a_palette_has_a_matrix_for_every_bone_of_the_part() {
+        let lift = Mat4::from_translation(Vec3::Z);
+        let skin = Palette::from(vec![lift; 3]);
+        assert_eq!(*skin.for_part(2), [lift; 2]);
+        assert_eq!(*skin.for_part(5), [lift, lift, lift, Mat4::IDENTITY, Mat4::IDENTITY]);
+        assert!(skin.for_part(2).shares_with(&skin) && !skin.for_part(5).shares_with(&skin));
+        assert!(Palette::from(vec![]).is_empty());
     }
 
     #[test]

@@ -23,6 +23,7 @@ fn static_vertex(input: VertexInput) -> VertexOutput {
     out.color = input.color;
     out.normal = input.normal;
     out.world_pos = input.position;
+    out.modifier = UNMODIFIED;
     return out;
 }
 
@@ -71,6 +72,7 @@ fn vs_instanced(input: VertexInput, instance: DecorationInput) -> VertexOutput {
     out.color = instance.color;
     out.normal = input.normal;
     out.world_pos = position;
+    out.modifier = UNMODIFIED;
     return out;
 }
 
@@ -78,9 +80,24 @@ struct FadeInput {
     @location(11) fade: f32,
 };
 
+// By `modifier_class`.
+fn actor_modifier(alpha: f32) -> vec3<f32> {
+    switch material.padding.y & 3u {
+        case 1u: {
+            return vec3<f32>(alpha, 1.0, 0.0);
+        }
+        case 2u: {
+            return select(vec3<f32>(1.0, 0.0, alpha), vec3<f32>(1.0, alpha, 0.0), (material.padding.y & 4u) != 0u);
+        }
+        default: {
+            return UNMODIFIED;
+        }
+    }
+}
+
 @vertex
 fn vs_faded(input: VertexInput, instance: FadeInput) -> VertexOutput {
     var out = static_vertex(input);
-    out.actor_fade = instance.fade + 1.0;
+    out.modifier = actor_modifier(instance.fade);
     return out;
 }
