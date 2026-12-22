@@ -729,6 +729,33 @@ pub fn armor_mesh_index(armor: &Armor, slot: u8) -> usize {
     }
 }
 
+/// Fills in the meshes `armorgrp.dat` leaves out. Interlude's table gives the male orc mystic a texture but no mesh for
+/// 194 pieces, the Elven Mithril Tunic among them, and the original client draws a hole there. The texture tells which
+/// mesh it belongs to: `MShaman.MShaman_m003_t15_b` goes on `Shaman.MShaman_m003_b`. A piece with no texture stays
+/// empty, because a robe drawn in one piece has no legs of its own.
+pub fn name_missing_meshes(armor: &mut Armor) {
+    let pieces: &[&str] = match armor.body_part {
+        body_part::CHEST => &["u"],
+        body_part::LEGS => &["l"],
+        body_part::GLOVES => &["g"],
+        body_part::FEET => &["b"],
+        body_part::ONEPIECE | body_part::ALLDRESS => &["u", "l", "g", "b"],
+        _ => return,
+    };
+    for ((row, package), class) in armor.rows.iter_mut().zip(PKG).zip(CLS) {
+        for ((mesh, texture), piece) in row.meshes.iter_mut().zip(&row.textures).zip(pieces) {
+            if mesh.is_empty()
+                && let Some((_, skin)) = texture.split_once('.')
+                && let [body, model, _, of] = skin.split('_').collect::<Vec<_>>()[..]
+                && body.eq_ignore_ascii_case(class)
+                && of.eq_ignore_ascii_case(piece)
+            {
+                *mesh = format!("{package}.{class}_{model}_{piece}");
+            }
+        }
+    }
+}
+
 pub fn helm_mesh_type(mesh: Option<&str>) -> i32 {
     let Some(mesh) = mesh else { return 0 };
     mesh.find("_m00")
@@ -882,6 +909,28 @@ mod tests {
             enchant_meshes: vec![],
             crystallizable: false,
         }
+    }
+
+    #[test]
+    fn a_missing_mesh_is_named_after_its_texture() {
+        let named = |body_part, row: usize, meshes: &[&str], textures: &[&str]| {
+            let mut armor = armor(563, body_part, &[], &[]);
+            armor.rows[row].meshes = meshes.iter().map(|m| m.to_string()).collect();
+            armor.rows[row].textures = textures.iter().map(|t| t.to_string()).collect();
+            name_missing_meshes(&mut armor);
+            armor.rows.swap_remove(row).meshes
+        };
+        assert_eq!(named(body_part::FEET, 12, &[""], &["MShaman.MShaman_m003_t15_b"]), ["Shaman.MShaman_m003_b"]);
+        assert_eq!(
+            named(body_part::ONEPIECE, 12, &["", ""], &["MShaman.MShaman_m005_t45_u", "MShaman.MShaman_m005_t45_l"]),
+            ["Shaman.MShaman_m005_u", "Shaman.MShaman_m005_l"]
+        );
+        assert_eq!(named(body_part::FEET, 12, &["Shaman.MShaman_m001_b"], &["MShaman.MShaman_m003_t15_b"]), ["Shaman.MShaman_m001_b"]);
+        let robe = ["Magic.FMagic_m010_u", ""];
+        assert_eq!(named(body_part::ONEPIECE, 9, &robe, &["FMagic.FMagic_m010_t01_u", ""]), robe);
+        assert_eq!(named(body_part::ONEPIECE, 9, &robe, &["FMagic.FMagic_m010_t44_u", "FMagic.FMagic_m010_t44_u"]), robe);
+        assert_eq!(named(body_part::CHEST, 0, &[""], &[""]), [""], "armour for a pet");
+        assert_eq!(named(body_part::HEAD, 0, &[""], &["MFighter.MFighter_m001_t02_u"]), [""]);
     }
 
     #[test]
