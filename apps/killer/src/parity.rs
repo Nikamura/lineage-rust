@@ -1,4 +1,4 @@
-use crate::characters::AppearanceKey;
+use crate::characters::{self, AppearanceKey};
 use crate::characters::{Collision, LoadedCharacter, PartKind};
 use crate::loader::{LoadResult, Shared, load_character};
 use glam::{Mat4, Vec3};
@@ -469,6 +469,34 @@ fn every_armor_row_skins_on_its_class_skeleton() {
     report.print("armorgrp");
     assert!(report.code.is_empty(), "{:?}", report.code);
     assert!(report.counts["malhas com pesos só em ossos do mestre"] > 600);
+}
+
+#[test]
+#[ignore]
+fn every_player_of_the_varied_demo_crowd_is_fully_dressed() {
+    let Some(mut client) = client() else { return };
+    let tables = client.tables().unwrap();
+    let mut world = characters::demo_world(Vec3::ZERO, 0, 100);
+    characters::vary_demo_crowd(&mut world, &tables);
+    let mut holes = Vec::new();
+    for player in world.entities.values().filter(|entity| entity.object_id >= characters::DEMO_CROWD_FIRST_ID) {
+        let key = characters::appearance_key(&player.kind).unwrap();
+        let AppearanceKey::Player { equipped, .. } = key else { unreachable!() };
+        let look = characters::look(key, &tables).unwrap_or_else(|| panic!("{} has no body", player.name));
+        // A robe or armour drawn in one piece has an empty mesh where its legs would be
+        let one_piece = tables.armorgrp.get(&(equipped.chest as u32)).is_some_and(|chest| chest.body_part == body_part::ONEPIECE);
+        for slot in [SLOT_BOOTS, SLOT_LEGS, SLOT_BODY, SLOT_GLOVES, SLOT_FACE] {
+            if look.appearance.part(slot).is_none() && !(slot == SLOT_LEGS && one_piece) {
+                holes.push(format!("{} slot {slot}: {equipped:?}", player.name));
+            }
+        }
+        for part in &look.appearance.parts {
+            if load_part(&mut client, part).is_none() {
+                holes.push(format!("{} slot {}: {}", player.name, part.slot, part.mesh));
+            }
+        }
+    }
+    assert!(holes.is_empty(), "{holes:#?}");
 }
 
 #[test]

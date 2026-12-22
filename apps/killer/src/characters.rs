@@ -2954,15 +2954,20 @@ fn log_anim_event(entity: &Entity, event: &AnimEvent) {
     }
 }
 
+/// With C4's ids; `demo_npcs_of` puts in those of the client being run.
 pub const DEMO_NPCS: [(i32, f32, f32, f32, i32, f32); 6] = [
     (1, 60.0, -40.0, 16.0, 0, 0.0),
     (7001, 70.0, -70.0, 24.0, 32768, 0.0),
-    (999_999, 120.0, 60.0, 0.0, 49152, 0.0),
+    (7006, 120.0, 60.0, 24.0, 49152, 0.0),
     (1, 40.0, 40.0, 16.0, 16384, DEMO_BURIED_DEPTH),
     (DEMO_SOCIAL_NPCS[0].0, 100.0, -20.0, 24.0, 32768, 0.0),
     (DEMO_SOCIAL_NPCS[1].0, 100.0, 20.0, 24.0, 32768, 0.0),
 ];
 pub const DEMO_SOCIAL_NPCS: [(i32, u32); 2] = [(7003, 1), (7005, 2)];
+/// After C4 the monsters moved up from 1 and the townspeople from 7001.
+const C4_TOWNSPEOPLE: i32 = 7000;
+const MONSTERS_MOVED: i32 = 20_000;
+const TOWNSPEOPLE_MOVED: i32 = 23_000;
 pub const DEMO_SITTING_PLAYER_ID: i32 = 8;
 const DEMO_SITTING_PLAYER_OFFSET: (f32, f32) = (30.0, 50.0);
 const DEMO_ATK_SPD: i32 = 333;
@@ -2986,6 +2991,10 @@ pub const DEMO_CP: (i32, i32) = (100, 100);
 const DEMO_COLLISION_RADIUS: f32 = 8.0;
 const DEMO_CROWD_SPACING: f32 = 64.0;
 pub const DEMO_CROWD_FIRST_ID: i32 = 100;
+/// Every race with the first class of each of its lines: a human or orc mystic has another body than the fighter, and an
+/// orc of a human class has none.
+#[cfg(any(target_arch = "wasm32", test))]
+const DEMO_CROWD_LINES: [(i32, i32); 7] = [(0, 0), (1, 18), (2, 31), (3, 44), (4, 53), (0, 10), (3, 49)];
 const DEMO_ABNORMAL_MASKS: [i32; 13] = [0x1, 0x2, 0x4, 0x8, 0x10, 0x20, 0x40, 0x80, 0x100, 0x200, 0x800, 0x2000, 0x4000];
 const DEMO_BUFFS: [(i32, u16, i32); 3] = [(1204, 2, 1200), (1040, 3, -1), (1069, 1, 25)];
 const DEMO_SHORT_BUFF: (i32, i32, i32) = (2231, 1, 15);
@@ -3171,6 +3180,69 @@ pub fn demo_world(anchor: Vec3, heading: i32, crowd: usize) -> World {
         world.party.positions.insert(object_id, [anchor.x as i32 + dx, anchor.y as i32 + dy, anchor.z as i32]);
     }
     world
+}
+
+/// Gives the demo's NPCs the ids this client's tables know them by. One without a row is drawn as the giant placeholder.
+pub fn demo_npcs_of(world: &mut World, known: impl Fn(u32) -> bool) {
+    for npc in world.entities.values_mut() {
+        if let EntityKind::Npc { npc_id, .. } = &mut npc.kind && !known(*npc_id as u32) {
+            *npc_id += if *npc_id < C4_TOWNSPEOPLE { MONSTERS_MOVED } else { TOWNSPEOPLE_MOVED };
+        }
+    }
+}
+
+/// Gives every player of the demo crowd another body and outfit, so that a measurement sees as many meshes and textures
+/// as a busy town. The tables also list armour for pets and items that were never finished, which have no mesh, so each
+/// player takes the next piece that fits the body.
+#[cfg(any(target_arch = "wasm32", test))]
+pub fn vary_demo_crowd(world: &mut World, tables: &DatTables) {
+    use l2_dat::armorgrp::body_part;
+    use l2_net::game::packets::{EQUIP_HEAD, EQUIP_LRHAND};
+    let sorted = |ids: &mut dyn Iterator<Item = u32>| {
+        let mut ids: Vec<u32> = ids.collect();
+        ids.sort_unstable();
+        ids
+    };
+    let armors = |parts: &[u32]| sorted(&mut tables.armorgrp.values().filter(|a| parts.contains(&a.body_part)).map(|a| a.id));
+    let weapons = |part: u32| sorted(&mut tables.weapongrp.values().filter(|w| w.body_part == part && w.mesh(0).is_some()).map(|w| w.id));
+    let (chests, legs) = (armors(&[body_part::CHEST, body_part::ONEPIECE]), armors(&[body_part::LEGS]));
+    let (gloves, feet, heads) = (armors(&[body_part::GLOVES]), armors(&[body_part::FEET]), armors(&[body_part::HEAD]));
+    let (one_hand, two_hand, shields) = (weapons(body_part::RHAND), weapons(body_part::LRHAND), weapons(body_part::LHAND));
+    for entity in world.entities.values_mut() {
+        let Ok(index) = usize::try_from(entity.object_id - DEMO_CROWD_FIRST_ID) else { continue };
+        let EntityKind::Player { class_id, race, sex, face, hair_style, hair_color, equipped, .. } = &mut entity.kind else { continue };
+        let line = DEMO_CROWD_LINES[index % DEMO_CROWD_LINES.len()];
+        (*race, *class_id) = line;
+        *sex = (index / DEMO_CROWD_LINES.len() % 2) as i32;
+        *hair_style = (index / 10 % 5) as i32;
+        *hair_color = (index / 50 % 4) as i32;
+        *face = (index / 200 % 3) as i32;
+        let body = index_for(*race, *sex, *class_id);
+        let fits = |id: &u32| {
+            body.zip(tables.armorgrp.get(id)).is_some_and(|(body, armor)| {
+                armor.mesh(body, 0).is_some() && (armor.body_part != body_part::ONEPIECE || armor.rows[body].meshes.len() > 1)
+            })
+        };
+        let pick = |ids: &[u32], stride: usize| ids.iter().cycle().skip(index * stride).take(ids.len()).find(|id| fits(id)).map_or(0, |&id| id as i32);
+        let hold = |ids: &[u32], stride: usize| ids.iter().cycle().nth(index * stride).map_or(0, |&id| id as i32);
+        *equipped = [0; VISIBLE_EQUIP_SLOTS];
+        equipped[EQUIP_CHEST] = pick(&chests, 7);
+        equipped[EQUIP_LEGS] = pick(&legs, 11);
+        equipped[EQUIP_GLOVES] = pick(&gloves, 13);
+        equipped[EQUIP_FEET] = pick(&feet, 17);
+        if index % 4 == 0 {
+            equipped[EQUIP_HEAD] = pick(&heads, 19);
+        }
+        if index % 3 == 2 {
+            equipped[EQUIP_RHAND] = hold(&two_hand, 23);
+            equipped[EQUIP_LRHAND] = equipped[EQUIP_RHAND];
+        } else {
+            equipped[EQUIP_RHAND] = hold(&one_hand, 29);
+            if index % 2 == 0 {
+                equipped[EQUIP_LHAND] = hold(&shields, 31);
+            }
+        }
+    }
 }
 
 pub fn label_height(collision_height: f32, scale: f32, sitting: bool, dead: bool) -> f32 {
@@ -6047,6 +6119,21 @@ mod tests {
     }
 
     #[test]
+    fn the_demo_npcs_take_the_ids_of_the_client() {
+        let ids = |world: &World| {
+            let mut npcs: Vec<_> = world.entities.values().filter_map(|e| if let EntityKind::Npc { npc_id, .. } = e.kind { Some((e.object_id, npc_id)) } else { None }).collect();
+            npcs.sort_unstable();
+            npcs.into_iter().map(|(_, npc_id)| npc_id).collect::<Vec<_>>()
+        };
+        let mut world = demo_world(Vec3::ZERO, 0, 0);
+        demo_npcs_of(&mut world, |id| id < 12_000);
+        assert_eq!(ids(&world), [1, 7001, 7006, 1, 7003, 7005]);
+        demo_npcs_of(&mut world, |id| id > 12_000);
+        assert_eq!(ids(&world), [20001, 30001, 30006, 20001, 30003, 30005]);
+        assert_eq!(world.entities[&6].anim.pending, [Trigger::Spawn, Trigger::Social(1)]);
+    }
+
+    #[test]
     fn demo_world_puts_the_fighter_at_the_anchor_and_the_npcs_ahead() {
         let world = demo_world(Vec3::new(100.0, 200.0, -30.0), 16384, 0);
         let me = world.me.as_ref().unwrap();
@@ -6086,7 +6173,7 @@ mod tests {
         assert_eq!(lector.heading, 49152);
         assert!((lector.position - Vec3::new(30.0, 270.0, -30.0)).length() < 1e-3);
         assert!((world.entities[&4].position - Vec3::new(160.0, 320.0, -30.0)).length() < 1e-3);
-        assert!(matches!(world.entities[&4].kind, EntityKind::Npc { npc_id: 999_999, .. }));
+        assert!(matches!(world.entities[&4].kind, EntityKind::Npc { npc_id: 7006, .. }));
         let buried = &world.entities[&5];
         assert!(matches!(buried.kind, EntityKind::Npc { npc_id: 1, .. }));
         assert_eq!(buried.collision_height, 16.0);
@@ -6125,6 +6212,36 @@ mod tests {
         assert_eq!(crowd[0].position, Vec3::new(-64.0, 64.0, 0.0));
         assert_eq!(crowd[4].position, Vec3::ZERO);
         assert!(crowd.windows(2).all(|pair| appearance_key(&pair[0].kind) == appearance_key(&pair[1].kind)));
+    }
+
+    #[test]
+    fn the_varied_crowd_shows_every_body_and_wears_only_what_has_a_mesh() {
+        use l2_dat::armorgrp::body_part;
+        let named = |mesh: &str| l2_dat::armorgrp::ArmorRow { meshes: vec![mesh.to_string()], ..Default::default() };
+        let armor = |id: u32, part: u32, fits: &dyn Fn(usize) -> bool| l2_dat::Armor {
+            id,
+            body_part: part,
+            rows: (0..15).map(|row| named(if fits(row) { "Fighter.piece" } else { "" })).collect(),
+            drop_sound: String::new(), equip_sound: String::new(), boots_sounds: vec![], npc_meshes: vec![], npc_textures: vec![], damage_effect: String::new(), attributes_58c: [0; 6], crystallizable: false,
+        };
+        let (pet_armor, shirt, orc_shirt, boots) = (485, 21, 22, 35);
+        let mut tables = empty_tables();
+        for item in [armor(pet_armor, body_part::CHEST, &|_| false), armor(shirt, body_part::CHEST, &|row| row < 10), armor(orc_shirt, body_part::CHEST, &|row| row >= 10), armor(boots, body_part::FEET, &|_| true)] {
+            tables.armorgrp.insert(item.id, item);
+        }
+        let mut world = demo_world(Vec3::ZERO, 0, 28);
+        let me = appearance_key(&world.me.as_ref().unwrap().kind);
+        vary_demo_crowd(&mut world, &tables);
+        assert_eq!(appearance_key(&world.me.as_ref().unwrap().kind), me);
+        let mut bodies = HashSet::new();
+        for player in world.entities.values().filter(|entity| entity.object_id >= DEMO_CROWD_FIRST_ID) {
+            let EntityKind::Player { race, sex, class_id, equipped, .. } = &player.kind else { panic!("not a player") };
+            let body = index_for(*race, *sex, *class_id).expect("the class has a body");
+            bodies.insert(body);
+            assert_eq!(equipped[EQUIP_CHEST], if body < 10 { shirt } else { orc_shirt } as i32);
+            assert_eq!((equipped[EQUIP_FEET], equipped[EQUIP_LEGS]), (boots as i32, 0));
+        }
+        assert_eq!(bodies.len(), 14);
     }
 
     #[test]

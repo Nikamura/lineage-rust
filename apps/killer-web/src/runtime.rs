@@ -125,34 +125,8 @@ impl Runtime {
         let orbit = crate::camera::OrbitCamera::behind(anchor,heading,crate::camera::CameraSettings::from_ini(&user));
         let binds = killer_world::engine_input::KeyBinds::from_ini(|name| user.get(killer_world::engine_input::INPUT_SECTION,name));
         let mut world = if spawn.is_some() {World::default()} else {characters::demo_world(anchor,heading,crowd.0)};
-        if crowd.1 {
-            use l2_dat::armorgrp::body_part;
-            use l2_net::game::packets::{EQUIP_CHEST,EQUIP_FEET,EQUIP_GLOVES,EQUIP_HEAD,EQUIP_LEGS,EQUIP_LHAND,EQUIP_LRHAND,EQUIP_RHAND};
-            let armors=|parts: &[u32]|{let mut ids: Vec<i32>=tables.armorgrp.values().filter(|armor|parts.contains(&armor.body_part)).map(|armor|armor.id as i32).collect();ids.sort_unstable();ids};
-            let weapons=|part: u32|{let mut ids: Vec<i32>=tables.weapongrp.values().filter(|weapon|weapon.body_part==part).map(|weapon|weapon.id as i32).collect();ids.sort_unstable();ids};
-            let pick=|ids: &[i32],index: usize,stride: usize|if ids.is_empty() {0} else {ids[(index*stride)%ids.len()]};
-            let (chests,legs,gloves,feet,heads,shields)=(armors(&[body_part::CHEST,body_part::ONEPIECE]),armors(&[body_part::LEGS]),armors(&[body_part::GLOVES]),armors(&[body_part::FEET]),armors(&[body_part::HEAD]),armors(&[body_part::LHAND]));
-            let (one_hand,two_hand)=(weapons(body_part::RHAND),weapons(body_part::LRHAND));
-            for (index,entity) in world.entities.values_mut().filter(|entity|entity.object_id>=characters::DEMO_CROWD_FIRST_ID).enumerate() {
-                if let killer_world::EntityKind::Player {race,sex,hair_style,hair_color,face,equipped,..}=&mut entity.kind {
-                    *race=(index%5) as i32;*sex=((index/5)%2) as i32;*hair_style=((index/10)%5) as i32;*hair_color=((index/50)%4) as i32;*face=((index/200)%3) as i32;
-                    *equipped=[0;l2_net::game::packets::VISIBLE_EQUIP_SLOTS];
-                    equipped[EQUIP_CHEST]=pick(&chests,index,7);
-                    equipped[EQUIP_LEGS]=pick(&legs,index,11);
-                    equipped[EQUIP_GLOVES]=pick(&gloves,index,13);
-                    equipped[EQUIP_FEET]=pick(&feet,index,17);
-                    if index%4==0 {equipped[EQUIP_HEAD]=pick(&heads,index,19);}
-                    if index%3==2 {
-                        let weapon=pick(&two_hand,index,23);
-                        equipped[EQUIP_RHAND]=weapon;
-                        equipped[EQUIP_LRHAND]=weapon;
-                    } else {
-                        equipped[EQUIP_RHAND]=pick(&one_hand,index,29);
-                        if index%2==0 {equipped[EQUIP_LHAND]=pick(&shields,index,31);}
-                    }
-                }
-            }
-        }
+        characters::demo_npcs_of(&mut world,|id|tables.npcgrp.get(id).is_some());
+        if crowd.1 {characters::vary_demo_crowd(&mut world,&tables);}
         let setup_ms = started.elapsed().as_secs_f64()*1000.0;
         let ground = crate::ground::GroundGrid::build(&scene);
         let lights = LightMap::new(&level,&scene.lights);

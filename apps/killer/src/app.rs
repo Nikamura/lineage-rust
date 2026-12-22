@@ -2026,6 +2026,9 @@ impl App {
         self.neighbour_pending = None;
         if self.demo && self.net.is_none() && self.world.me.is_none() {
             self.world = characters::demo_world(camera.target, camera.facing(), self.demo_crowd);
+            if let Some(tables) = &self.tables {
+                characters::demo_npcs_of(&mut self.world, |id| tables.npcgrp.get(id).is_some());
+            }
             ui_keys::demo_fill(&mut self.world);
             #[cfg(any(target_os = "ios", target_os = "android"))]
             crate::mobile::demo_shots(&mut self.world);
