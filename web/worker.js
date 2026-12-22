@@ -66,7 +66,7 @@ let started=false;
 let channel;   // The last one asked for, which may change while the engine is still starting.
 async function watch(name,url) {
     watching?.abort.abort();
-    const mine=watching={abort:new AbortController(),url};
+    const mine=watching={abort:new AbortController(),url,name};
     if (!name) return;
     const current=()=>watching===mine && !failed;
     while (current()) {
@@ -178,7 +178,7 @@ function applyResult(result) {
     for (const bytes of result.outgoing || []) send(bytes);
     if (result.servers) postMessage({type:'lobby'});
     if (result.characters) postMessage({type:'lobby'});
-    if (result.entered) postMessage({type:'entered'});
+    if (result.entered) postMessage({type:'entered',name:watching?.name});
     if (result.connectGame) connect(true);
     else flush();
 }

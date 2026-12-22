@@ -70,6 +70,8 @@ pub struct WebClient {
     loading_stats: String,
     background_loading: bool,
     pending_world: Option<(String,Vec3,i32)>,
+    /// Another feed is on its way: the last picture stays until the first position in it arrives.
+    recast: bool,
     loading_art: bool,
     progress: Option<js_sys::Function>,
     pending_events: Vec<killer_world::session::SessionEvent>,
@@ -274,19 +276,14 @@ impl WebClient {
         self.network.start_game().map_err(error)
     }
 
-    /// Clears the stage for the feed of somebody else's game, which arrives through `game_receive`.
+    /// Expects the feed of somebody else's game, which arrives through `game_receive`.
     pub fn spectate(&mut self) {
         self.network.spectate();
         self.entry_events.clear();
         self.pending_world=None;
         self.pending_events.clear();
         self.validate=Default::default();
-        if let Some(mut runtime)=self.runtime.take() {
-            runtime.audio.stop();
-            self.parked_audio=Some(runtime.audio);
-            self.renderer.clear();
-            self.renderer.clear_ui();
-        }
+        self.recast=self.runtime.is_some();
     }
 
     pub fn show_interface(&mut self,show: bool) {
@@ -344,23 +341,30 @@ impl WebClient {
                 }
                 _ => {}
             }
-            if self.runtime.is_none() && let killer_world::session::SessionEvent::UserInfo(info)=&event {
+            if self.recast && let killer_world::session::SessionEvent::UserInfo(info)=&event
+                && let Some(runtime)=&mut self.runtime && runtime.covers(Vec3::new(info.x as f32,info.y as f32,info.z as f32)) {
+                runtime.recast(&mut self.renderer).map_err(error)?;
+                self.recast=false;
+            }
+            if (self.runtime.is_none() || self.recast) && let killer_world::session::SessionEvent::UserInfo(info)=&event {
                 let spawn=Vec3::new(info.x as f32,info.y as f32,info.z as f32);
                 let tile = killer_assets::tiles::tile_name(spawn.x,spawn.y);
                 if self.background_loading {
                     self.pending_world = Some((tile.clone(),spawn,info.heading));
                     self.pending_events = std::iter::once(event).chain(events).collect();
                     if let Some(mut lobby) = self.lobby.take() { lobby.release(&mut self.renderer); self.parked_audio=Some(lobby.audio); }
-                    self.renderer.clear();
-                    self.renderer.clear_ui();
-                    self.show_loading_art();
+                    if self.runtime.is_none() {
+                        self.renderer.clear();
+                        self.renderer.clear_ui();
+                        self.show_loading_art();
+                    }
                     result["loadWorld"] = serde_json::json!(tile);
                     result["entered"] = serde_json::json!(false);
                     break;
                 }
                 self.load_world(&tile,Some((spawn,info.heading)),None,None)?;
             }
-            if let Some(runtime)=&mut self.runtime {
+            if !self.recast && let Some(runtime)=&mut self.runtime {
                 runtime.spectating=self.network.spectating;
                 runtime.world.spectating=self.network.spectating;
                 runtime.show_interface=self.show_interface;
@@ -518,7 +522,7 @@ impl WebClient {
         Ok(Self { renderer, adapter, surface, config, depth, environment: Environment::default(),timeenv:None,
             free_camera: FreeCamera { position: Vec3::new(81000.0,146000.0,-2200.0), yaw: direction.y.atan2(direction.x), pitch: direction.z.asin() },
             movement: Movement::default(),
-            touch_input: Default::default(), runtime: None, lobby:None, lobby_ui, boot_lobby:crate::lobby::Lobby::new(Default::default()), lobby_ui_enabled:true, lobby_shift:false, lobby_actions:Vec::new(), table_cache:Default::default(), audio_enabled:false, parked_audio:None, entry_events:Default::default(), loading_stats:String::new(), background_loading:false, pending_world:None, loading_art:false, progress:None, pending_events:Vec::new(), render_ms:0.0,hud_ms:0.0,render_frames:0,scale: scale.max(0.1), click: Default::default(), ui_drag: false, right_pressed_at: None,
+            touch_input: Default::default(), runtime: None, lobby:None, lobby_ui, boot_lobby:crate::lobby::Lobby::new(Default::default()), lobby_ui_enabled:true, lobby_shift:false, lobby_actions:Vec::new(), table_cache:Default::default(), audio_enabled:false, parked_audio:None, entry_events:Default::default(), loading_stats:String::new(), background_loading:false, pending_world:None, recast:false, loading_art:false, progress:None, pending_events:Vec::new(), render_ms:0.0,hud_ms:0.0,render_frames:0,scale: scale.max(0.1), click: Default::default(), ui_drag: false, right_pressed_at: None,
             show_interface:false,direct:false,network: Default::default(),
             validate: Default::default(),
             camera: Camera { eye: Vec3::new(81000.0,146000.0,-2200.0), target: Vec3::new(83400.0,148000.0,-3400.0),
@@ -657,7 +661,14 @@ impl WebClient {
         use killer_assets::scene::{Neighbours, build_scene_with, sky};
         use killer_assets::textures::{BankSource, TextureBank};
         if let Some(mut lobby)=self.lobby.take() {lobby.release(&mut self.renderer);self.parked_audio=Some(lobby.audio);}
-        if let Some(runtime)=self.runtime.take() {self.parked_audio=Some(runtime.audio);}
+        if let Some(mut runtime)=self.runtime.take() {
+            if std::mem::take(&mut self.recast) {
+                runtime.audio.stop();
+                self.renderer.clear();
+                self.renderer.clear_ui();
+            }
+            self.parked_audio=Some(runtime.audio);
+        }
         let mut client = Client::open(std::path::Path::new("/client")).map_err(error)?;
         let loaded = client.load_level(name).map_err(error)?;
         let options = ClientOptions::load(&mut client).map_err(error)?;

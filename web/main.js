@@ -39,7 +39,8 @@ function showLoading(stages) {
     loadingTimer=setInterval(()=>loadingView.render(),250);
 }
 function stageEvent(op,key,detail) {
-    if (!loading && key.startsWith('world-')) showLoading(WORLD_STAGES);
+    // Changing the channel keeps the last picture until the next one is ready.
+    if (!loading && key.startsWith('world-') && !(spectator && worldVisible)) showLoading(WORLD_STAGES);
     if (!loading) return;
     if (op==='begin') loading.begin(key,detail); else loading.complete(key,detail);
     if (!detail || op==='complete') loadingView.noteText='';
@@ -98,7 +99,6 @@ notice.querySelector('button').addEventListener('click',()=>{notice.hidden=true;
 const tell=message=>{if (parent!==window) parent.postMessage(message,location.origin);};
 function tune(name) {
     watching=name;
-    worldVisible=false;
     worker.postMessage({type:'watch',name,feed});
 }
 if (spectator) {
@@ -298,7 +298,7 @@ worker.addEventListener('message', ({ data }) => {
     } else if (data.type === 'entered') {
         requestOpened(6000);
         worldVisible=true;
-        tell({type:'watching',name:watching});
+        tell({type:'watching',name:data.name});
         status.hidden=true;
         hideLoading();
         canvas.focus();

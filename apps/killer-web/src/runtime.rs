@@ -416,6 +416,29 @@ impl Runtime {
         Ok(())
     }
 
+    /// Whether the map around this place is loaded, so that a view may move there as a teleport does.
+    pub fn covers(&self,position: Vec3) -> bool {
+        self.neighbours.is_loaded(killer_assets::tiles::TileId::of(position.x,position.y))
+    }
+
+    /// Gives the stage to the next character a viewer watches. The map, models and textures stay; who is there and what
+    /// they do arrives with the new feed, and everything drawn for somebody who is not in it goes at the next frame.
+    pub fn recast(&mut self,renderer: &mut Renderer) -> Result<(),String> {
+        self.begin_game()?;
+        self.effects.clear(renderer);
+        self.clear_marks(renderer);
+        self.inflight.clear();
+        self.walk_state=Default::default();
+        self.zone_music.reset();
+        self.abnormal=Default::default();
+        self.shakes=Default::default();
+        self.fade=Default::default();
+        self.hovered=None;
+        self.camera_rest=0.0;
+        if self.director.is_some() {self.director=Some(Default::default());}
+        Ok(())
+    }
+
     pub fn key_bind(&mut self, vk: u32, pressed: bool) {
         let (commands,action) = if pressed {(self.binds.press(vk),killer_world::engine_input::InputAction::Press)} else {(self.binds.release(vk),killer_world::engine_input::InputAction::Release)};
         self.exec_engine_commands(commands,action,0.0);
