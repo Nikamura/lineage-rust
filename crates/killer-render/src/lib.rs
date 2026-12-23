@@ -14,7 +14,7 @@ pub mod radar;
 pub mod recipe;
 pub mod renderer;
 pub mod shadow;
-pub mod shadow_blur;
+mod shadows;
 pub mod skinned;
 pub mod sky;
 pub mod textures;

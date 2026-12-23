@@ -19,6 +19,21 @@ fn pawn_clipping(settings: &VideoSettings) -> f32 {
     if settings.keep_min_frame_rate!=0 {MIN_FRAME_RATE_PAWN_CLIPPING}else{settings.pawn_clipping}
 }
 
+/// The most frames per second a player can ask for. 0 is all the screen shows.
+pub const FRAME_LIMITS: [u32; 3] = [0,60,30];
+
+/// The browser decides the refresh rate, so its list holds the frame limit instead.
+fn show_frame_limit(page: &mut VideoPage,limit: u32) {
+    page.labels[1]="Frame Rate".into();
+    let rate=&mut page.combos[1];
+    rate.entries=FRAME_LIMITS.map(|limit|if limit==0 {"Same as screen".into()}else{format!("{limit} FPS")}).into();
+    rate.selected=FRAME_LIMITS.iter().position(|known|*known==limit).unwrap_or(0) as i32;
+}
+
+fn chosen_frame_limit(page: &VideoPage) -> u32 {
+    usize::try_from(page.combos[1].selected).ok().and_then(|index|FRAME_LIMITS.get(index)).copied().unwrap_or(0)
+}
+
 pub struct CanvasDisplay {
     pub params: ResolutionParams,
 }
@@ -33,7 +48,8 @@ pub struct Video {
     runtime: VideoOptionRuntime<CanvasDisplay>,
     env: IniFile,
     shown: bool,
-    antialiasing: i32,
+    /// What antialiasing can use here (`multisample_counts`).
+    samples: &'static [u32],
 }
 
 impl Video {
@@ -44,7 +60,7 @@ impl Video {
         let display=CanvasDisplay {params:ResolutionParams {width:size.0 as i32,height:size.1 as i32,bytes_per_pixel:4,refresh_rate:0,fullscreen:0}};
         let mut runtime=VideoOptionRuntime::from_ini(&option,&l2,options,display,RendererVideoCapabilities::query(renderer))?;
         runtime.state.screenshot_quality=option.int("Game","ScreenShotQuality").unwrap_or(0);
-        Ok(Self {runtime,env,shown:false,antialiasing:killer_render::video::multisample_capability(adapter,renderer.device())})
+        Ok(Self {runtime,env,shown:false,samples:killer_render::video::multisample_counts(adapter,renderer.device())})
     }
 
     pub fn texture_detail(&self) -> i32 {
@@ -53,11 +69,9 @@ impl Video {
     }
 
     fn show(&mut self,page: &mut VideoPage,lookup: impl Fn(u32)->Option<String>) {
-        self.runtime.show(page,self.antialiasing,lookup);
+        self.runtime.show(page,self.samples,lookup);
         page.combos[0].enabled=false;
-        page.combos[1].enabled=false;
-        page.combos[1].entries=vec!["Set by browser".into()];
-        page.combos[1].selected=0;
+        show_frame_limit(page,killer_platform::frame_limit());
     }
     pub fn reset(&mut self) {self.shown=false;}
     pub fn resize(&mut self,size: (u32,u32)) {
@@ -96,7 +110,7 @@ impl VideoApplyBackend for VideoBackend<'_> {
         }
         let post=killer_render::postprocess::PostProcessSettings::read(settings.post_process_type,settings.keep_min_frame_rate!=0,self.env);
         if !post.active() && let Err(error)=self.renderer.set_postprocess(post) {self.error=Some(error.into());return false;}
-        if let Err(error)=self.renderer.set_antialiasing(self.adapter,settings.antialiasing) {self.error=Some(error.into());return false;}
+        self.renderer.set_antialiasing(self.adapter,settings.antialiasing);
         settings.mode=(actual.width,actual.height,32);
         true
     }
@@ -137,7 +151,7 @@ impl Runtime {
     pub fn initialize_video(&mut self,renderer: &mut Renderer,adapter: &wgpu::Adapter,mut video: Video) -> Result<(),String> {
         let settings=video.runtime.settings();
         let post=killer_render::postprocess::PostProcessSettings::read(settings.post_process_type,settings.keep_min_frame_rate!=0,&video.env);
-        renderer.set_antialiasing(adapter,if post.active(){0}else{settings.antialiasing})?;
+        renderer.set_antialiasing(adapter,settings.antialiasing);
         renderer.set_postprocess(post)?;
         video.runtime.apply_render_state(renderer,&mut self.options);
         self.display.pawn_clipping=pawn_clipping(video.runtime.settings());
@@ -176,6 +190,7 @@ impl Runtime {
         page.apply(&mut next,&mut backend);
         if let Some(error)=backend.error {return Err(error);}
         let edits=backend.edits;
+        killer_platform::set_frame_limit(chosen_frame_limit(&page));
         if previous.settings.render_deco!=next.settings.render_deco || previous.settings.keep_min_frame_rate!=next.settings.keep_min_frame_rate {
             let viewer=self.world.me.as_ref().map_or(glam::Vec2::ZERO,|me|me.position.truncate());
             self.grass_queue.replant(&self.neighbours,viewer,renderer);
@@ -297,7 +312,7 @@ impl LobbyOptions {
             let video=Video::load(client,&self.options,renderer,adapter,size)?;
             let settings=video.runtime.settings();
             let post=killer_render::postprocess::PostProcessSettings::read(settings.post_process_type,settings.keep_min_frame_rate!=0,&video.env);
-            renderer.set_antialiasing(adapter,if post.active(){0}else{settings.antialiasing})?;
+            renderer.set_antialiasing(adapter,settings.antialiasing);
             renderer.set_postprocess(post)?;
             self.textures.change_detail(renderer,if settings.keep_min_frame_rate!=0 {2}else{settings.texture_detail});
             let mut video=video;
@@ -380,6 +395,7 @@ impl LobbyOptions {
         page.apply(&mut next,&mut backend);
         if let Some(error)=backend.error {return Err(error);}
         let edits=backend.edits;
+        killer_platform::set_frame_limit(chosen_frame_limit(&page));
         let post=killer_render::postprocess::PostProcessSettings::read(next.settings.post_process_type,next.settings.keep_min_frame_rate!=0,&video.env);
         renderer.set_postprocess(post)?;
         video.runtime.state=next;
@@ -432,10 +448,14 @@ pub async fn check() -> Result<String,String> {
     let env=parse_ini("");
     let display=CanvasDisplay {params:ResolutionParams {width:800,height:600,bytes_per_pixel:4,refresh_rate:0,fullscreen:0}};
     let runtime=VideoOptionRuntime::from_ini(&option,&l2,&options,display,RendererVideoCapabilities::query(&renderer))?;
-    let mut video=Video {runtime,env,shown:false,antialiasing:killer_render::video::multisample_capability(&adapter,renderer.device())};
+    let mut video=Video {runtime,env,shown:false,samples:killer_render::video::multisample_counts(&adapter,renderer.device())};
     let mut page=VideoPage::new(|id|Some(id.to_string()));
     video.show(&mut page,|id|Some(id.to_string()));
-    require(!page.combos[0].enabled && !page.combos[1].enabled,"seletores físicos devem estar indisponíveis")?;
+    require(!page.combos[0].enabled,"seletor físico deve estar indisponível")?;
+    for limit in FRAME_LIMITS {
+        show_frame_limit(&mut page,limit);
+        require(chosen_frame_limit(&page)==limit,"limite de quadros")?;
+    }
     page.checks[3].checked=false;
     page.combos[2].selected=2;
     page.combos[7].selected=3;

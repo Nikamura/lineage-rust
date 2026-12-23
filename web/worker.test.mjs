@@ -2,12 +2,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
+import {FramePacer} from './frame-pacer.mjs';
 
-const source = readFileSync(new URL('./worker.js', import.meta.url), 'utf8').replace(/^import .*;\n/,'').replaceAll('import.meta.url', '"http://localhost/worker.js"');
+const source = readFileSync(new URL('./worker.js', import.meta.url), 'utf8').replace(/^(import .*;\n)+/,'').replaceAll('import.meta.url', '"http://localhost/worker.js"');
 function worker() {
     const messages = [];
     const state = {disconnects:0,closed:0,inputs:0};
-    const context = vm.createContext({postMessage:message=>messages.push(message),console:{error(){},warn(){}},WebAssembly,state,performance:{now:()=>0},requestAnimationFrame:callback=>{state.nextFrame=callback;}});
+    const context = vm.createContext({postMessage:message=>messages.push(message),console:{error(){},warn(){}},WebAssembly,state,performance:{now:()=>0},FramePacer,requestAnimationFrame:callback=>{state.nextFrame=callback;}});
     vm.runInContext(source+`\nclient={lobby_error(text){state.lobbyError=text;},disconnect(){state.disconnects++;},pointer(){state.inputs++;},compiling(){return false;}};socket={close(){state.closed++;}};`,context);
     return {messages,state,run:code=>vm.runInContext(code,context)};
 }
@@ -107,6 +108,7 @@ test('lobby frames keep rendering during background preparation without reenteri
         client.audio_commands=()=>[];
         client.preferences=()=>'';
         client.saved_login=()=>'';
+        client.frame_limit=()=>0;
         client.lobby_actions=()=>{if(state.inFrame) throw new Error('reentrant');return '[]';};
         loading=true;
         beginFrames('');
@@ -116,6 +118,35 @@ test('lobby frames keep rendering during background preparation without reenteri
     assert.equal(state.frames,1);
     assert.equal(run('failed'),false);
     assert.equal(run('loading'),true);
+});
+
+test('a chosen frame limit is kept and leaves out frames of the screen',()=>{
+    const {messages,state,run}=worker();
+    run(`
+        state.frames=0;
+        state.limit=0;
+        client.frame=()=>{state.frames++;};
+        client.settings_revision=()=>0;
+        client.game_cursor_request=()=>'0';
+        client.audio_commands=()=>[];
+        client.preferences=()=>'';
+        client.saved_login=()=>'';
+        client.lobby_actions=()=>'[]';
+        client.frame_limit=()=>state.limit;
+        beginFrames('');
+    `);
+    const second=()=>{state.frames=0;for (let i=0;i<120;i++) state.nextFrame(state.time=(state.time || 0)+1000/120);return state.frames;};
+    assert.equal(second(),120);
+    state.limit=60;
+    second();
+    assert.ok(Math.abs(second()-60)<=1);
+    assert.deepEqual(JSON.parse(JSON.stringify(messages.filter(message=>message.type==='frameLimit'))),[{type:'frameLimit',value:60}]);
+    run('onmessage({data:{type:"active",value:false}})');
+    second();
+    assert.ok(Math.abs(second()-15)<=1);
+    run('onmessage({data:{type:"active",value:true}})');
+    second();
+    assert.ok(Math.abs(second()-60)<=1);
 });
 
 test('events that arrive while the client is busy wait until it is free',()=>{
