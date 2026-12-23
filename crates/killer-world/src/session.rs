@@ -369,6 +369,9 @@ impl Session {
                 world(il::read_pledge_show_member_list_all(body).map(WorldEvent::PledgeShowMemberListAll))
             }
             l2_net::game::packets::OP_SHORT_CUT_REGISTER if in_world => world(il::read_short_cut_register(body).map(WorldEvent::ShortCutRegister)),
+            l2_net::game::OP_EX_PACKET if in_world && l2_net::game::read_ex_subopcode(body).ok() == Some(l2_net::game::EX_PARTY_ROOM_MEMBER) => {
+                world(il::read_ex_party_room_member(body).map(WorldEvent::PartyRoomMember))
+            }
             l2_net::game::OP_EX_PACKET if in_world && l2_net::game::read_ex_subopcode(body).ok() == Some(il::EX_GET_BOSS_RECORD) => {
                 world(il::read_ex_get_boss_record(body).map(WorldEvent::BossRecord))
             }

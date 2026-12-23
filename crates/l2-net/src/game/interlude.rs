@@ -760,6 +760,27 @@ pub fn read_multi_sell_list(body: &[u8]) -> Result<c4::MultiSellList> {
     Ok(c4::MultiSellList { list_id, page, finished, page_size, entries })
 }
 
+/// Each member ends with the number of instances they may not enter yet, and that many ints. Mobius always sends 0.
+pub fn read_ex_party_room_member(body: &[u8]) -> Result<c4::PartyRoomMember> {
+    let mut r = Reader::new(body);
+    r.read_c()?;
+    r.read_h()?;
+    let header = [r.read_d()?, r.read_d()?];
+    let count = counted(&r, header[1], 26)?;
+    let mut entries = Vec::with_capacity(count);
+    for _ in 0..count {
+        let id = r.read_d()?;
+        let name = r.read_s()?;
+        let values = [r.read_d()?, r.read_d()?, r.read_d()?, r.read_d()?];
+        let instances = r.read_d()?;
+        for _ in 0..counted(&r, instances, 4)? {
+            r.read_d()?;
+        }
+        entries.push(c4::PartyRoomMemberEntry { id, name, values });
+    }
+    Ok(c4::PartyRoomMember { header, entries })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -787,6 +808,31 @@ mod tests {
         let mut room = vec![0x71, 3, 0, 0, 0];
         room.extend([0; 12]);
         assert_eq!(request_join_party_room(3, 0), room);
+    }
+
+    #[test]
+    fn party_room_members_after_the_first_are_read_past_the_instances() {
+        for waits in [&[][..], &[7, 8][..]] {
+            let mut w = Writer::new();
+            w.write_c(0xfe);
+            w.write_h(0x0e);
+            w.write_d(0);
+            w.write_d(2);
+            for (id, name, values) in [(11, "Anna", [2, 60, 5, 1]), (12, "Boris", [14, 60, 5, 0])] {
+                w.write_d(id);
+                w.write_s(name);
+                for value in values {
+                    w.write_d(value);
+                }
+                w.write_d(waits.len() as i32);
+                for wait in waits {
+                    w.write_d(*wait);
+                }
+            }
+            let room = read_ex_party_room_member(&w.into_bytes()).unwrap();
+            let read: Vec<_> = room.entries.iter().map(|e| (e.id, e.name.as_str(), e.values)).collect();
+            assert_eq!(read, [(11, "Anna", [2, 60, 5, 1]), (12, "Boris", [14, 60, 5, 0])]);
+        }
     }
 
     #[test]
