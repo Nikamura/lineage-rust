@@ -236,11 +236,9 @@ pub fn read_char_info(body: &[u8]) -> Result<CharInfo> {
     let mut info = c4::char_info(&mut r)?;
     // Interlude appends heading, pledge class, pledge type, title colour and cursed weapon level to the C4 tail.
     let tail = 5 * 4;
-    if r.remaining() >= tail {
-        // where C4 has the heading, Interlude has the vehicle
-        info.vehicle_id = Some(info.heading);
-        info.heading = r.read_d()?;
-    }
+    // where C4 has the heading, Interlude has the vehicle
+    info.vehicle_id = Some(info.heading);
+    info.heading = if r.remaining() >= tail { r.read_d()? } else { 0 };
     // the three ints are class id, max CP and CP here; C4 reads the first as the mount
     info.active_class_id = info.mount_npc_id;
     info.mount_npc_id = 0;
@@ -791,9 +789,12 @@ mod tests {
         assert_eq!((info.title.as_str(), info.clan_id, info.heading), ("Title", 5, 4096));
         assert_eq!((info.active_class_id, info.mount_npc_id, info.enchant_effect), (12, 0, 3));
         assert_eq!((info.name_color, info.vehicle_id), (0x00ff_ffff, Some(0)));
-        let without_tail = read_char_info(&body[..body.len() - 20]).unwrap();
-        assert_eq!((without_tail.name_color, without_tail.vehicle_id, without_tail.heading), (0x00ff_ffff, None, 0));
-        assert_eq!(read_char_info(&body[..body.len() - 4]).unwrap().vehicle_id, None, "a tail that is cut short");
+        let mut aboard = body;
+        aboard[13..17].copy_from_slice(&500i32.to_le_bytes());
+        for (cut, heading) in [(0, 4096), (4, 0), (20, 0)] {
+            let info = read_char_info(&aboard[..aboard.len() - cut]).unwrap();
+            assert_eq!((info.name_color, info.vehicle_id, info.heading), (0x00ff_ffff, Some(500), heading), "{cut} bytes missing");
+        }
     }
 
     #[test]

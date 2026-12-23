@@ -177,6 +177,14 @@ fn correct_rest(entity: &mut Entity, dt: f32) {
     // further off, something else has moved them since
     let done = off <= REST_DISTANCE.max(entity.collision_radius.min(REACHED_RADIUS_CAP)) || off > ADJUST_DISTANCE;
     if done || entity.dead || entity.sitting || entity.vehicle.is_some() {
+        if done && rest.walking && entity.vehicle.is_none() {
+            // near enough: the last bit of the walk must not go on into a fight
+            let heading = entity.stop_heading;
+            stop(entity);
+            if let Some(heading) = heading {
+                entity.set_heading(heading);
+            }
+        }
         entity.rest = None;
         return;
     }
@@ -387,6 +395,17 @@ mod tests {
         e.in_combat = false;
         run(&mut e, 5.0);
         assert!((e.position.x - 150.0).abs() <= REST_DISTANCE);
+    }
+
+    #[test]
+    fn a_fight_that_starts_just_before_the_end_of_the_correction_stops_it_too() {
+        let mut e = left_standing(150.0);
+        run(&mut e, 2.0);
+        assert!(e.dest.is_some());
+        e.position.x = 150.0 - REST_DISTANCE + 0.5;
+        e.in_combat = true;
+        assert_eq!(run(&mut e, 1.0), 0.0);
+        assert_eq!((e.dest, e.rest, e.heading), (None, None, 777));
     }
 
     fn cast(milliseconds: i32) -> Option<crate::world::Casting> {

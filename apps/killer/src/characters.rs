@@ -894,6 +894,11 @@ fn run_skill_effects<'a>(
     {
         add_skill_phase_light(cache, &light, &planned, caster, target_entity, shot_time);
     }
+    let timed = (phase == Phase::Cast && cast.hit_seconds > 0.0).then_some(CastEffect { caster: object_id, cast: cast.id, channel: None });
+    if timed.is_some() {
+        cache.track_cast(caster, cast.id, false);
+    }
+    let modifiers = |planned: &killer_assets::skill_effects::Planned| EffectModifiers { cast: timed, ..EffectModifiers::of(planned) };
     let planned_list = plan(phase, steps, &context);
     let listed = planned_list.iter().rposition(|planned| planned.projectile);
     for (index, planned) in planned_list.into_iter().enumerate() {
@@ -905,9 +910,9 @@ fn run_skill_effects<'a>(
         }
         if let Some(bone) = planned.bone {
             if let killer_assets::skill_effects::Bone::Index(index) = bone {
-                cache.spawn_skill_effect_at_bone_index(object_id, key, planned.class, index, EffectModifiers::of(&planned));
+                cache.spawn_skill_effect_at_bone_index(object_id, key, planned.class, index, modifiers(&planned));
             } else if let Some(name) = skill_bone_name(bone) {
-                cache.spawn_skill_effect(object_id, key, planned.class, name, EffectModifiers::of(&planned));
+                cache.spawn_skill_effect(object_id, key, planned.class, name, modifiers(&planned));
             }
             continue;
         }
@@ -921,7 +926,7 @@ fn run_skill_effects<'a>(
             location: planned.location,
             rotation: planned.rotation,
             zone: zone_of(planned.location),
-            modifiers: EffectModifiers::of(&planned),
+            modifiers: modifiers(&planned),
             owner: owner.map(|(object_id, key)| OwnerSpawn { object_id, key, relative: planned.relative, pre_pivot: planned.pre_pivot }),
             projectile: (phase == Phase::Shot && planned.projectile && !own_target).then(|| ProjectileSpawn {
                 target: target_id,
@@ -3998,6 +4003,27 @@ mod tests {
             assert_eq!(waiting.iter().map(|modifiers| over[0].ends(modifiers)).collect::<Vec<_>>(), [true, false]);
             let left = cache.take_world_spawns();
             assert_eq!(left.iter().map(|spawn| spawn.modifiers.cast.unwrap().cast).collect::<Vec<_>>(), [5], "only the next cast");
+        }
+
+        #[test]
+        fn the_effects_of_a_skill_without_a_visual_effect_belong_to_the_cast_too() {
+            let key = npc_key(1);
+            let mut caster = demo_entity(7, gremlin_kind(), Vec3::ZERO, 0, 24.0);
+            let shown = |cache: &CharacterCache| cache.world_spawns.len() + cache.transient_spawns.len();
+            let mut cache = cache_with(&[key]);
+            draw_cast(&mut cache, &caster, &empty_tables(), CAST);
+            assert!(shown(&cache) > 0);
+            cache.casts_over.push(CastOver { caster: 7, up_to: 4, stopped: true });
+            cache.take_casts_over();
+            assert_eq!(shown(&cache), 0, "cancelled in the same tick");
+            draw_cast(&mut cache, &caster, &empty_tables(), CAST);
+            caster.spawned = 2;
+            end_casts(&mut cache, &|id: i32| (id == 7).then_some(&caster));
+            cache.take_casts_over();
+            assert_eq!(shown(&cache), 0, "the caster is somebody else now");
+            let find = |id: i32| (id == 7).then_some(&caster);
+            run_skill_effects(&mut cache, &find, Phase::Shot, 7, key, 2, 1, 7, 1.0, CAST, &[], &|_| 0, &empty_tables(), &|_: &str| false);
+            assert!(cache.world_spawns.iter().all(|spawn| spawn.modifiers.cast.is_none()), "a shot is on its way");
         }
 
         #[test]
