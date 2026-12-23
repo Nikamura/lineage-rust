@@ -37,6 +37,15 @@ test('o orçamento de bytes interrompe a subida',async()=>{
     assert.equal(result.bytes,3);
 });
 
+test('downloads that run at the same time stay within the budget together',async()=>{
+    const all=files(),urgent=new Set(all.map(([name])=>name.slice(name.indexOf('/')+1).toLowerCase()));
+    const asked=[];
+    const result=await upgrade(all,{cache:memoryCache(),urgent,fetcher:async(url,options)=>{asked.push(url);return fetcher(url,options);},budgetBytes:3,send:()=>{}});
+    // The smallest first: 1 + 1, and the next one has 2.
+    assert.equal(asked.length,2);
+    assert.equal(result.bytes,2);
+});
+
 test('falha de rede em um arquivo não impede os outros',async()=>{
     const sent=[];
     const flaky=async url=>url.includes('a.uax')?new Response('',{status:500}):fetcher(url);

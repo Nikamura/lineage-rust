@@ -9,8 +9,16 @@ use std::sync::Arc;
 
 const INFLIGHT: usize = 16;
 const BUDGET_MS: f64 = 4.0;
-/// How long people farther away wait for the next body. A file that doesn't come must not hold up everybody.
+/// After this long without a new body, whoever is being loaded gives up their place, but is still loaded. Files that don't
+/// come must not hold up everybody else.
 const PATIENCE: Duration = Duration::from_secs(8);
+
+struct Load {
+    key: AppearanceKey,
+    ticket: Ticket,
+    /// It has given up its place.
+    stalled: bool,
+}
 
 /// Characters whose files are being read in the background. A load that lacks a file gives the frame back and is
 /// tried again once the file has arrived, so neither the network nor the disk ever holds up drawing.
@@ -18,7 +26,7 @@ const PATIENCE: Duration = Duration::from_secs(8);
 /// All downloads share one line. So the player comes first and alone, then the people beside them, then everybody else.
 #[derive(Default)]
 pub struct CharacterQueue {
-    inflight: Vec<(AppearanceKey, Ticket)>,
+    inflight: Vec<Load>,
     /// Since when no body was finished, while there is one to wait for.
     waiting_since: Option<Instant>,
 }
@@ -34,22 +42,24 @@ impl CharacterQueue {
     pub fn clear(&mut self) { *self = Self::default(); }
 
     /// The nearest first. Those whose turn it is get a place even if people farther away have taken them all.
-    fn next(&mut self, cache: &mut CharacterCache, now: Instant) -> Vec<(AppearanceKey, Ticket)> {
+    fn next(&mut self, cache: &mut CharacterCache, now: Instant) -> Vec<Load> {
         // The look of people who have all left would take up a place that somebody here is waiting for.
-        let mut looks: Vec<_> = std::mem::take(&mut self.inflight).into_iter().filter(|(key, _)| cache.is_pending(*key)).collect();
-        let nearest = looks.iter().map(|(key, _)| cache.distance(*key)).fold(cache.nearest_wanted(), f32::min);
-        let since = *self.waiting_since.get_or_insert(now);
-        let reach = match nearest {
-            _ if now.duration_since(since) >= PATIENCE => f32::INFINITY,
+        let mut looks: Vec<_> = std::mem::take(&mut self.inflight).into_iter().filter(|load| cache.is_pending(load.key)).collect();
+        if now.duration_since(*self.waiting_since.get_or_insert(now)) >= PATIENCE {
+            looks.iter_mut().for_each(|load| load.stalled = true);
+            self.waiting_since = Some(now);
+        }
+        let coming = || looks.iter().filter(|load| !load.stalled).map(|load| cache.distance(load.key));
+        let reach = match coming().fold(cache.nearest_wanted(), f32::min) {
             0.0 => 0.0,
             near if near <= BESIDE_YOU => BESIDE_YOU,
             _ => f32::INFINITY,
         };
-        let begun = looks.iter().filter(|(key, _)| cache.distance(*key) <= reach).count();
+        let begun = coming().filter(|distance| *distance <= reach).count();
         let fresh = cache.take_wanted_within(reach, INFLIGHT.saturating_sub(begun));
-        looks.extend(fresh.into_iter().map(|key| (key, Ticket::default())));
+        looks.extend(fresh.into_iter().map(|key| Load { key, ticket: Ticket::default(), stalled: false }));
         if looks.is_empty() { self.waiting_since = None; }
-        looks.sort_by(|(a, _), (b, _)| cache.distance(*a).total_cmp(&cache.distance(*b)));
+        looks.sort_by(|a, b| cache.distance(a.key).total_cmp(&cache.distance(b.key)));
         looks
     }
 
@@ -57,9 +67,9 @@ impl CharacterQueue {
         let mut times = LoadTimes::default();
         let started = Instant::now();
         let mut waiting = Vec::new();
-        for (key, ticket) in self.next(cache, started) {
+        for Load { key, ticket, stalled } in self.next(cache, started) {
             if started.elapsed().as_secs_f64() * 1000.0 >= BUDGET_MS || !deferred_io::ready(&ticket) {
-                waiting.push((key, ticket));
+                waiting.push(Load { key, ticket, stalled });
                 continue;
             }
             let load_started = Instant::now();
@@ -69,7 +79,7 @@ impl CharacterQueue {
             };
             match crate::loader::try_load_character(client, shared, key, &look.appearance, look.draw_scale) {
                 Err(ticket) => {
-                    waiting.push((key, ticket));
+                    waiting.push(Load { key, ticket, stalled });
                     times.total += load_started.elapsed().as_secs_f64() * 1000.0;
                     continue;
                 }
