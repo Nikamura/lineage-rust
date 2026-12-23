@@ -71,6 +71,7 @@ const mayPass=error=>error instanceof TypeError || error?.name==='NetworkError' 
 export async function upgrade(files,{cache,urgent=new Set(),first=[],fetcher=background,concurrency=3,budgetBytes=Infinity,gate=new Gate(),pause=1000,send,progress=()=>{}}) {
     const queue=upgradeOrder(files,[urgent,...first]);
     let bytes=0;
+    let taken=0;    // Includes what is still on its way.
     let done=0;
     const deliver=([name,entry],blob)=>{
         send(name.slice(name.indexOf('/')+1),new File([blob],name.slice(name.lastIndexOf('/')+1),{lastModified:stamp(entry.sha256)}));
@@ -84,8 +85,10 @@ export async function upgrade(files,{cache,urgent=new Set(),first=[],fetcher=bac
         await Promise.all(Array.from({length:atOnce},async()=>{
             while (!stopped && next<list.length) {
                 const file=list[next++];
-                if (bytes+file[1].size>budgetBytes) {stopped=true;break;}
-                await task(file);
+                const {size}=file[1];
+                if (taken+size>budgetBytes) {stopped=true;break;}
+                taken+=size;
+                if (!await task(file)) taken-=size;
             }
         }));
     }
@@ -96,6 +99,7 @@ export async function upgrade(files,{cache,urgent=new Set(),first=[],fetcher=bac
         // What can't be read from the cache is downloaded below.
         const blob=await storedBlob(file[1],cache).catch(()=>null);
         if (blob && missing.delete(file)) deliver(file,blob);
+        return !!blob;
     });
 
     async function download([name,entry]) {
@@ -115,6 +119,7 @@ export async function upgrade(files,{cache,urgent=new Set(),first=[],fetcher=bac
     const fetchFile=async file=>{
         const blob=await download(file);
         if (blob) deliver(file,blob);
+        return !!blob;
     };
     const [now,later]=[true,false].map(wanted=>[...missing].filter(([name])=>urgent.has(relative(name))===wanted));
     await each(now,now.length,fetchFile);
