@@ -1,10 +1,12 @@
 use crate::chunks::{Chunks, Piece};
+use crate::line::{self, Line};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use wasm_bindgen::JsCast;
+use web_time::{Duration, Instant};
 
 const CHUNK: u64 = 1 << 20;
 const CACHE_LIMIT: usize = 192 << 20;
@@ -34,7 +36,9 @@ thread_local! {
     static BLOCKED: Cell<bool> = const { Cell::new(false) };
     static WANTED: RefCell<Vec<(Origin, u64)>> = const { RefCell::new(Vec::new()) };
     static PENDING: RefCell<HashSet<Piece>> = RefCell::new(HashSet::new());
+    /// The pieces that asking again won't bring, and why.
     static BROKEN: RefCell<HashMap<Piece, String>> = RefCell::new(HashMap::new());
+    static LINE: RefCell<Line> = const { RefCell::new(Line::new()) };
     static MISSING: RefCell<Vec<Piece>> = const { RefCell::new(Vec::new()) };
 }
 
@@ -51,6 +55,8 @@ pub fn ready(ticket: &Ticket) -> bool {
 const SPAN: u64 = 8;
 const EDGE: u64 = 2;
 const DEFERRED_LIMIT: u64 = 64 << 20;
+/// How soon those who wait for the network notice that it is back.
+const NOTICE: Duration = Duration::from_millis(250);
 
 #[derive(Clone)]
 enum Origin {
@@ -163,7 +169,10 @@ pub fn dispatch() {
         wasm_bindgen_futures::spawn_local(async move {
             let start = first * CHUNK;
             let end = ((last + 1) * CHUNK).min(origin.size());
-            let result = fetch_async(&origin, start, end).await;
+            let result = match &origin {
+                Origin::Blob(blob, _) => read_blob_async(blob, start, end).await,
+                Origin::Remote(remote) => download(remote, start, end).await,
+            };
             let id = origin.id();
             for index in first..=last {
                 let key = (id.clone(), index);
@@ -190,38 +199,86 @@ pub fn dispatch() {
     }
 }
 
-async fn fetch_async(origin: &Origin, start: u64, end: u64) -> Result<Vec<u8>, String> {
-    let describe = |value: wasm_bindgen::JsValue| value.as_string().unwrap_or_else(|| "asynchronous read failed".into());
+async fn read_blob_async(blob: &web_sys::Blob, start: u64, end: u64) -> Result<Vec<u8>, String> {
+    let slice = blob.slice_with_f64_and_f64(start as f64, end as f64).map_err(describe)?;
+    let buffer = wasm_bindgen_futures::JsFuture::from(slice.array_buffer()).await.map_err(describe)?;
+    whole(&buffer, start, end)
+}
+
+/// Asks until the server has answered. A lost connection only delays the piece, so whoever waits for it goes on afterwards.
+/// An error is final.
+async fn download(remote: &Remote, start: u64, end: u64) -> Result<Vec<u8>, String> {
+    let mut pause = line::FIRST_PAUSE;
+    loop {
+        while let Some(wait) = LINE.with(|line| line.borrow_mut().wait(Instant::now())) {
+            sleep(wait.min(NOTICE)).await;
+        }
+        let answer = match download_once(remote, start, end).await {
+            Err(Failure::Passing) => None,
+            Err(Failure::Final(reason)) => Some(Err(reason)),
+            Ok(bytes) => Some(Ok(bytes)),
+        };
+        if let Some(answer) = answer {
+            LINE.with(|line| line.borrow_mut().answered());
+            return answer;
+        }
+        LINE.with(|line| line.borrow_mut().failed(Instant::now()));
+        // Its own pause, for a file that fails while others arrive.
+        sleep(pause).await;
+        pause = line::longer(pause);
+    }
+}
+
+enum Failure {
+    Passing,
+    Final(String),
+}
+
+async fn download_once(remote: &Remote, start: u64, end: u64) -> Result<Vec<u8>, Failure> {
+    let refused = |value| Failure::Final(describe(value));
+    let started = js_sys::Date::now();
+    let headers = web_sys::Headers::new().map_err(refused)?;
+    headers.set("Range", &format!("bytes={start}-{}", end - 1)).map_err(refused)?;
+    let init = web_sys::RequestInit::new();
+    init.set_headers(&headers);
+    let scope: web_sys::WorkerGlobalScope = js_sys::global().unchecked_into();
+    let response: web_sys::Response = wasm_bindgen_futures::JsFuture::from(scope.fetch_with_str_and_init(&remote.url, &init)).await.map_err(|_| Failure::Passing)?.unchecked_into();
+    let status = response.status();
+    if status != 206 {
+        if line::may_pass(status) {
+            return Err(Failure::Passing);
+        }
+        return Err(Failure::Final(format!("failed to download {} (HTTP {status})", remote.url)));
+    }
+    let buffer = wasm_bindgen_futures::JsFuture::from(response.array_buffer().map_err(refused)?).await.map_err(|_| Failure::Passing)?;
+    let bytes = whole(&buffer, start, end).map_err(Failure::Final)?;
+    STATS.with(|stats| {
+        let (requests, total, ms) = stats.get();
+        stats.set((requests + 1, total + bytes.len() as u64, ms + js_sys::Date::now() - started));
+    });
+    Ok(bytes)
+}
+
+fn describe(value: wasm_bindgen::JsValue) -> String {
+    let message = value.dyn_ref::<js_sys::Error>().map(|error| String::from(error.message()));
+    message.or_else(|| value.as_string()).unwrap_or_else(|| "asynchronous read failed".into())
+}
+
+fn whole(buffer: &wasm_bindgen::JsValue, start: u64, end: u64) -> Result<Vec<u8>, String> {
+    let bytes = js_sys::Uint8Array::new(buffer).to_vec();
     let expected = (end - start) as usize;
-    let buffer = match origin {
-        Origin::Blob(blob, _) => {
-            let slice = blob.slice_with_f64_and_f64(start as f64, end as f64).map_err(describe)?;
-            wasm_bindgen_futures::JsFuture::from(slice.array_buffer()).await.map_err(describe)?
-        }
-        Origin::Remote(remote) => {
-            let started = js_sys::Date::now();
-            let headers = web_sys::Headers::new().map_err(describe)?;
-            headers.set("Range", &format!("bytes={start}-{}", end - 1)).map_err(describe)?;
-            let init = web_sys::RequestInit::new();
-            init.set_headers(&headers);
-            let scope: web_sys::WorkerGlobalScope = js_sys::global().unchecked_into();
-            let response: web_sys::Response = wasm_bindgen_futures::JsFuture::from(scope.fetch_with_str_and_init(&remote.url, &init)).await.map_err(describe)?.unchecked_into();
-            if response.status() != 206 {
-                return Err(format!("failed to download {} (HTTP {})", remote.url, response.status()));
-            }
-            let buffer = wasm_bindgen_futures::JsFuture::from(response.array_buffer().map_err(describe)?).await.map_err(describe)?;
-            STATS.with(|stats| {
-                let (requests, bytes, ms) = stats.get();
-                stats.set((requests + 1, bytes + expected as u64, ms + js_sys::Date::now() - started));
-            });
-            buffer
-        }
-    };
-    let bytes = js_sys::Uint8Array::new(&buffer).to_vec();
     if bytes.len() != expected {
         return Err(format!("incomplete read: {} of {expected} bytes", bytes.len()));
     }
     Ok(bytes)
+}
+
+async fn sleep(time: Duration) {
+    let scope: web_sys::WorkerGlobalScope = js_sys::global().unchecked_into();
+    let promise = js_sys::Promise::new(&mut |resolve, _| {
+        let _ = scope.set_timeout_with_callback_and_timeout_and_arguments_0(&resolve, time.as_millis() as i32);
+    });
+    let _ = wasm_bindgen_futures::JsFuture::from(promise).await;
 }
 
 fn key(path: impl AsRef<Path>) -> io::Result<String> {
