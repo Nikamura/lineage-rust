@@ -1,6 +1,7 @@
 use glam::Vec3;
 use killer_platform::lost_reads;
 use killer_assets::cache::{SourceStamp, decode};
+use killer_assets::crest::CrestKind;
 use killer_assets::textures::{TextureData, TextureSource};
 use killer_assets::weather::Weather;
 use killer_render::camera::Camera;
@@ -517,6 +518,17 @@ impl WebClient {
     }
 
     pub fn focus(&mut self, focused: bool) { self.lobby_ui.input.focus(focused); }
+
+    /// "clan" or "insignia" once after the player asked to register that crest.
+    pub fn crest_request(&mut self) -> Option<String> {
+        let kind = self.runtime.as_mut()?.crest_request.take()?;
+        Some(if kind == CrestKind::Large { "insignia" } else { "clan" }.into())
+    }
+
+    pub fn crest_file(&mut self, kind: &str, bytes: &[u8]) {
+        let kind = if kind == "insignia" { CrestKind::Large } else { CrestKind::Clan };
+        if let Some(runtime) = &mut self.runtime { runtime.ui.keys.crest_file(kind, Some(bytes)); }
+    }
 
     pub fn paste(&mut self, text: String) {
         // The classic lobby reads characters and its frame never runs the egui pass, so a

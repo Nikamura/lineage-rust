@@ -38,7 +38,7 @@ ue2-level = { path = "../../crates/ue2-level" }
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
 console_error_panic_hook = "0.1"
-web-sys = { version = "0.3", features = ["HtmlCanvasElement", "OffscreenCanvas", "Blob", "Window", "Document", "Element", "HtmlInputElement", "FileList", "File", "Event"] }
+web-sys = { version = "0.3", features = ["HtmlCanvasElement", "OffscreenCanvas", "Blob"] }
 js-sys = "0.3"
 
 [dev-dependencies]

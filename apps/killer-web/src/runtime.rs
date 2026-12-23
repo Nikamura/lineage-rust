@@ -110,7 +110,8 @@ pub struct Runtime {
     context: egui::Context,
     painter: egui_wgpu::Renderer,
     pub chat: Vec<ChatEntry>,
-    crest_inbox: crate::crest_file::Inbox,
+    /// The page opens the file chooser: the engine runs in a worker, which has no document.
+    pub crest_request: Option<killer_assets::crest::CrestKind>,
     pub scale: f32,
     pub layout: Option<crate::mobile::Layout>,
     pub mobile: crate::mobile::Mobile,
@@ -234,7 +235,7 @@ impl Runtime {
         let abnormal=crate::abnormal_host::AbnormalStates::prepared(&mut client);
         slices::breathe().await;
         Ok(Self { layout,mobile:Default::default(),joystick:Default::default(),joystick_sent:None,surface_size:size,client,audio,audio_frame:None,audio_time:0.0,world,ui,orbit,ground,trace,tables,cache:{let mut cache=CharacterCache::default();cache.set_sound_config(sound_config);cache},items:Default::default(),fences:Default::default(),ferries:Default::default(),carried_to:None,ship_requests:Vec::new(),sound_bank:Default::default(),interface_sounds:Default::default(),shakes:Default::default(),fade:Default::default(),fade_shown:false,effects:Default::default(),flying_classes:Default::default(),abnormal,shared,walk_warned:Default::default(),walk_state:Default::default(),marks:Default::default(),level,zones,neighbours,held:None,place_owed:false,map_failure:None,picture_gone:false,moving_trace:Default::default(),options,video:None,labels:Vec::new(),lights,display,
-            bank:TextureBank::new(),radar_toggle:false,binds,modern,context:egui::Context::default(),painter:egui_wgpu::Renderer::new(&device,format,Default::default()),chat:Vec::new(),crest_inbox:Default::default(),scale,tile:killer_assets::tiles::tile_name(anchor.x,anchor.y),online:spawn.is_some(),spectating:false,show_interface:false,camera_rest:0.0,camera_turn:0.0,camera_check:0.0,director:None,disconnect_accepted:false,leave_requested:false,exit_requested:false,keyboard_moving:false,walk_keys:Default::default(),keyboard_sent:None,turn_keys:0.0,cursor:None,hovered:None,loading_profile:[setup_ms,ui_ms-setup_ms,started.elapsed().as_secs_f64()*1000.0-ui_ms],profile:[0.0;4],profile_frames:0,load_worst:0.0,load_total:0.0,loads:0,inflight:Default::default(),item_queue:Default::default(),texture_queue:Default::default(),grass_queue:Default::default(),tile_work:Default::default(),banks_age:0.0,zone_music:Default::default(),music_zone:None,music_times,fishing_host:Default::default(),fishing_target:None,appendix:Default::default(),windows_age:0.0,unseen_age:0.0,windows_saved:None,console_mark:Default::default() })
+            bank:TextureBank::new(),radar_toggle:false,binds,modern,context:egui::Context::default(),painter:egui_wgpu::Renderer::new(&device,format,Default::default()),chat:Vec::new(),crest_request:None,scale,tile:killer_assets::tiles::tile_name(anchor.x,anchor.y),online:spawn.is_some(),spectating:false,show_interface:false,camera_rest:0.0,camera_turn:0.0,camera_check:0.0,director:None,disconnect_accepted:false,leave_requested:false,exit_requested:false,keyboard_moving:false,walk_keys:Default::default(),keyboard_sent:None,turn_keys:0.0,cursor:None,hovered:None,loading_profile:[setup_ms,ui_ms-setup_ms,started.elapsed().as_secs_f64()*1000.0-ui_ms],profile:[0.0;4],profile_frames:0,load_worst:0.0,load_total:0.0,loads:0,inflight:Default::default(),item_queue:Default::default(),texture_queue:Default::default(),grass_queue:Default::default(),tile_work:Default::default(),banks_age:0.0,zone_music:Default::default(),music_zone:None,music_times,fishing_host:Default::default(),fishing_target:None,appendix:Default::default(),windows_age:0.0,unseen_age:0.0,windows_saved:None,console_mark:Default::default() })
     }
 
     pub fn ground_diagnostic(&self) -> Option<serde_json::Value> {
@@ -798,10 +799,6 @@ impl Runtime {
     pub fn commands(&mut self,renderer: &mut Renderer,adapter: &wgpu::Adapter,camera: &Camera) -> Vec<killer_world::NetCommand> {
         use crate::ui_keys::UiCommand;
         let mut outgoing=Vec::new();
-        let arrived: Vec<_>=self.crest_inbox.lock().map(|mut inbox|std::mem::take(&mut *inbox)).unwrap_or_default();
-        for (kind,bytes) in arrived {
-            self.ui.keys.crest_file(kind,bytes.as_deref());
-        }
         for command in self.ui.take_commands() {
             match command {
                 UiCommand::Net(killer_world::NetCommand::AutoSoulShot {item_id,enable}) if !self.online && self.layout.is_some()=>{
@@ -858,7 +855,7 @@ impl Runtime {
                         self.ui.gm_event_actions(actions,&self.world);
                     }
                 },
-                UiCommand::CrestFile {kind,..}=>crate::crest_file::pick(kind,&self.crest_inbox),
+                UiCommand::CrestFile {kind,..}=>self.crest_request=Some(kind),
                 UiCommand::InterfaceSound(name)=>self.interface_sound(name),
                 UiCommand::InterfaceSoundNamed(name)=>self.interface_sound(&name),
                 UiCommand::ScriptChat(typed)=>self.say(typed),

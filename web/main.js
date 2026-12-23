@@ -80,6 +80,7 @@ const controls=document.querySelector('#controls');
 const requestedUI=new URLSearchParams(location.search).get('ui');
 if (['auto','mobile','desktop'].includes(requestedUI)) controls.value=requestedUI;
 let mobile=false,keyboardTargets=[];
+let crestInput;
 function viewSettings() {
     if (!mobile) return {};
     const style=getComputedStyle(document.querySelector('#safe-area'));
@@ -269,6 +270,15 @@ worker.addEventListener('message', ({ data }) => {
         canvas.style.cursor=cursors.load(data.resources);
     } else if (data.type === 'cursorRequest') {
         canvas.style.cursor=cursors.select(data.key,data.bytes);
+    } else if (data.type === 'crestRequest') {
+        crestInput=Object.assign(document.createElement('input'),{type:'file',accept:'.bmp,image/bmp'});
+        crestInput.onchange=async({target})=>{
+            try {
+                const bytes=new Uint8Array(await target.files[0].arrayBuffer());
+                worker.postMessage({type:'crestFile',kind:data.kind,bytes},[bytes.buffer]);
+            } catch (error) {warn(`Crest: ${error.message || error}`);}
+        };
+        crestInput.click();
     } else if (data.type === 'audio') {
         for (const [command,encoded] of data.commands) audio.command(command,encoded);
     } else if (spectator && ['preferences','settings','login'].includes(data.type)) {
