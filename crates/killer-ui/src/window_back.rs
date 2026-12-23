@@ -22,11 +22,30 @@ pub fn is_solid(id: WindowId) -> bool {
         && original_registration(id).is_none_or(|registration| registration.flags_argument & STYLE_NOFOCUSNEXT == 0)
 }
 
-/// By the names of the game's pictures, without those of lines, bars and icons in a window.
+/// The backgrounds of windows, by their names in the packages `L2UI` and `L2UI_CH3`. Listed one by one because many other
+/// pictures are called "back" as well: the shade over an item that can't be used (`ChatBack`), icon frames, bars, chat.
+/// Whatever is added here must have no alpha between 1 and 127, or doubling it changes its shape.
+const WINDOW_BACKS: &[&str] = &[
+    "action_back", "bloodhood_back", "bloodhoodsub1_back", "bloodhoodsub2_back", "bloodhoodsub3_back", "bloodhoodsub4_back",
+    "bloodhoodsub5_back", "bloodhoodsub6_back1", "bloodhoodsub6_back2", "bloodhoodsub7_back", "board_back1", "board_back2",
+    "calculate1_back", "calculate2_back", "calculate12_back", "empower_back", "fishing_back", "guide_back", "henna1_back", "henna2_back",
+    "herochat_back", "herochat1_back", "herochat2_back", "herotower1_back", "herotower2_back", "inventory_back", "itemenchant_back",
+    "macro1_back", "macro2_back", "macro3_back", "mainwndtabback", "manor1_back1", "manor1_back2", "manor2_back", "manor3_back",
+    "manor4_back", "mapback", "mapinfo_back", "msn6_back1", "msn6_back2", "msn6_back3", "msn_back", "msn_back0", "msn_back2", "msn_back3",
+    "msn_optionback", "msn_optionback2", "msn_optionback3", "msn_optionback4", "multicell_back", "myinfo_back", "npc1_back", "npc2_back",
+    "npchtml_back", "option1_back", "option2_back", "option3_back", "partymatch1_back", "partymatch2_back", "partymatch3_back",
+    "partymatch4_back", "petinterface_back1", "petinterface_back2", "petinterface_back31", "petinterface_back32", "petinterface_back33",
+    "petition1_back", "petition2_back", "petition_fb_back", "petitionback", "questinfo_back", "questwndback", "recipe1_back",
+    "recipe2_back", "recipe3_back", "recipe4_back", "recipe5_back", "refinewnd_back", "siege_back1", "siege_back2", "siege_back31",
+    "siege_back32", "skill_back", "skillenchant_back", "skilltrain1", "skilltrain2", "ssq_back", "ssq_back1", "ssq_back1_1", "ssq_back2",
+    "ssq_back3", "store1_back", "store2_back", "store3_back", "summon_back1", "summon_back2", "summon_back31", "summon_back32",
+    "system2_back", "system_back", "systemmenu_back", "trade_back", "tutorial_back1", "tutorial_back2", "tutorial_back3", "warehouse_back",
+];
+
 pub fn is_window_back(texture: &str) -> bool {
-    let name = texture.rsplit('.').next().unwrap_or(texture).to_ascii_lowercase();
-    matches!(name.as_str(), "skilltrain1" | "skilltrain2" | "macro_edit")
-        || name.contains("back") && !["textbackline", "minibar", "slider", "icon"].iter().any(|part| name.contains(part))
+    let Some((package, path)) = texture.split_once('.') else { return false };
+    let name = path.rsplit('.').next().unwrap_or(path);
+    (package.eq_ignore_ascii_case("L2UI_CH3") || package.eq_ignore_ascii_case("L2UI")) && WINDOW_BACKS.iter().any(|back| back.eq_ignore_ascii_case(name))
 }
 
 impl DrawList {
@@ -67,10 +86,13 @@ mod tests {
 
     #[test]
     fn backgrounds_are_known_by_name() {
-        for back in [crate::npc_viewer::NPC_HTML_BACK, crate::option::BACK, crate::train::LIST_BACK, crate::train::INFO_BACK, crate::macros::EDIT] {
+        for back in [crate::npc_viewer::NPC_HTML_BACK, crate::option::BACK, crate::train::LIST_BACK, crate::train::INFO_BACK,
+            crate::recipe::MANUFACTURE_BACK, crate::command_channel::BACK, crate::gm_snoop::BACK] {
             assert!(is_window_back(back), "{back}");
         }
-        for part in ["L2UI_CH3.macrownd.macro_edit_Drag", "L2UI_CH3.OptionWnd.slider_back", "L2UI_CH3.Etc.textbackline"] {
+        for part in [crate::recipe::SHORTFALL, crate::shop::PRIVATE_BUY_COVER, crate::inventory::HENNA_EMPTY, crate::xdat_paint_inventory::ETC_DISABLED,
+            crate::macros::EDIT, crate::recipe_tree::LEAF, crate::recipe_tree::COLLAPSED, crate::skills::ICON_BACK, crate::abnormal::ABNORMAL_BACK,
+            crate::chat::CHATTING_BACK1, crate::minimap::EXPAND_BACK, "L2UI_CH3.OptionWnd.slider_back", "L2UI_CH3.Etc.textbackline"] {
             assert!(!is_window_back(part), "{part}");
         }
     }

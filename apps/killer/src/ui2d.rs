@@ -2004,6 +2004,22 @@ impl GameUi {
         });
     }
 
+    /// Which windows the transparency option fades: those behind the one in use.
+    fn faded(&self) -> impl Fn(WindowId) -> bool + use<> {
+        let style = |id: WindowId| killer_ui::window_owner::original_registration(id).map(|registration| registration.flags_argument);
+        let front = self.desktop.windows.iter().rev().find(|w| w.visible && style(w.id).is_some_and(|flags| flags & 0x800000 != 0)).or_else(|| self.desktop.windows.iter().rev().find(|w| w.visible)).map(|w| w.id);
+        // a new target, a buff or a click on the chat raises those, and must not fade the window in use
+        let in_use = self.desktop.windows.iter().rev().find(|w| w.visible && killer_ui::window_back::is_solid(w.id)).map(|w| w.id);
+        let option = !self.touch_layout && self.options.transparency;
+        move |id| option && front != Some(id) && in_use != Some(id) && style(id).is_some_and(|flags| flags & 0x80000 == 0)
+    }
+
+    /// The visible windows whose background hides the world.
+    pub fn solid_windows(&self) -> Vec<WindowId> {
+        let faded = self.faded();
+        self.desktop.windows.iter().filter(|w| w.visible && killer_ui::window_back::is_solid(w.id) && !faded(w.id)).map(|w| w.id).collect()
+    }
+
     pub fn frame(
         &self,
         world: &World,
@@ -2032,10 +2048,7 @@ impl GameUi {
         }
         let mut button_map = self.button_map.borrow_mut();
         button_map.clear();
-        let style = |id: WindowId| killer_ui::window_owner::original_registration(id).map(|registration| registration.flags_argument);
-        let front = self.desktop.windows.iter().rev().find(|w| w.visible && style(w.id).is_some_and(|flags| flags & 0x800000 != 0)).or_else(|| self.desktop.windows.iter().rev().find(|w| w.visible)).map(|w| w.id);
-        // a new target, a buff or a click on the chat raises those, and must not fade the window in use
-        let in_use = self.desktop.windows.iter().rev().find(|w| w.visible && killer_ui::window_back::is_solid(w.id)).map(|w| w.id);
+        let faded = self.faded();
         let chat_open = self.touch_layout && self.desktop.window(WindowId::CHAT).is_some_and(|w| w.visible);
         if chat_open || self.touch_layout && self.desktop.windows.iter().any(|w| w.visible && matches!(w.id, WindowId::MAIN
             | WindowId::INVENTORY | WindowId::SYSTEM_MENU | WindowId::MAP_COVER | WindowId::BOARD | WindowId::OPTION)) {
@@ -2051,7 +2064,7 @@ impl GameUi {
             if !window.visible { continue; }
             if self.shortcut.modern.is_some() && (matches!(window.id, WindowId::STATUS | WindowId::CHAT | WindowId::SYSTEM_MSG | WindowId::SHORTCUT) || crate::ui_modern_windows::supports(window.id)) { continue; }
             let first = list.buttons.len();
-            list.transparent = !self.touch_layout && self.options.transparency && front != Some(window.id) && in_use != Some(window.id) && style(window.id).is_some_and(|flags| flags & 0x80000 == 0);
+            list.transparent = faded(window.id);
             let quads = list.quads.len();
             self.paint_window(&mut list,window,world,chat,target,views);
             if !list.transparent && killer_ui::window_back::is_solid(window.id) {
@@ -8358,6 +8371,17 @@ pub(crate) mod tests {
         }
         ui.options.transparency = false;
         assert_eq!(strength(&ui), (vec![SOLID_ALPHA; 2], 1.0));
+    }
+
+    #[test]
+    fn the_shade_over_a_missing_material_stays_see_through_in_a_solid_window() {
+        use killer_ui::recipe::{MANUFACTURE_BACK, Material, SHORTFALL};
+        let mut ui = game_ui((1558, 933));
+        for window in &mut ui.desktop.windows { window.visible = window.id == WindowId::RECIPE_MANUFACTURE; }
+        ui.keys.recipes.manufacture.materials = vec![Material { item_id: 1, needed: 2, owned: 1, ..Default::default() }, Material { item_id: 2, needed: 2, owned: 2, ..Default::default() }];
+        let list = ui.frame(&world(), &[], &[], None, &WorldViews::default());
+        let strength = |texture| with_texture(&list.quads, texture).iter().map(|quad| quad.color[3]).collect::<Vec<_>>();
+        assert_eq!((strength(MANUFACTURE_BACK), strength(SHORTFALL)), (vec![SOLID_ALPHA], vec![1.0]));
     }
 
     #[test]
