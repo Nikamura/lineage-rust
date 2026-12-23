@@ -71,6 +71,7 @@ pub struct LoginFlow {
     card: Option<(i32, i8)>,
     modern: Option<ModernState>,
     characters: Vec<ServerCharacters>,
+    lost: Option<[u32; 2]>,
 }
 
 struct ModernState {
@@ -87,7 +88,7 @@ impl LoginFlow {
         if !bounded(&user, 14) || !bounded(&password, 16) {
             return Err(LoginError::Malformed("account up to 14 bytes and password up to 16, without NUL"));
         }
-        Ok(Self { phase: LoginPhase::Init, user, password, login_key: [0; 2], server: None, choosing: false, card: None, modern: None, characters: Vec::new() })
+        Ok(Self { phase: LoginPhase::Init, user, password, login_key: [0; 2], server: None, choosing: false, card: None, modern: None, characters: Vec::new(), lost: None })
     }
 
     pub fn card_answer(&self, card_id: i32, value: i32) -> Result<Vec<u8>, LoginError> {
@@ -105,6 +106,16 @@ impl LoginFlow {
             flow.modern = Some(ModernState { session_id: 0, modulus: [0; 128], session_key: None });
         }
         Ok(flow)
+    }
+
+    /// Makes this a login that the client makes by itself, back to the session with this play key (`rsa::mark_return`).
+    pub fn returning(&mut self, lost: [u32; 2]) {
+        self.lost = Some(lost);
+    }
+
+    /// The account and password are on their way, and the server hasn't said yet whether they are right.
+    pub fn waits_for_verdict(&self) -> bool {
+        self.phase == LoginPhase::LoginOk
     }
 
     pub fn is_modern(&self) -> bool {
@@ -215,7 +226,7 @@ impl LoginFlow {
                 if read_game_guard_auth(body)? != state.session_id {
                     return Err(LoginError::Malformed("GGAuth com session id diferente do Init"));
                 }
-                let reply = request_auth_login_modern(&state.modulus, &self.user, &self.password, state.session_id)
+                let reply = request_auth_login_modern(&state.modulus, &self.user, &self.password, state.session_id, self.lost)
                     .ok_or(LoginError::Malformed("bloco RSA não pôde ser montado"))?;
                 self.password.fill(0);
                 self.phase = LoginPhase::LoginOk;

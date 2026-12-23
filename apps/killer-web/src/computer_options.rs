@@ -35,19 +35,20 @@ pub fn for_a_computer(text: &str) -> Option<String> {
 
 /// Says in the player's option file that `with_sound` has been through it.
 const SOUND_MARK: (&str, &str) = ("Audio", "StartsWithSound");
+const SHIPPED_VOLUMES: [(&str, f32); 4] = [("SoundVolume", 0.0), ("MusicVolume", 0.005), ("WavVoiceVolume", 0.0), ("OggVoiceVolume", 0.0)];
 
 /// The option file with the sound on, effects at half and music at 30%, or nothing if that has been done before.
 ///
-/// The game folder it came from was muted, with every volume at or near 0, and every copy a browser saved has inherited that.
-/// Whoever unmuted it or raised a volume has made a choice, which stays.
+/// The game folder it came from was muted, with the `SHIPPED_VOLUMES`, and every copy a browser saved has inherited that.
+/// Whoever has any other value has made a choice, which stays.
 pub fn with_sound(text: &str) -> Option<String> {
     let ini = parse_ini(text);
     if ini.get(SOUND_MARK.0, SOUND_MARK.1).is_some() {
         return None;
     }
-    let silent = |key| ini.get("Audio", key).and_then(|volume| volume.trim().parse::<f32>().ok()).is_some_and(|volume| volume <= 0.01);
+    let shipped = |(key, shipped)| ini.get("Audio", key).and_then(|volume| volume.trim().parse::<f32>().ok()) == Some(shipped);
     let mut edits = vec![ConfigEdit::boolean(SOUND_MARK.0, SOUND_MARK.1, 1)];
-    if ini.bool("Audio", "AudioMuteOn") == Some(true) && ["SoundVolume", "MusicVolume", "WavVoiceVolume", "OggVoiceVolume"].into_iter().all(silent) {
+    if ini.bool("Audio", "AudioMuteOn") == Some(true) && SHIPPED_VOLUMES.into_iter().all(shipped) {
         edits.push(ConfigEdit::boolean("Audio", "AudioMuteOn", 0));
         edits.push(ConfigEdit::new("Audio", "SoundVolume", "0.500000"));
         edits.push(ConfigEdit::new("Audio", "MusicVolume", "0.300000"));
@@ -78,7 +79,7 @@ mod tests {
 
     #[test]
     fn volumes_a_player_has_set_stay() {
-        for (from, to) in [("AudioMuteOn=True", "AudioMuteOn=False"), ("SoundVolume=0.000000", "SoundVolume=0.200000"), ("MusicVolume=0.005000", "MusicVolume=0.800000"), ("OggVoiceVolume=0.000000", "OggVoiceVolume=0.400000")] {
+        for (from, to) in [("AudioMuteOn=True", "AudioMuteOn=False"), ("SoundVolume=0.000000", "SoundVolume=0.200000"), ("SoundVolume=0.000000", "SoundVolume=0.010000"), ("MusicVolume=0.005000", "MusicVolume=0.800000"), ("MusicVolume=0.005000", "MusicVolume=0.000000"), ("MusicVolume=0.005000", "MusicVolume=0.010000"), ("OggVoiceVolume=0.000000", "OggVoiceVolume=0.400000")] {
             let own = MUTED.replace(from, to);
             assert_eq!(audio(&with_sound(&own).unwrap()), audio(&own), "{to}");
         }

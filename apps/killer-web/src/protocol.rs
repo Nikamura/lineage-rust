@@ -92,6 +92,12 @@ impl Login {
         Ok(updates)
     }
 
+    /// For a login that nobody asked for: back to the session with this play key.
+    pub fn returning(&mut self, lost: [u32;2]) {self.flow.returning(lost);}
+
+    /// Whether the account and password were sent and the server hasn't judged them.
+    pub fn waits_for_verdict(&self) -> bool {self.flow.waits_for_verdict() && self.refusal.is_none() && self.blocked.is_none()}
+
     /// Whether the account and password were accepted.
     pub fn was_let_in(&self) -> bool {self.let_in}
 

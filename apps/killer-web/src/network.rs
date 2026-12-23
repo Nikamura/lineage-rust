@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 
 /// "Another person has logged in with the same account."
 const LOGGED_IN_ELSEWHERE: i32 = 421;
+const ACCOUNT_IN_USE: u8 = 7;
 
 /// How the login server turned somebody away.
 #[derive(Debug, PartialEq, Eq)]
@@ -15,11 +16,18 @@ pub struct Refused {
     pub only_by_the_game_server: bool,
 }
 
+impl Refused {
+    /// Somebody plays with this account, maybe the player's own lost session. The password was right.
+    pub fn in_use(&self) -> bool {self.code==Some(ACCOUNT_IN_USE) && !self.only_by_the_game_server}
+}
+
 /// Where somebody goes back to after a lost connection.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Place {
     pub server: u8,
     pub character: String,
+    /// The play key of the lost session, the only one that the way back may end.
+    pub session: [u32;2],
 }
 
 /// What the server list says about going back.
@@ -49,6 +57,9 @@ pub struct Network {
     character: Option<String>,
     /// The server sent this player away. Coming back by itself would throw out whoever logged in on another device.
     dismissed: bool,
+    /// The player asked to leave the world and the server hasn't answered.
+    leaving: bool,
+    session: Option<[u32;2]>,
 }
 
 impl Network {
@@ -84,8 +95,8 @@ impl Network {
     /// Where the player goes back to if the connection is lost now. Nowhere before they are in the world, or after the
     /// server sent them away.
     pub fn place(&self) -> Option<Place> {
-        if self.spectating || self.dismissed || !self.entered {return None;}
-        Some(Place {server:self.server?,character:self.character.clone()?})
+        if self.spectating || self.dismissed || self.leaving || !self.entered {return None;}
+        Some(Place {server:self.server?,character:self.character.clone()?,session:self.session?})
     }
 
     /// Asks for the server the player was on, if it is open again.
@@ -94,6 +105,33 @@ impl Network {
         let bytes=self.choose_server(place.server)?;
         self.outgoing.push(bytes);
         Ok(WayBack::Open)
+    }
+
+    /// Logs in again by itself after a lost connection.
+    pub fn start_return(&mut self,account: String,password: &str,place: &Place) -> Result<(),String> {
+        self.start(account,password)?;
+        if let Some(login)=&mut self.login {login.returning(place.session);}
+        Ok(())
+    }
+
+    /// The play key of this connection, once it has one.
+    pub fn session(&self) -> Option<[u32;2]> {self.session}
+
+    /// Whether the server has the password and didn't get to say if it is right.
+    pub fn unjudged(&self) -> bool {self.login.as_ref().is_some_and(Login::waits_for_verdict)}
+
+    pub fn sent_away(&self) -> bool {self.dismissed}
+
+    /// Reads what arrived before the connection was lost and nobody has looked at, for word that the player was sent away.
+    pub fn overhear(&mut self,bytes: &[u8]) {
+        if let Err(reason)=self.receive_game(bytes) {log::debug!("after the lost connection: {reason}");}
+    }
+
+    /// Takes the refusal, if there is one, and has the saved login forgotten.
+    pub fn forget_refused(&mut self,forget: impl FnOnce()) -> Option<Refused> {
+        let refused=self.take_refused()?;
+        forget();
+        Some(refused)
     }
 
     pub fn login_receive(&mut self,bytes: &[u8]) -> Result<Value,String> {
@@ -107,6 +145,7 @@ impl Network {
                 LoginUpdate::Servers(servers)=>{result["servers"]=json!(true);self.servers=servers;},
                 LoginUpdate::Authorized(auth)=>{
                     self.server=Some(auth.server.id);
+                    self.session=Some(auth.play_key);
                     self.game=Some(Game::new(std::mem::take(&mut self.account),auth));
                     self.login=None;
                     result["connectGame"]=json!(true);
@@ -144,7 +183,11 @@ impl Network {
                 SessionEvent::Refused(reason)=>return Err(reason.clone()),
                 SessionEvent::World(WorldEvent::SystemMessage(message)) if message.id==LOGGED_IN_ELSEWHERE=>self.dismissed=true,
                 SessionEvent::ServerClosed if self.entered=>{self.disconnect_pending=true;if self.place().is_some() {result["closing"]=json!(true);}},
-                SessionEvent::ServerClosed | SessionEvent::LeftWorld=>return Err("connection closed by the server".into()),
+                // The character screen follows, and a connection lost there leads to the login screen.
+                SessionEvent::RestartResponse(response)=>{self.leaving=false;if response.result!=0 {self.entered=false;}},
+                SessionEvent::World(WorldEvent::ActionFailed(_))=>self.leaving=false,
+                SessionEvent::LeftWorld=>{self.dismissed=true;return Err("connection closed by the server".into());}
+                SessionEvent::ServerClosed=>return Err("connection closed by the server".into()),
                 _=>{},
             }
             self.events.push(event);
@@ -153,6 +196,7 @@ impl Network {
     }
 
     pub fn command(&mut self,command: NetCommand) -> Result<(),String> {
+        if matches!(command,NetCommand::Restart | NetCommand::Logout | NetCommand::Shutdown) {self.leaving=true;}
         if let Some(game)=&mut self.game && let Some(bytes)=game.command(command)? {self.outgoing.push(bytes);}
         Ok(())
     }
@@ -166,7 +210,7 @@ mod tests {
     use l2_net::login::LoginCipher;
     use l2_net::transport::frame::encode;
 
-    const PLACE: fn() -> Place=||Place {server:1,character:"Tilda".into()};
+    const PLACE: fn() -> Place=||Place {server:1,character:"Tilda".into(),session:[3,4]};
 
     /// A login whose account and password the server is about to judge.
     fn asking() -> Network {
@@ -240,7 +284,7 @@ mod tests {
         let mut game=Game::new_for(l2_dat::Chronicle::Interlude,"tilda".into(),auth);
         game.start().unwrap();
         game.command(NetCommand::Select(0)).unwrap();
-        Network {game:Some(game),server:Some(1),character:Some("Tilda".into()),entered:true,..Default::default()}
+        Network {game:Some(game),server:Some(1),session:Some([3,4]),character:Some("Tilda".into()),entered:true,..Default::default()}
     }
 
     #[test]
@@ -271,6 +315,86 @@ mod tests {
 
     #[test]
     fn a_kick_ends_the_game_with_an_error() {
-        assert!(playing().receive_game(&encode(&[0x7e])).is_err());
+        let mut network=playing();
+        assert!(network.receive_game(&encode(&[0x7e])).is_err());
+        assert_eq!(network.place(),None);
+    }
+
+    #[test]
+    fn word_of_being_sent_away_counts_when_it_waited_for_the_world_to_load() {
+        let mut kicked=playing();
+        kicked.overhear(&encode(&[0x7e]));
+        assert!(kicked.sent_away());
+        let mut restarted=playing();
+        restarted.overhear(&encode(&[0x26]));
+        assert_eq!(restarted.place(),Some(PLACE()));
+    }
+
+    #[test]
+    fn a_connection_lost_on_the_character_screen_or_while_leaving_leads_to_the_login_screen() {
+        for command in [NetCommand::Restart,NetCommand::Logout] {
+            let mut network=playing();
+            network.command(command).unwrap();
+            assert_eq!(network.place(),None,"on the way out");
+        }
+        let mut network=playing();
+        network.command(NetCommand::Restart).unwrap();
+        network.receive_game(&encode(&[0x5f,1,0,0,0])).unwrap();
+        assert_eq!(network.place(),None,"on the character screen");
+    }
+
+    #[test]
+    fn whoever_may_not_leave_still_goes_back() {
+        let mut network=playing();
+        network.command(NetCommand::Restart).unwrap();
+        network.receive_game(&encode(&[0x5f,0,0,0,0])).unwrap();
+        assert_eq!(network.place(),Some(PLACE()));
+        network.command(NetCommand::Logout).unwrap();
+        network.receive_game(&encode(&[0x25])).unwrap();
+        assert_eq!(network.place(),Some(PLACE()));
+    }
+
+    #[test]
+    fn a_password_the_server_has_not_judged_is_known() {
+        let mut network=Network::default();
+        network.start_return("tilda".into(),"secret",&PLACE()).unwrap();
+        assert!(!network.unjudged(),"nothing sent yet");
+        let mut network=asking();
+        assert!(network.unjudged());
+        assert!(answer(&mut network,&[1,3]).is_err());
+        assert!(!network.unjudged());
+        let mut network=asking();
+        let_in(&mut network,true);
+        assert!(!network.unjudged());
+    }
+
+    #[test]
+    fn an_account_in_use_is_told_from_a_wrong_password() {
+        for (code,in_use) in [(7,true),(3,false)] {
+            let mut network=asking();
+            assert!(answer(&mut network,&[1,code]).is_err());
+            network.disconnect();
+            assert_eq!(network.take_refused().unwrap().in_use(),in_use);
+        }
+    }
+
+    /// `disconnected()` in `worker.js`: first `disconnect`, then `lobby_error`, which calls `forget_refused`.
+    fn saved_after(mut network: Network) -> String {
+        let mut saved=String::from("account=tilda\npassword=secret\n");
+        network.disconnect();
+        network.forget_refused(||saved.clear());
+        saved
+    }
+
+    #[test]
+    fn a_refusal_clears_the_saved_login_and_a_lost_connection_keeps_it() {
+        let mut refused=asking();
+        assert!(answer(&mut refused,&[1,3]).is_err());
+        assert_eq!(saved_after(refused),"");
+        let mut blocked=asking();
+        assert!(answer(&mut blocked,&[2,0x20,0,0,0]).is_err());
+        assert_eq!(saved_after(blocked),"");
+        assert_eq!(saved_after(asking()),"account=tilda\npassword=secret\n");
+        assert_eq!(saved_after(playing()),"account=tilda\npassword=secret\n");
     }
 }

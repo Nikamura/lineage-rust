@@ -340,7 +340,7 @@ function playing() {
     const context=worker();
     context.run(`
         state.now=1e6;state.calls=[];state.timers=[];
-        Date.now=()=>state.now;
+        Date.now=()=>state.now;state.chance=0;Math.random=()=>state.chance;
         var setTimeout=(task,delay)=>state.timers.push({task,delay});
         var clearTimeout=id=>{if (id) state.timers[id-1]=null;};
         var WebSocket=class {constructor(url){this.url=url;this.readyState=1;this.bufferedAmount=0;state.calls.push('open '+url);state.socket=this;}send(){}close(){}};
@@ -348,6 +348,7 @@ function playing() {
         gateway='wss://x/gw';
         Object.assign(client,{
             can_return:()=>state.saved,
+            overhear:bytes=>{if (bytes[0]===0x7e) state.saved=false;},
             prepare_return:()=>{state.calls.push('prepare');},
             return_login:()=>{state.calls.push('login');},
             login_receive:()=>state.answer(),
@@ -404,7 +405,7 @@ test('a login refused on the way back is never tried again',()=>{
     assert.equal(state.calls.filter(call=>call==='login').length,1);
 });
 
-test('without a saved login, or once sent away, a lost connection leads to the login screen',()=>{
+test('once sent away, a lost connection leads to the login screen',()=>{
     const {state,tick,types}=playing();
     state.saved=false;
     state.socket.onclose();
@@ -436,6 +437,32 @@ test('a player who is thrown out right after each return is left at the login sc
     assert.equal(types().at(-1),'disconnected');
 });
 
+test('a tab that slept past the quarter of an hour does not log in when it wakes',()=>{
+    const {state,tick,types}=playing();
+    state.socket.onclose();
+    state.now+=60*60*1000;
+    tick();
+    assert.equal(types().at(-1),'disconnected');
+    assert.equal(state.calls.includes('login'),false);
+});
+
+test('not everybody comes back in the same second',()=>{
+    const {state,tick}=playing();
+    state.chance=.9;
+    state.socket.onclose();
+    assert.equal(tick(),14.5);
+});
+
+test('a kick that waits behind the loading world counts before the way back starts',()=>{
+    for (const [opcode,type] of [[0x7e,'disconnected'],[0x26,'returning']]) {
+        const {state,run,types}=playing();
+        state.packet=new Uint8Array([opcode]).buffer;
+        run('loading=true;socket.onmessage({data:Object.setPrototypeOf(state.packet,ArrayBuffer.prototype)});');
+        state.socket.onclose();
+        assert.equal(types().at(-1),type);
+    }
+});
+
 test('the player can stop the way back and log in by hand',()=>{
     const {state,run,tick,types}=playing();
     state.socket.onclose();
@@ -449,10 +476,10 @@ test('everybody who gets the game files from us starts with sound, touch control
     const {state,run}=worker();
     run(`
         state.sound=[];
-        const start=(name,data)=>{client.start_with_sound=()=>{state.sound.push(name);};startingSound(data);};
-        start('hosted',{trusted:true});
-        start('streaming',{trusted:true,streaming:true});
-        start('own folder',{trusted:false});
+        const begin=(name,data)=>{client.start_with_sound=()=>{state.sound.push(name);};startingSound(data);};
+        begin('hosted',{trusted:true});
+        begin('streaming',{trusted:true,streaming:true});
+        begin('own folder',{trusted:false});
     `);
     assert.deepEqual(Array.from(state.sound),['hosted','streaming']);
 });

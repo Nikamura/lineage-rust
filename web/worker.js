@@ -116,8 +116,9 @@ async function watch(name,url) {
     }
 }
 
-// The way back into the world after a lost connection. Whoever was refused has no saved login left and goes no further.
+// The way back into the world after a lost connection. A wrong password ends it.
 const WAITS=[10,10,15,20,30];   // Seconds. The server needs a minute or two, and should be gone before the first try.
+const SPREAD=.5;                // By chance up to so much longer, so that not everybody comes at once.
 const PATIENCE=15*60*1000;
 const ATTEMPT_LIMIT=30000;
 const SETTLED=60000;            // Back for so long, the next loss starts over.
@@ -127,6 +128,8 @@ let returned=null;              // The last one that worked, with the time.
 function lost(error,announced=false) {
     if (!client || failed || watching || panicReason) {disconnected(error);return;}
     try {
+        // A kick may still wait behind the loading world.
+        for (const packet of pendingPackets) client.overhear(new Uint8Array(packet));
         if (!client.can_return()) {disconnected(error);return;}
         const now=Date.now();
         if (!returning) returning=returned && now-returned.at<SETTLED?returned:{since:now,tries:0,returns:0};
@@ -140,7 +143,9 @@ function lost(error,announced=false) {
         previous?.close();
         client.prepare_return();
         const wait=WAITS[Math.min(returning.tries++,WAITS.length-1)];
-        returnAfter(wait*1000,()=>{
+        returnAfter(wait*1000*(1+SPREAD*Math.random()),()=>{
+            // The timer of a sleeping tab can ring hours late.
+            if (Date.now()-returning.since>PATIENCE) {disconnected(error);return;}
             client.return_login();
             connect(false);
             returnAfter(ATTEMPT_LIMIT,()=>lost(new Error('The server did not answer')));

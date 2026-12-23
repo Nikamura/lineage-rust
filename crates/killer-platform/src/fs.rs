@@ -229,7 +229,7 @@ async fn download(remote: &Remote, start: u64, end: u64) -> Result<Vec<u8>, Stri
             Err(Failure::Passing) => None,
             Err(Failure::Final(reason)) => Some(Err(reason)),
             Err(Failure::Short(reason)) => answers.short().then_some(Err(reason)),
-            Err(Failure::Status(status, reason)) => answers.status(status).then_some(Err(reason)),
+            Err(Failure::Status(reason)) => answers.failed().then_some(Err(reason)),
             Ok(bytes) => Some(Ok(bytes)),
         };
         if let Some(answer) = answer {
@@ -248,7 +248,7 @@ enum Failure {
     /// The browser can hand over the first part of an answer that was cut off as if it were all of it.
     Short(String),
     /// An answer that may be another one next time.
-    Status(u16, String),
+    Status(String),
     Final(String),
 }
 
@@ -264,7 +264,7 @@ async fn download_once(remote: &Remote, start: u64, end: u64) -> Result<Vec<u8>,
     let status = response.status();
     if status != 206 {
         let reason = format!("failed to download {} (HTTP {status})", remote.url);
-        return Err(if line::may_pass(status) { Failure::Status(status, reason) } else { Failure::Final(reason) });
+        return Err(if line::may_pass(status) { Failure::Status(reason) } else { Failure::Final(reason) });
     }
     let buffer = wasm_bindgen_futures::JsFuture::from(response.array_buffer().map_err(refused)?).await.map_err(|_| Failure::Passing)?;
     let bytes = whole(&buffer, start, end).map_err(Failure::Short)?;

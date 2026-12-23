@@ -34,9 +34,9 @@ impl Answers {
         self.short >= SHORT_ANSWERS
     }
 
-    /// Whether to give up after another answer with this status, one that `may_pass`.
-    pub fn status(&mut self, status: u16) -> bool {
-        self.errors += u32::from(status >= 500);
+    /// Whether to give up after another answer with a status that `may_pass`.
+    pub fn failed(&mut self) -> bool {
+        self.errors += 1;
         self.errors >= SERVER_ERRORS
     }
 }
@@ -137,9 +137,8 @@ mod tests {
     #[test]
     fn a_file_that_always_answers_with_an_error_is_given_up() {
         let mut answers = Answers::default();
-        assert!((1..SERVER_ERRORS).all(|_| !answers.status(503)));
-        assert!((0..100).all(|_| !answers.status(429)), "asked to slow down, which the pauses do");
-        assert!(answers.status(500));
+        assert!((1..SERVER_ERRORS).all(|_| !answers.failed()));
+        assert!(answers.failed());
         let mut answers = Answers::default();
         assert!((1..SHORT_ANSWERS).all(|_| !answers.short()));
         assert!(answers.short());

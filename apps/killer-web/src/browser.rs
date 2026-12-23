@@ -44,6 +44,11 @@ impl TextureSource for PackedTextures {
     }
 }
 
+/// The address is blocked after five wrong passwords, and the answer to one can get lost with the connection.
+const UNJUDGED_LIMIT: u32 = 3;
+/// The server ends the player's own lost session at the first try. After so many it is somebody else's.
+const IN_USE_LIMIT: u32 = 3;
+
 #[wasm_bindgen]
 pub struct WebClient {
     renderer: Renderer,
@@ -87,6 +92,11 @@ pub struct WebClient {
     network: crate::network::Network,
     /// Set from a lost connection until the player is back in the world. The last picture stays meanwhile.
     returning: Option<crate::network::Place>,
+    /// For the way back, in memory only and apart from the one the browser remembers. Gone once the player is out.
+    login: Option<crate::saved_login::SavedLogin>,
+    /// How often in a row the way back sent the password and heard nothing, and how often the account was in use.
+    unjudged: u32,
+    in_use: u32,
     show_interface: bool,
     direct: bool,
     validate: crate::pace::ValidatePacer,
@@ -230,6 +240,9 @@ impl WebClient {
         if let Some(runtime)=&mut self.runtime {runtime.audio.stop();}
         self.network.disconnect();
         self.returning=None;
+        self.login=None;
+        self.unjudged=0;
+        self.in_use=0;
         self.recast=false;
         self.entry_events.clear();
         if let Some(runtime)=&mut self.runtime {runtime.online=false;}
@@ -238,19 +251,24 @@ impl WebClient {
         else if (self.runtime.is_some() || loading) && let Err(reason)=self.load_lobby() {log::error!("retorno ao lobby: {reason:?}");}
     }
 
-    /// Whether a connection lost now is worth a way back: the player is in the world, wasn't sent away, and has a saved
-    /// login. A refused login is forgotten, so it never comes to a second try.
+    /// Whether a connection lost now is worth a way back: the player is in the world and wasn't sent away.
     pub fn can_return(&self) -> bool {
-        (self.returning.is_some() || self.network.place().is_some()) && self.login_to_return().is_some()
+        (self.returning.is_some() || self.network.place().is_some()) && !self.network.sent_away() && self.login.is_some()
+            && self.unjudged+u32::from(self.network.unjudged())<UNJUDGED_LIMIT
     }
 
-    fn login_to_return(&self) -> Option<crate::saved_login::SavedLogin> {
-        crate::saved_login::SavedLogin::parse(&killer_platform::saved_login())
-    }
+    /// A packet that waited for the world to load when the connection was lost.
+    pub fn overhear(&mut self,bytes: &[u8]) {self.network.overhear(bytes);}
 
     /// Lets go of a lost connection and keeps the picture, for `return_login` later.
     pub fn prepare_return(&mut self) {
+        let session=self.network.session();
         self.returning=self.returning.take().or_else(||self.network.place());
+        if let (Some(place),Some(session))=(&mut self.returning,session) {
+            place.session=session;
+            self.unjudged=0;
+        }
+        self.unjudged+=u32::from(self.network.unjudged());
         self.network.disconnect();
         self.network.take_refused();
         self.pending_world=None;
@@ -263,8 +281,8 @@ impl WebClient {
     }
 
     pub fn return_login(&mut self) -> Result<(),JsValue> {
-        let login=self.login_to_return().ok_or_else(||error("no saved login"))?;
-        self.network.start(login.account,&login.password).map_err(error)
+        let (Some(login),Some(place))=(&self.login,&self.returning) else {return Err(error("nowhere to go back to"));};
+        self.network.start_return(login.account.clone(),&login.password,place).map_err(error)
     }
 
     pub fn restore_preferences(&mut self, text: String) { killer_platform::set_hud_preferences(text); }
@@ -284,6 +302,7 @@ impl WebClient {
     pub fn login_start(&mut self, account: String, mut password: String) -> Result<(),JsValue> {
         if self.runtime.is_some() {self.load_lobby()?;}
         self.entry_events.clear();
+        self.login=Some(crate::saved_login::SavedLogin {account:account.clone(),password:password.clone()});
         let result=self.network.start(account,&password);
         password.clear();
         result.map_err(error)
@@ -296,7 +315,11 @@ impl WebClient {
                 if self.returning.is_some() {
                     self.network.disconnect();
                     match self.network.take_refused() {
-                        Some(refused) if refused.only_by_the_game_server=>return Ok(serde_json::json!({"notYet":true}).to_string()),
+                        Some(refused) if refused.only_by_the_game_server || refused.in_use() && self.in_use+1<IN_USE_LIMIT=>{
+                            self.unjudged=0;
+                            self.in_use+=u32::from(refused.in_use());
+                            return Ok(serde_json::json!({"notYet":true}).to_string());
+                        }
                         refused=>self.network.put_back(refused),
                     }
                 }
@@ -472,15 +495,11 @@ impl WebClient {
 
     pub fn lobby_error(&mut self, message: String) {
         if self.network.disconnect_pending {return;}
-        let refused=self.network.take_refused();
-        let was_refused=refused.is_some();
+        let refused=self.network.forget_refused(||match self.lobby.as_mut() {
+            Some(lobby)=>lobby.forget_login(),
+            None=>crate::saved_login::store(&crate::saved_login::LoginStore::Forget),
+        });
         let (refusal,blocked)=refused.map_or((None,None),|refused|(refused.code,refused.blocked));
-        if was_refused {
-            match self.lobby.as_mut() {
-                Some(lobby)=>lobby.forget_login(),
-                None=>crate::saved_login::store(&crate::saved_login::LoginStore::Forget),
-            }
-        }
         let text=(!self.modern_lobby()).then_some(()).and(refusal).and_then(|code|self.lobby.as_ref().and_then(|lobby|lobby.refusal_text(code)))
             .or_else(||(!self.modern_lobby()).then_some(()).and(blocked).and_then(|(flags,messages)|self.lobby.as_ref().and_then(|lobby|lobby.blocked_text(flags,&messages))));
         self.lobby_state().back_to_login(text.unwrap_or(message));
@@ -612,7 +631,7 @@ impl WebClient {
             free_camera: FreeCamera { position: Vec3::new(81000.0,146000.0,-2200.0), yaw: direction.y.atan2(direction.x), pitch: direction.z.asin() },
             movement: Movement::default(),
             touch_input: Default::default(), runtime: None, lobby:None, lobby_ui, boot_lobby:crate::lobby::Lobby::new(Default::default()), lobby_ui_enabled:true, paste_refused:false, lobby_shift:false, lobby_actions:Vec::new(), table_cache:Default::default(), audio_enabled:false, parked_audio:None, entry_events:Default::default(), loading_stats:String::new(), background_loading:false, pending_world:None, recast:false, loading_art:false, progress:None, pending_events:Vec::new(), render_ms:0.0,hud_ms:0.0,render_frames:0,scale: scale.max(0.1), click: Default::default(), ui_drag: false, right_pressed_at: None,
-            show_interface:false,direct:false,network: Default::default(),returning:None,
+            show_interface:false,direct:false,network: Default::default(),returning:None,login:None,unjudged:0,in_use:0,
             validate: Default::default(),
             camera: Camera { eye: Vec3::new(81000.0,146000.0,-2200.0), target: Vec3::new(83400.0,148000.0,-3400.0),
                 fov_x_deg: 60.0, near: 10.0, far: 60000.0 }, previous_time: None, demo_crowd: (0,false) })
@@ -735,6 +754,7 @@ impl WebClient {
         self.load_world(&tile,Some((spawn,heading)),scene,trace)?;
         self.pending_world = None;
         self.returning = None;
+        self.in_use = 0;
         self.loading_art=false;
         self.network.events = std::mem::take(&mut self.pending_events);
         self.apply_network_events(serde_json::json!({"entered":true}))
