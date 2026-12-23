@@ -24,7 +24,7 @@ struct Output {
     @location(0) @interpolate(flat) caster: u32,
 };
 
-// The space a shadow can fall in: a box from the middle of the body down the light. Three corners per triangle, one bit per axis.
+// The space a shadow can fall in: a box from the body down the light. Three corners per triangle, one bit per axis.
 const CORNERS = array<u32, 36>(
     0u, 2u, 1u, 1u, 2u, 3u,
     4u, 5u, 6u, 5u, 7u, 6u,
@@ -40,7 +40,7 @@ fn vs_main(@builtin(vertex_index) index: u32, @builtin(instance_index) instance:
     var corners = CORNERS;
     let corner = corners[index];
     let side = vec2<f32>(f32(corner & 1u), f32((corner >> 1u) & 1u)) * 2.0 - 1.0;
-    let along = f32(corner >> 2u) * caster.reach.y;
+    let along = mix(caster.reach.w, caster.reach.y, f32(corner >> 2u));
     let position = caster.center.xyz + (caster.right.xyz * side.x + caster.up.xyz * side.y) * caster.center.w + caster.down.xyz * along;
     var out: Output;
     out.position = shadows.view_proj * vec4<f32>(position, 1.0);
@@ -49,15 +49,15 @@ fn vs_main(@builtin(vertex_index) index: u32, @builtin(instance_index) instance:
 }
 
 @fragment
-fn fs_main(input: Output) -> @location(0) vec4<f32> {
+fn fs_main(input: Output/* SAMPLE_INPUT */) -> @location(0) vec4<f32> {
     let caster = shadows.casters[input.caster];
-    let depth = textureLoad(depths, vec2<i32>(input.position.xy), 0);
+    let depth = textureLoad(depths, vec2<i32>(input.position.xy), /* SAMPLE */ 0);
     let at = input.position.xy / vec2<f32>(textureDimensions(depths)) * 2.0 - 1.0;
     let seen = shadows.from_clip * vec4<f32>(at.x, -at.y, depth, 1.0);
     let from_center = seen.xyz / seen.w - caster.center.xyz;
     let along = dot(from_center, caster.down.xyz);
     let across = vec2<f32>(dot(from_center, caster.right.xyz), -dot(from_center, caster.up.xyz)) / caster.center.w;
-    if (along < 0.0 || along > caster.reach.y || any(abs(across) > vec2<f32>(1.0))) {
+    if (along < caster.reach.w || along > caster.reach.y || any(abs(across) > vec2<f32>(1.0))) {
         return vec4<f32>(0.0);
     }
     let outline = textureSampleLevel(outlines, outline_sampler, caster.tile.xy + (across * 0.5 + 0.5) * caster.tile.zw, 0.0).r;

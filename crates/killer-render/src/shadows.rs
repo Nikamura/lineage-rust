@@ -27,6 +27,8 @@ pub struct Caster {
     pub down: Vec3,
     /// The distance from the center down the light up to which the shadow is whole, and where it ends.
     pub reach: [f32; 2],
+    /// Where the shadow starts, measured the same way. Under a low sun the ground at the foot on the sunny side is before the center.
+    pub start: f32,
     pub opacity: f32,
 }
 
@@ -39,7 +41,8 @@ impl Caster {
         // Hats, wings and weapons stand out above the body.
         let height = half_height * 1.3 + 10.0;
         let whole = 2.0 * height / slope - height * slope;
-        Self { center, radius, down, reach: [whole, whole * 1.5 + 30.0], opacity }
+        let sunny_foot = half_height * slope - 0.6 * radius * down.truncate().length();
+        Self { center, radius, down, reach: [whole, whole * 1.5 + 30.0], start: sunny_foot.min(0.0), opacity }
     }
 
     fn axes(&self) -> (Vec3, Vec3) {
@@ -56,8 +59,8 @@ impl Caster {
 
     /// A sphere around everything the shadow can fall on.
     pub fn bounds(&self) -> (Vec3, f32) {
-        let half = self.reach[1] * 0.5;
-        (self.center + self.down * half, half.hypot(self.radius * std::f32::consts::SQRT_2))
+        let half = (self.reach[1] - self.start) * 0.5;
+        (self.center + self.down * (self.start + half), half.hypot(self.radius * std::f32::consts::SQRT_2))
     }
 }
 
@@ -82,7 +85,7 @@ struct CasterGpu {
     right: [f32; 4],
     up: [f32; 4],
     down: [f32; 4],
-    /// Both distances of `reach`, then the opacity.
+    /// Both distances of `reach`, then the opacity and `start`.
     reach: [f32; 4],
     /// Corner and size in the texture.
     tile: [f32; 4],
@@ -198,7 +201,7 @@ impl Shadows {
                 right: right.extend(0.0).to_array(),
                 up: up.extend(0.0).to_array(),
                 down: caster.down.extend(0.0).to_array(),
-                reach: [caster.reach[0], caster.reach[1], caster.opacity, 0.0],
+                reach: [caster.reach[0], caster.reach[1], caster.opacity, caster.start],
                 tile: [x / texels[0], y / texels[1], side / texels[0], side / texels[1]],
             };
         }
@@ -272,7 +275,9 @@ fn pipeline(device: &wgpu::Device, label: &str, layout: &wgpu::BindGroupLayout, 
 
 fn laying(device: &wgpu::Device, target: (wgpu::TextureFormat, u32)) -> Laying {
     let multisampled = target.1 > 1;
-    let source = include_str!("shadows.wgsl").replace("DEPTH_TEXTURE", if multisampled { "texture_depth_multisampled_2d" } else { "texture_depth_2d" });
+    // The samples of a pixel can show different surfaces, so each one gets the shadow of its own.
+    let (texture, sample) = if multisampled { ("texture_depth_multisampled_2d", ", @builtin(sample_index) sample: u32") } else { ("texture_depth_2d", "") };
+    let source = include_str!("shadows.wgsl").replace("DEPTH_TEXTURE", texture).replace("/* SAMPLE_INPUT */", sample).replace("/* SAMPLE */ 0", if multisampled { "sample" } else { "0" });
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("shadows"), source: wgpu::ShaderSource::Wgsl(source.into()) });
     let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("shadows"),
@@ -309,6 +314,15 @@ mod tests {
             let on_ground = head + caster.down * (46.0 / -caster.down.z);
             assert!((on_ground.z + 23.0).abs() < 1e-3);
             assert!(on_ground.dot(caster.down) < caster.reach[0] && caster.reach[0] < caster.reach[1]);
+        }
+    }
+
+    #[test]
+    fn the_shadow_starts_at_the_foot_on_the_sunny_side() {
+        for light in [Vec3::NEG_Z, Vec3::new(1.0, 0.0, -1.0), Vec3::new(0.87, 0.43, -0.43)] {
+            let caster = Caster::new(Vec3::ZERO, 40.0, 23.0, light, 1.0);
+            let foot = caster.down.truncate().normalize_or_zero() * -15.0;
+            assert!(foot.extend(-23.0).dot(caster.down) >= caster.start && caster.start <= 0.0, "{light}: {}", caster.start);
         }
     }
 
