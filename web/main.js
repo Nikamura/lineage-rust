@@ -414,10 +414,14 @@ const keys = new Set();
 const movement = () => worker.postMessage({ type: 'movement', values: [keys.has('KeyW'), keys.has('KeyS'), keys.has('KeyA'), keys.has('KeyD'), keys.has('ShiftLeft') || keys.has('ShiftRight'), keys.has('KeyQ'), keys.has('KeyE')] });
 const keyboard = (event, pressed) => {
     if (!ready || document.activeElement !== canvas) return;
-    // In the lobby, the paste shortcut is not forwarded as text. Leaving the keydown
-    // default alone lets the browser fire its paste event, which carries the clipboard
-    // exactly once (see paste-key.mjs for how layouts are distinguished).
-    if (pressed && isPasteShortcut(event, !worldVisible)) return;
+    // The paste shortcut is not forwarded as text. Leaving the keydown default alone lets
+    // the browser fire its paste event, which carries the clipboard exactly once (see
+    // paste-key.mjs for how layouts are distinguished). In the world the engine hears of
+    // the key first: only it knows whether a text field has the focus or V is a game key.
+    if (pressed && isPasteShortcut(event)) {
+        if (worldVisible) worker.postMessage({type:'pasteKey',values:[event.key,event.keyCode,event.altKey,pressed,event.repeat]});
+        return;
+    }
     if (event.altKey || /^F\d+$/.test(event.key) || ['Tab','Backspace',' ','ArrowUp','ArrowDown'].includes(event.key)) event.preventDefault();
     worker.postMessage({type:'keyboard',values:[event.key,event.keyCode,event.altKey,pressed,event.repeat]});
 };
