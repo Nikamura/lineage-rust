@@ -379,6 +379,12 @@ pub fn replace(relative: &str, file: &wasm_bindgen::JsValue) -> bool {
     })
 }
 
+/// `Path::exists` always answers "no" in a browser.
+pub fn exists(path: impl AsRef<Path>) -> io::Result<bool> {
+    let path = key(path)?;
+    Ok(FILES.with(|files| files.borrow().contains_key(&path)) || is_dir(path))
+}
+
 pub fn is_dir(path: impl AsRef<Path>) -> bool {
     let Ok(prefix) = key(path).map(|path| format!("{path}/")) else { return false };
     FILES.with(|files| files.borrow().range(prefix.clone()..).next().is_some_and(|(path, _)| path.starts_with(&prefix)))

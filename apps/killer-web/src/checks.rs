@@ -11,6 +11,8 @@ pub fn check_platform(files: js_sys::Array) -> Result<String,JsValue> {
     require(fs::mount(&files)?==3,"quantidade de arquivos")?;
     require(fs::is_dir("/CLIENT/System"),"diretório virtual")?;
     require(!fs::is_dir("/client/missing"),"diretório inexistente")?;
+    require(["/CLIENT/System","/client/system/FIXTURE.bin"].iter().all(|path|fs::exists(path).is_ok_and(|exists|exists)),"arquivo e diretório existentes")?;
+    require(!fs::exists("/client/system/missing.bin").map_err(io)?,"arquivo inexistente")?;
     let entries=fs::read_dir("/client").map_err(io)?.collect::<Result<Vec<_>,_>>().map_err(io)?;
     require(entries.len()==1 && entries[0].path()==std::path::Path::new("/client/system"),"índice dos diretórios")?;
     let mut file=fs::File::open("/CLIENT/SYSTEM/fixture.bin").map_err(io)?;

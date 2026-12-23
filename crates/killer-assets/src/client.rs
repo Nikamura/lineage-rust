@@ -302,7 +302,7 @@ impl Client {
         if self.catalog.package_status(package) == crate::PackageStatus::Missing {
             let file = format!("{package}.uax");
             let sounds = self.root.join("sounds").join(&file);
-            let path = if sounds.exists() { sounds } else { self.root.join("voice").join(&file) };
+            let path = if fs::exists(&sounds).unwrap_or(false) { sounds } else { self.root.join("voice").join(&file) };
             self.catalog.register_package(package, &path);
         }
         self.catalog.sound(name)
