@@ -363,6 +363,11 @@ impl Session {
             l2_net::game::packets::OP_SKILL_LIST if in_world => world(il::read_skill_list(body).map(WorldEvent::SkillList)),
             l2_net::game::packets::OP_SHORT_CUT_INIT if in_world => world(il::read_short_cut_init(body).map(WorldEvent::ShortCutInit)),
             l2_net::game::packets::OP_MULTI_SELL_LIST if in_world => world(il::read_multi_sell_list(body).map(WorldEvent::MultiSellList)),
+            OP_WAREHOUSE_DEPOSIT_LIST if in_world => world(il::read_warehouse_list(body).map(WorldEvent::WarehouseDepositList)),
+            OP_WAREHOUSE_WITHDRAW_LIST if in_world => world(il::read_warehouse_list(body).map(WorldEvent::WarehouseWithdrawList)),
+            OP_PLEDGE_SHOW_MEMBER_LIST_ALL if in_world => {
+                world(il::read_pledge_show_member_list_all(body).map(WorldEvent::PledgeShowMemberListAll))
+            }
             l2_net::game::packets::OP_SHORT_CUT_REGISTER if in_world => world(il::read_short_cut_register(body).map(WorldEvent::ShortCutRegister)),
             l2_net::game::OP_EX_PACKET if in_world && l2_net::game::read_ex_subopcode(body).ok() == Some(il::EX_GET_BOSS_RECORD) => {
                 world(il::read_ex_get_boss_record(body).map(WorldEvent::BossRecord))
