@@ -322,6 +322,9 @@ cargo test --workspace
 cargo clippy --workspace --all-targets
 ```
 
+The renderer's tests draw on the graphics card. `Headless` opens it once per process and shares it, so they can run in
+parallel. Don't open another `wgpu::Instance` in a test: several at once can lock up NVIDIA's driver on Linux.
+
 Tests that read real game data are marked `#[ignore]` and need the client:
 
 ```sh

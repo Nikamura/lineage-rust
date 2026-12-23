@@ -398,7 +398,7 @@ mod tests {
         for kind in [DrawKind::Bsp, DrawKind::Terrain, DrawKind::StaticMesh] {
             for antialiasing in [0, 2] {
                 let Ok(mut headless) = Headless::new(160, 160) else { return };
-                let adapter = pollster::block_on(wgpu::Instance::default().request_adapter(&Default::default())).unwrap();
+                let adapter = crate::headless::Gpu::shared().unwrap().adapter;
                 headless.renderer_mut().set_antialiasing(&adapter, antialiasing);
                 person_on_a_floor(&mut headless, kind);
                 let [without, with] = along_the_shadow(&mut headless);

@@ -26,12 +26,45 @@ pub struct Headless {
     height: u32,
 }
 
-impl Headless {
-    pub fn new(width: u32, height: u32) -> Result<Self, RenderError> {
+/// The graphics card, opened once.
+#[derive(Clone)]
+pub(crate) struct Gpu {
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub adapter: wgpu::Adapter,
+    pub device: wgpu::Device,
+    pub queue: wgpu::Queue,
+}
+
+impl Gpu {
+    fn open() -> Result<Self, RenderError> {
         let instance = wgpu::Instance::default();
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).map_err(|_| RenderError::NoAdapter)?;
         let required_features = adapter.features() & wgpu::Features::TEXTURE_COMPRESSION_BC;
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor { required_features, ..Default::default() })).map_err(|e| RenderError::Device(e.to_string()))?;
+        Ok(Self { adapter, device, queue })
+    }
+
+    /// The one everybody in the process shares. NVIDIA's driver can lock up when several threads open and close it at the
+    /// same time, as tests do.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn shared() -> Result<Self, RenderError> {
+        static SHARED: std::sync::Mutex<Option<Gpu>> = std::sync::Mutex::new(None);
+        let mut shared = SHARED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(gpu) = &*shared {
+            return Ok(gpu.clone());
+        }
+        Ok(shared.insert(Self::open()?).clone())
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub fn shared() -> Result<Self, RenderError> {
+        Self::open()
+    }
+}
+
+impl Headless {
+    pub fn new(width: u32, height: u32) -> Result<Self, RenderError> {
+        let Gpu { device, queue, .. } = Gpu::shared()?;
         let color = target(&device, width, height, COLOR_FORMAT, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC);
         let depth = target(&device, width, height, DEPTH_FORMAT, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING);
         let renderer = Renderer::new(device, queue, COLOR_FORMAT);
@@ -1270,7 +1303,7 @@ mod tests {
     #[test]
     fn canvas_projected_labels_obey_world_depth_with_msaa_and_postprocess() {
         let mut gpu=Headless::new(64,64).unwrap();
-        let adapter=pollster::block_on(wgpu::Instance::default().request_adapter(&Default::default())).unwrap();
+        let adapter=Gpu::shared().unwrap().adapter;
         let camera=camera();
         let depth=|y| {let clip=camera.view_proj(1.0)*vec3(0.0,y,0.0).extend(1.0);clip.z/clip.w};
         let pixel=|rgba:&[u8],x:usize,y:usize| -> [u8;4] {rgba[(y*64+x)*4..(y*64+x)*4+4].try_into().unwrap()};
