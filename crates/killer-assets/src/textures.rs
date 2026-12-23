@@ -139,6 +139,19 @@ impl TextureBank {
         self.textures.insert(key, data);
     }
 
+    /// Takes over what `other` has read.
+    pub fn absorb(&mut self, other: TextureBank) {
+        let TextureBank { textures, lods, alpha_maps, checker_data, warned, wet } = other;
+        let own_checker = self.checker_data.clone();
+        let taken = |(key, data): (String, Arc<TextureData>)| (key, if Arc::ptr_eq(&data, &checker_data) { own_checker.clone() } else { data });
+        self.textures.extend(textures.into_iter().map(taken));
+        self.alpha_maps.extend(alpha_maps.into_iter().map(taken));
+        self.lods.extend(lods);
+        self.warned.extend(warned);
+        self.wet.by_path.extend(wet.by_path);
+        self.wet.pinned.extend(wet.pinned);
+    }
+
     pub fn insert_shared_alpha_map(&mut self, name: &str, data: Arc<TextureData>) {
         let key = name.to_lowercase();
         self.wet.pinned.insert(format!("alpha:{key}"));
@@ -369,6 +382,27 @@ mod tests {
         assert!(bank.has_texture("pinned") && bank.has_texture("held") && !bank.has_texture("free"));
         drop(held);
         assert_eq!(bank.trim(), 1);
+    }
+
+    #[test]
+    fn a_bank_takes_over_what_another_has_read_and_still_knows_what_is_missing() {
+        let mut catalog = Catalog::open(&std::env::temp_dir().join("killer-assets-no-client"));
+        let data = |byte: u8| Arc::new(TextureData { width: 1, height: 1, format: TextureFormatKind::Rgba8, mips: vec![vec![byte; 4]] });
+        let mut read = TextureBank::new();
+        read.textures.insert("fx.fire".into(), data(1));
+        read.lods.insert("fx.fire".into(), Some((1, 2)));
+        read.wet.by_path.insert("fx.water".into(), None);
+        read.texture(&mut catalog, "fx.missing");
+        let mut bank = TextureBank::new();
+        bank.textures.insert("fx.smoke".into(), data(2));
+        bank.absorb(read);
+        assert_eq!((bank.texture_available("fx.fire"), bank.texture_available("fx.smoke")), (Some(true), Some(true)));
+        assert_eq!(bank.texture_available("fx.missing"), Some(false));
+        assert_eq!(bank.missing().collect::<Vec<_>>(), ["fx.missing"]);
+        let mut source = BankSource { bank: &mut bank, catalog: &mut catalog };
+        source.bank.textures.insert("fx.fire".into(), Arc::new(TextureData { mips: vec![vec![1; 4]; 2], ..(*data(1)).clone() }));
+        assert_eq!(source.texture_lod("FX.Fire"), Some((1, 2)));
+        assert_eq!(bank.trim(), 2, "nothing was pinned");
     }
 
     use super::*;

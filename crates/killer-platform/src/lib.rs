@@ -153,7 +153,7 @@ pub mod deferred_io {
 
     #[cfg(not(target_arch = "wasm32"))]
     #[derive(Default)]
-    pub struct Ticket;
+    pub struct Ticket(());
 
     pub fn want_edges(file: &crate::fs::File) {
         #[cfg(target_arch = "wasm32")]
@@ -166,7 +166,7 @@ pub mod deferred_io {
         #[cfg(target_arch = "wasm32")]
         { crate::fs::take_ticket() }
         #[cfg(not(target_arch = "wasm32"))]
-        { Ticket }
+        { Ticket(()) }
     }
 
     pub fn ready(ticket: &Ticket) -> bool {

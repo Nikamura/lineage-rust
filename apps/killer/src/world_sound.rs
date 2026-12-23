@@ -1,7 +1,12 @@
+use crate::background::Background;
 use glam::Vec3;
 use killer_assets::client::Client;
+use killer_platform::deferred_io::Ticket;
+use killer_platform::time::Instant;
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::task::Poll;
+use std::time::Duration;
 
 pub const PAWN_ACTOR: u64 = 1 << 40;
 pub const VOLUME_SCALE: f32 = f32::from_bits(0x3b808081);
@@ -152,60 +157,104 @@ pub fn pawn_positions(world: &killer_world::World) -> HashMap<u64, Vec3> {
 
 pub const SOUND_BANK_BYTES: usize = 64 * 1024 * 1024;
 
+/// How late a sound may start when its file was not there in time. One that comes later belongs to something that is over.
+pub const LATEST_SOUND: Duration = Duration::from_millis(500);
+
+/// The sounds of the world. In a browser one may not be there yet when it is asked for, see `Background`.
 #[derive(Default)]
 pub struct SoundBank {
-    loaded: HashMap<String, Option<Arc<[u8]>>>,
-    bytes: usize,
+    sounds: Background<String, Arc<[u8]>>,
+    waiting: Vec<(SoundPlan, Instant)>,
 }
 
 impl SoundBank {
-    fn trim(&mut self) {
-        self.loaded.retain(|_, encoded| encoded.as_ref().is_none_or(|encoded| Arc::strong_count(encoded) > 1));
-        self.bytes = self.loaded.values().flatten().map(|encoded| encoded.len()).sum();
+    /// What starts in this frame: the `planned` sounds, and those of earlier frames whose files have arrived.
+    pub fn start(&mut self, client: &mut Client, planned: Vec<SoundPlan>) -> Vec<WorldSound> {
+        self.start_with(planned, |name| client.attempt(|client| client.sound(name).map(|(_, encoded)| encoded.into())))
     }
 
-    pub fn resolve(&mut self, client: &mut Client, plan: &SoundPlan) -> Option<WorldSound> {
-        let key = plan.name.to_ascii_lowercase();
-        if !self.loaded.contains_key(&key) && self.bytes > SOUND_BANK_BYTES {
-            self.trim();
+    fn start_with(&mut self, planned: Vec<SoundPlan>, mut read: impl FnMut(&str) -> Result<Option<Arc<[u8]>>, Ticket>) -> Vec<WorldSound> {
+        self.sounds.poll(|name| read(name));
+        if !planned.is_empty() {
+            self.trim_over(SOUND_BANK_BYTES);
         }
-        let bytes = &mut self.bytes;
-        let encoded = self
-            .loaded
-            .entry(key)
-            .or_insert_with(|| {
-                let encoded = client.sound(&plan.name).map(|(_, encoded)| Arc::<[u8]>::from(encoded));
-                *bytes += encoded.as_ref().map_or(0, |encoded| encoded.len());
-                encoded
-            })
-            .clone()?;
-        Some(WorldSound {
-            actor: pawn_actor(plan.actor),
-            key: sound_key(&plan.name),
-            name: plan.name.clone(),
-            encoded,
-            position: plan.position,
-            volume: plan.volume,
-            radius: plan.radius,
-            pitch: 1.0,
-            skip_if_playing: plan.skip_if_playing,
-        })
+        let now = Instant::now();
+        let mut started = Vec::new();
+        for (plan, since) in std::mem::take(&mut self.waiting).into_iter().chain(planned.into_iter().map(|plan| (plan, now))) {
+            if now.duration_since(since) > LATEST_SOUND {
+                continue;
+            }
+            match self.sounds.get(plan.name.as_str(), &mut read) {
+                Poll::Pending => self.waiting.push((plan, since)),
+                Poll::Ready(None) => {}
+                Poll::Ready(Some(encoded)) => started.push(WorldSound {
+                    actor: pawn_actor(plan.actor),
+                    key: sound_key(&plan.name),
+                    encoded: encoded.clone(),
+                    position: plan.position,
+                    volume: plan.volume,
+                    radius: plan.radius,
+                    pitch: 1.0,
+                    skip_if_playing: plan.skip_if_playing,
+                    name: plan.name,
+                }),
+            }
+        }
+        started
+    }
+
+    fn trim_over(&mut self, limit: usize) {
+        if self.sounds.values().map(|encoded| encoded.len()).sum::<usize>() > limit {
+            self.sounds.retain(|_, encoded| Arc::strong_count(encoded) > 1);
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
+    fn plan(name: &str) -> SoundPlan {
+        SoundPlan { actor: 7, name: name.into(), position: Vec3::X, volume: 0.5, radius: 50.0, skip_if_playing: false }
+    }
+
+    fn names(sounds: &[WorldSound]) -> Vec<&str> {
+        sounds.iter().map(|sound| sound.name.as_str()).collect()
+    }
+
     #[test]
     fn sound_bank_trim_keeps_the_sounds_still_playing_and_the_missing_marks() {
         let mut bank = SoundBank::default();
-        let playing: Arc<[u8]> = Arc::from(vec![1u8; 8]);
-        bank.loaded.insert("playing".into(), Some(playing.clone()));
-        bank.loaded.insert("idle".into(), Some(Arc::from(vec![2u8; 8])));
-        bank.loaded.insert("missing".into(), None);
-        bank.bytes = 16;
-        bank.trim();
-        assert_eq!(bank.bytes, 8);
-        assert!(bank.loaded.contains_key("playing") && bank.loaded.contains_key("missing") && !bank.loaded.contains_key("idle"));
+        let read = |name: &str| Ok((name != "missing").then(|| Arc::from(vec![1u8; 8])));
+        let mut playing = bank.start_with(vec![plan("playing"), plan("idle"), plan("missing")], read);
+        assert_eq!(names(&playing), ["playing", "idle"]);
+        playing.truncate(1);
+        bank.trim_over(16);
+        assert!(bank.sounds.held("idle").is_some());
+        bank.trim_over(15);
+        assert!(bank.sounds.held("playing").is_some() && bank.sounds.held("idle").is_none());
+        let again = bank.start_with(vec![plan("playing"), plan("missing")], |name| panic!("{name} is known"));
+        assert_eq!(names(&again), names(&playing));
+    }
+
+    #[test]
+    fn a_sound_plays_as_soon_as_its_file_is_there() {
+        let mut bank = SoundBank::default();
+        let away = |_: &str| Err(Ticket::default());
+        assert!(bank.start_with(vec![plan("Skill.Fire"), plan("Skill.Fire")], away).is_empty());
+        assert!(bank.start_with(Vec::new(), away).is_empty());
+        let here = |name: &str| Ok(Some(Arc::from(name.as_bytes())));
+        let started = bank.start_with(vec![plan("Step")], here);
+        assert_eq!(names(&started), ["Skill.Fire", "Skill.Fire", "Step"]);
+        assert_eq!((started[0].actor, started[0].key, &*started[0].encoded), (pawn_actor(7), sound_key("skill.fire"), &b"Skill.Fire"[..]));
+        assert!(bank.start_with(Vec::new(), here).is_empty(), "each one plays once");
+    }
+
+    #[test]
+    fn a_sound_that_comes_too_late_is_left_out_but_there_for_the_next_time() {
+        let mut bank = SoundBank::default();
+        assert!(bank.start_with(vec![plan("Skill.Fire")], |_| Err(Ticket::default())).is_empty());
+        bank.waiting[0].1 -= LATEST_SOUND + Duration::from_millis(1);
+        assert!(bank.start_with(Vec::new(), |_| Ok(Some(Arc::from([1])))).is_empty());
+        assert_eq!(names(&bank.start_with(vec![plan("Skill.Fire")], |_| panic!("read already"))), ["Skill.Fire"]);
     }
 
     #[test]

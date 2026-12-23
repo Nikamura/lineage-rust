@@ -31,7 +31,6 @@ use killer_assets::tiles::{TILE_SIZE, TileId, tile_name};
 use killer_render::camera::Camera;
 use killer_render::environment::Environment;
 use killer_render::headless::RenderError;
-use killer_assets::scene::emitters::EmitterAsset;
 use killer_render::renderer::{EffectId, EffectPlacement, Renderer, Viewer};
 use killer_ui::chat::{ChatEntry, InputKey};
 use killer_ui::ini::parse_ini;
@@ -2422,7 +2421,7 @@ impl App {
                 flies_client
                     .borrow_mut()
                     .as_mut()
-                    .and_then(|client| client.class_is_a(class, crate::pawn_effects::PROJECTILE_BASE).ok())
+                    .and_then(|client| client.class_is_a(class, crate::effect_library::PROJECTILE_BASE).ok())
                     .unwrap_or(false)
             };
             characters::instances_drawn(
@@ -2464,8 +2463,7 @@ impl App {
             });
         }
         if let Ok(client) = open_uploader(&mut self.uploader,&self.client_root) {
-            for plan in self.cache.take_sound_plans() {
-                let Some(sound) = self.sound_bank.resolve(client,&plan) else { continue };
+            for sound in self.sound_bank.start(client, self.cache.take_sound_plans()) {
                 if let Some(host) = &mut self.audio && let Some(device) = &mut host.device
                     && !(sound.skip_if_playing && device.is_playing(sound.actor,sound.key))
                     && let Err(error) = device.play_world(&sound,host.frame) { log::warn!("som {}: {error}",sound.name); }
@@ -2616,7 +2614,7 @@ impl App {
         }
         let pawn = self.world.me.as_ref().map(|me| crate::landmark::Pawn { location: me.position, waiting: self.cache.me_waiting });
         self.landmark.update(dt, pawn.as_ref(), arrival_life);
-        let mut landmark = LandmarkEffects { active: &mut self.landmark_effects, loose: &mut self.landmark_loose, assets: &mut self.effects.assets, bank: &mut self.effects.bank };
+        let mut landmark = LandmarkEffects { active: &mut self.landmark_effects, loose: &mut self.landmark_loose, library: &mut self.effects.library };
         sync_landmark(&mut stage.renderer, self.landmark.take_requests(), &mut landmark, &mut self.uploader, &self.client_root, view, dt);
         self.profile.lap("set_instances", Instant::now());
         if observer_moved {
@@ -4761,8 +4759,7 @@ fn pointer_over_egui_area(ctx: &egui::Context) -> bool {
 struct LandmarkEffects<'a> {
     active: &'a mut HashMap<crate::landmark::Slot, EffectId>,
     loose: &'a mut Vec<(EffectId, f32)>,
-    assets: &'a mut HashMap<String, Option<EmitterAsset>>,
-    bank: &'a mut TextureBank,
+    library: &'a mut crate::effect_library::EffectLibrary,
 }
 
 fn sync_landmark(renderer: &mut Renderer, requests: Vec<crate::landmark::Request>, effects: &mut LandmarkEffects<'_>, uploader: &mut Option<Client>, root: &Path, view: &WorldView, dt: f32) {
@@ -4772,11 +4769,7 @@ fn sync_landmark(renderer: &mut Renderer, requests: Vec<crate::landmark::Request
             Request::Spawn { slot, class, location, rotation } => {
                 if let Some(old) = effects.active.remove(&slot) { renderer.remove_effect(old); }
                 let Ok(client) = open_uploader(uploader, root) else { continue };
-                let loaded = effects.assets.entry(class.to_owned()).or_insert_with(|| {
-                    client.emitter_class(class).map(|emitter| killer_assets::scene::emitters::effect_asset(client, &emitter, &view.options))
-                });
-                let Some(asset) = loaded.as_ref() else { continue };
-                let id = renderer.add_effect(asset, &mut BankSource { bank: effects.bank, catalog: client.catalog() });
+                let std::task::Poll::Ready(Some(id)) = effects.library.start(renderer, client, &view.options, class, |_| {}) else { continue };
                 renderer.place_effect(id, EffectPlacement { location, rotation, zone: view.zone_at(location), visible: true });
                 effects.active.insert(slot, id);
             }

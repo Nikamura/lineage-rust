@@ -300,13 +300,23 @@ impl AbnormalStatHost for Host<'_> {
         let Some(name) = self.key(owner).and_then(|key| self.cache.master_mesh_name(key)) else { return 0.0 };
         let section = killer_assets::bone_scale::big_head_section(&name).to_owned();
         let client = &mut *self.client;
-        let ini = self.big_head.get_or_insert_with(|| client.read_system_text(BIG_HEAD_FILE).ok().map(|text| killer_ui::ini::parse_ini(&text)));
+        let ini = self.big_head.get_or_insert_with(|| read_big_head(client));
         let Some(ini) = ini.as_ref().filter(|ini| !section.is_empty() && ini.has_section(&section)) else { return 0.0 };
         ini.get(&section, "MaxSize").and_then(|value| value.trim().parse().ok()).unwrap_or(BIG_HEAD_DEFAULT_MAX)
     }
 }
 
+fn read_big_head(client: &mut Client) -> Option<killer_ui::ini::IniFile> {
+    client.read_system_text(BIG_HEAD_FILE).ok().map(|text| killer_ui::ini::parse_ini(&text))
+}
+
 impl AbnormalStates {
+    /// With the file read that `sync` would otherwise wait for in the middle of a frame.
+    #[cfg(target_arch = "wasm32")]
+    pub fn prepared(client: &mut Client) -> Self {
+        Self { big_head: Some(read_big_head(client)), ..Self::default() }
+    }
+
     pub fn clear(&mut self) {
         self.stats.clear();
         self.overlays.clear();

@@ -141,26 +141,39 @@ pub(crate) fn handle(client: &mut Client, shared: &mut Shared, request: LoadRequ
     match request {
         LoadRequest::Pick { ticket,request } => LoadResult::Pick { ticket,selection:killer_assets::collision::world::trace_targets(client,&mut shared.collision,&request.views,request.query,&request.targets,&request.spawned) },
         LoadRequest::Hover { ticket,request } => LoadResult::Hover { ticket,selection:killer_assets::collision::world::trace_targets(client,&mut shared.collision,&request.views,request.query,&request.targets,&request.spawned) },
-        LoadRequest::Item { item_id,data,sound } => {
-            let effects = shared.pickup_effects.get_or_insert_with(|| Arc::new(killer_assets::pickup::assets::load_effects(client))).clone();
-            let mut asset = killer_assets::pickup::assets::load(client,&data);
-            shared.sounds.retain(|_,sound| sound.strong_count() > 0);
-            asset.sounds = [sound.as_str(),killer_assets::pickup::drop::THROW_SOUND].map(|name| {
-                if name.is_empty() || name.eq_ignore_ascii_case("None") { return None; }
-                if let Some(sound) = shared.sounds.get(name).and_then(Weak::upgrade) { return Some(sound); }
-                let (_,encoded) = client.sound(name)?;
-                let sound = Arc::new(killer_assets::pickup::assets::Sound { name:name.into(),encoded:encoded.into() });
-                shared.sounds.insert(name.into(),Arc::downgrade(&sound));
-                Some(sound)
-            });
-            LoadResult::Item { item_id,asset:Ok(Box::new(killer_assets::pickup::assets::with_effects(asset,client,effects))) }
-        },
+        LoadRequest::Item { item_id,data,sound } => LoadResult::Item { item_id,asset:Ok(load_item(client,shared,&data,&sound)) },
         LoadRequest::Fence { request } => LoadResult::Fence { batch: crate::server_objects::build(client,&mut shared.collision,&request) },
         LoadRequest::PlaceItem { ticket,request } => LoadResult::PlaceItem { ticket,pieces:killer_assets::pickup::placement::place(client,&mut shared.collision,&request) },
         LoadRequest::Character { key, appearance, draw_scale } => {
             load_character(client, shared, key, &appearance, draw_scale)
         }
     }
+}
+
+fn load_item(client: &mut Client, shared: &mut Shared, data: &l2_dat::armorgrp::ItemDrop, sound: &str) -> Box<killer_assets::pickup::assets::Asset> {
+    let effects = shared.pickup_effects.get_or_insert_with(|| Arc::new(killer_assets::pickup::assets::load_effects(client))).clone();
+    let mut asset = killer_assets::pickup::assets::load(client,data);
+    shared.sounds.retain(|_,sound| sound.strong_count() > 0);
+    asset.sounds = [sound,killer_assets::pickup::drop::THROW_SOUND].map(|name| {
+        if name.is_empty() || name.eq_ignore_ascii_case("None") { return None; }
+        if let Some(sound) = shared.sounds.get(name).and_then(Weak::upgrade) { return Some(sound); }
+        let (_,encoded) = client.sound(name)?;
+        let sound = Arc::new(killer_assets::pickup::assets::Sound { name:name.into(),encoded:encoded.into() });
+        shared.sounds.insert(name.into(),Arc::downgrade(&sound));
+        Some(sound)
+    });
+    Box::new(killer_assets::pickup::assets::with_effects(asset,client,effects))
+}
+
+/// Like `try_load_character`, for an item on the ground.
+#[cfg(target_arch = "wasm32")]
+pub fn try_load_item(client: &mut Client, shared: &mut Shared, data: &l2_dat::armorgrp::ItemDrop, sound: &str) -> Result<Box<killer_assets::pickup::assets::Asset>, killer_platform::deferred_io::Ticket> {
+    let had_effects = shared.pickup_effects.is_some();
+    let result = client.attempt(|client| load_item(client, shared, data, sound));
+    if result.is_err() && !had_effects {
+        shared.pickup_effects = None;
+    }
+    result
 }
 
 fn animation(client: &mut Client, animations: &mut Animations, path: &str) -> Option<Arc<MeshAnimation>> {

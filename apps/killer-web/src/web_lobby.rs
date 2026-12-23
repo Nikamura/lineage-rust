@@ -33,6 +33,7 @@ pub struct WebLobby {
     pub audio: crate::audio::Audio,
     audio_time: f64,
     audio_frame: Option<crate::audio::AudioFrame>,
+    interface_sounds: crate::interface_sounds::InterfaceSounds,
     pub loading_stats: String,
     client: Client,
     tables: Arc<DatTables>,
@@ -107,15 +108,11 @@ impl WebLobby {
         client.catalog().release_files();
         let total_ms=started.elapsed().as_secs_f64()*1000.0;
         let loading_stats=serde_json::json!({"tile":"lobby","read_tables_ms":read_ms,"open_ms":open_ms,"level_ms":level_ms-open_ms,"config_ms":config_ms-level_ms,"tables_ms":read_ms-config_ms,"ground_ms":ground_ms-scene_ms,"upload_ms":upload_ms-ground_ms,"scene_ms":scene_ms-read_ms,"ground_upload_ms":upload_ms-scene_ms,"install_ms":total_ms-upload_ms,"total_ms":total_ms}).to_string();
-        Ok(Self {audio,audio_time:0.0,audio_frame:None,lobby,loading_stats,client,tables,cache:Default::default(),queue:Default::default(),warm_up,shared:Default::default(),effects:Default::default(),font,credit_font,c4:None,ui_bank:TextureBank::new(),options:None})
+        Ok(Self {audio,audio_time:0.0,audio_frame:None,interface_sounds:Default::default(),lobby,loading_stats,client,tables,cache:Default::default(),queue:Default::default(),warm_up,shared:Default::default(),effects:Default::default(),font,credit_font,c4:None,ui_bank:TextureBank::new(),options:None})
     }
 
     fn interface_sound(&mut self,name: &str) {
-        if self.audio.available() && self.audio_frame.is_some() && !name.is_empty() && name!="NAME_None"
-            && let Some((format,encoded))=self.client.sound(name) {
-            if format.eq_ignore_ascii_case("WAV") {self.audio.interface(encoded,self.audio_frame);}
-            else {log::warn!("USound {name}: formato {format} indisponível");}
-        }
+        self.interface_sounds.play(&mut self.client,&mut self.audio,self.audio_frame,name);
     }
 
     pub fn release(&mut self,renderer: &mut Renderer) {
@@ -133,6 +130,7 @@ impl WebLobby {
         };
         let frame=crate::audio::AudioFrame {time:self.audio_time,view_actor_location:self.lobby.camera().eye.to_array(),max_radius_multiplier:50.0,realtime:false,replay_recording:false};
         self.audio_frame=Some(frame);
+        self.interface_sounds.poll(&mut self.client,&mut self.audio,self.audio_frame);
         if let Err(error)=self.audio.update_lobby(std::path::Path::new("/client"),frame,state,self.lobby.create.race.map(|race|race as i32)) {log::warn!("áudio do lobby: {error}");}
         let credits=self.c4.as_ref().is_some_and(|c4|c4.credits_visible());
         if let Err(error)=self.audio.set_credits(std::path::Path::new("/client"),frame,credits,(self.audio_time*1000.0) as u32) {log::warn!("música dos créditos: {error}");}

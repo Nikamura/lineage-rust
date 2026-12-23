@@ -138,8 +138,10 @@ of every race, which is the scene used to measure loading and frame times. When 
 `/?lobby=login|servers|characters|create` opens that lobby screen with synthetic data and no server.
 
 A hosted client downloads only the `lobby` list of `web/preload-lobby.json` before the login screen. The rest follows in
-the background: its `characters` list, what earlier visits opened, `web/preload.json`, then everything else. A file the
-lobby reads that is missing from the list still works, but is read from the server while the screen waits for it.
+the background: its `characters` list, its `effects` list (spells and dropped items), what earlier visits opened,
+`web/preload.json`, then everything else. A file the lobby reads that is missing from the list still works, but is read
+from the server while the screen waits for it. Spell effects, sounds and dropped items never hold up the picture: what
+isn't there yet starts a little later, or not at all once its spell is over.
 
 On iPhone and iPad the hosted client reads byte ranges on demand. It skips the
 disk-backed game files, prepared map cache and bulk background downloads.

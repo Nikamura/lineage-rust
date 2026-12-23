@@ -7,6 +7,10 @@ mod runtime;
 #[cfg(target_arch = "wasm32")]
 mod character_queue;
 #[cfg(target_arch = "wasm32")]
+mod item_queue;
+#[cfg(target_arch = "wasm32")]
+mod interface_sounds;
+#[cfg(target_arch = "wasm32")]
 mod warm_up;
 #[cfg(target_arch = "wasm32")]
 mod texture_queue;
@@ -216,6 +220,11 @@ pub mod landmark;
 #[path = "../../killer/src/quest_arrow.rs"]
 pub mod quest_arrow;
 
+#[path = "../../killer/src/background.rs"]
+pub mod background;
+#[cfg(target_arch = "wasm32")]
+#[path = "../../killer/src/effect_library.rs"]
+pub mod effect_library;
 #[cfg(target_arch = "wasm32")]
 #[path = "../../killer/src/pawn_effects.rs"]
 pub mod pawn_effects;

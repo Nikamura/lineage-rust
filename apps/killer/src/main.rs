@@ -35,6 +35,8 @@ mod server_objects;
 mod landmark;
 mod abnormal_host;
 mod appendix_effects;
+mod background;
+mod effect_library;
 mod pawn_effects;
 mod quest_arrow;
 mod lobby;

@@ -150,6 +150,9 @@ impl Audio {
 
     pub fn available(&self) -> bool {self.available}
 
+    /// Whether a sound that starts now can be heard. Otherwise its file doesn't have to be fetched.
+    pub fn audible(&self) -> bool {self.available && self.config.volumes.sound>0.0}
+
     pub fn set_available(&mut self, available: bool) {
         self.available=available;
         if !available {
@@ -174,7 +177,7 @@ impl Audio {
     pub fn drain(&mut self) -> Vec<Command> {std::mem::take(&mut self.commands)}
 
     pub fn interface(&mut self,encoded: Vec<u8>,frame: Option<AudioFrame>) -> i32 {
-        if !self.available || self.config.volumes.sound<=0.0 {return 0;}
+        if !self.audible() {return 0;}
         let Some(frame)=frame else {return 0;};
         let gain=native_clamp(self.config.volumes.sound*self.config.volumes.sound,0.0,1.0);
         if gain==0.0 {return 0;}
@@ -490,6 +493,7 @@ mod tests {
         audio.ended(2);
         assert_eq!(audio.interface(vec![5],Some(frame())),1);
         audio.set_available(false);
+        assert!(!audio.audible());
         assert_eq!(audio.interface(vec![6],Some(frame())),0);
     }
     #[test]
@@ -500,7 +504,9 @@ mod tests {
             audio.config.ambient_sound_slot=channels.max(0);
             assert_eq!(audio.interface(vec![1],Some(frame())),0);
             audio.config.use_ambient_slot=false;
+            assert!(audio.audible());
             audio.config.volumes.sound=0.0;
+            assert!(!audio.audible());
             assert_eq!(audio.interface(vec![1],Some(frame())),0);
             assert!(audio.drain().is_empty());
         }

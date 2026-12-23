@@ -1,7 +1,7 @@
 #[path = "options.rs"]
 pub(crate) mod options;
 use crate::characters::{self, CharacterCache, DisplaySettings, Frame};
-use crate::loader::{LoadResult, Shared};
+use crate::loader::{LoadRequest, LoadResult, Shared};
 use crate::ui2d::{self, GameUi};
 use crate::ui_modern::ModernHud;
 use glam::Vec3;
@@ -14,15 +14,25 @@ use killer_render::renderer::Renderer;
 use killer_ui::chat::ChatEntry;
 use killer_world::World;
 use std::sync::Arc;
+use std::task::Poll;
 
 const CARRY_TRACE_EXTENT: f32 = 0.1;
 
 #[derive(Default)]
 struct Marks {
     state: crate::landmark::LandMark,
+    waiting: std::collections::HashMap<crate::landmark::Slot,Mark>,
     active: std::collections::HashMap<crate::landmark::Slot,killer_render::renderer::EffectId>,
     loose: Vec<(killer_render::renderer::EffectId,f32)>,
     spans: std::collections::HashMap<&'static str,f32>,
+}
+
+/// A mark on the ground whose effect is still being read.
+struct Mark {
+    class: &'static str,
+    location: Vec3,
+    rotation: [i32;3],
+    since: Instant,
 }
 
 /// Radians per second that holding Q or E turns the camera.
@@ -46,6 +56,7 @@ pub struct Runtime {
     items: crate::items::Items,
     fences: crate::server_objects::Fences,
     sound_bank: crate::world_sound::SoundBank,
+    interface_sounds: crate::interface_sounds::InterfaceSounds,
     shakes: killer_world::camera_shake::ShakeSet,
     fade: killer_world::screen_fade::ScreenFade,
     fade_shown: bool,
@@ -118,6 +129,7 @@ pub struct Runtime {
     pub load_total: f64,
     pub loads: u32,
     inflight: crate::character_queue::CharacterQueue,
+    item_queue: crate::item_queue::ItemQueue,
     texture_queue: crate::texture_queue::TextureQueue,
     grass_queue: crate::grass_queue::GrassQueue,
 }
@@ -169,8 +181,11 @@ impl Runtime {
         let mut shared=Shared::default();
         let music_times=client.read_system_text("alaudio.int").map(|text|{let ini=killer_ui::ini::parse_ini(&text);crate::zone_music::MusicTimes::read(|section,key|ini.get(section,key).map(str::to_owned))}).unwrap_or_default();
         if let Err(error)=shared.collision.tile(&mut client,&killer_assets::tiles::tile_name(anchor.x,anchor.y),&level) {log::warn!("colisão do tile: {error}");}
-        Ok(Self { layout,mobile:Default::default(),joystick:Default::default(),joystick_sent:None,surface_size:size,client,audio,audio_frame:None,audio_time:0.0,world,ui,orbit,ground,trace,tables,cache:{let mut cache=CharacterCache::default();cache.set_sound_config(sound_config);cache},items:Default::default(),fences:Default::default(),sound_bank:Default::default(),shakes:Default::default(),fade:Default::default(),fade_shown:false,effects:Default::default(),flying_classes:Default::default(),abnormal:Default::default(),shared,walk_warned:Default::default(),walk_state:Default::default(),marks:Default::default(),level,zones,neighbours,moving_trace:Default::default(),options,video:None,labels:Vec::new(),lights,display,
-            bank:TextureBank::new(),radar_toggle:false,binds,modern,context:egui::Context::default(),painter:egui_wgpu::Renderer::new(renderer.device(),format,Default::default()),chat:Vec::new(),crest_inbox:Default::default(),scale,tile:killer_assets::tiles::tile_name(anchor.x,anchor.y),online:spawn.is_some(),spectating:false,show_interface:false,camera_rest:0.0,camera_turn:0.0,camera_check:0.0,director:None,disconnect_accepted:false,leave_requested:false,exit_requested:false,keyboard_moving:false,walk_keys:Default::default(),keyboard_sent:None,turn_keys:0.0,cursor:None,hovered:None,loading_profile:[setup_ms,ground_ms-setup_ms,trace_ms-ground_ms,started.elapsed().as_secs_f64()*1000.0-trace_ms],profile:[0.0;4],profile_frames:0,load_worst:0.0,load_total:0.0,loads:0,inflight:Default::default(),texture_queue:Default::default(),grass_queue:Default::default(),banks_age:0.0,zone_music:Default::default(),music_zone:None,music_times,fishing_host:Default::default(),fishing_target:None,appendix:Default::default(),windows_age:0.0,unseen_age:0.0,windows_saved:None,console_mark:Default::default() })
+        // The first effect must not wait for the scripts, and this reads all it needs of them.
+        if let Err(error)=client.trailer_class(crate::landmark::MARK_CLASS) {log::warn!("scripts dos efeitos: {error}");}
+        let abnormal=crate::abnormal_host::AbnormalStates::prepared(&mut client);
+        Ok(Self { layout,mobile:Default::default(),joystick:Default::default(),joystick_sent:None,surface_size:size,client,audio,audio_frame:None,audio_time:0.0,world,ui,orbit,ground,trace,tables,cache:{let mut cache=CharacterCache::default();cache.set_sound_config(sound_config);cache},items:Default::default(),fences:Default::default(),sound_bank:Default::default(),interface_sounds:Default::default(),shakes:Default::default(),fade:Default::default(),fade_shown:false,effects:Default::default(),flying_classes:Default::default(),abnormal,shared,walk_warned:Default::default(),walk_state:Default::default(),marks:Default::default(),level,zones,neighbours,moving_trace:Default::default(),options,video:None,labels:Vec::new(),lights,display,
+            bank:TextureBank::new(),radar_toggle:false,binds,modern,context:egui::Context::default(),painter:egui_wgpu::Renderer::new(renderer.device(),format,Default::default()),chat:Vec::new(),crest_inbox:Default::default(),scale,tile:killer_assets::tiles::tile_name(anchor.x,anchor.y),online:spawn.is_some(),spectating:false,show_interface:false,camera_rest:0.0,camera_turn:0.0,camera_check:0.0,director:None,disconnect_accepted:false,leave_requested:false,exit_requested:false,keyboard_moving:false,walk_keys:Default::default(),keyboard_sent:None,turn_keys:0.0,cursor:None,hovered:None,loading_profile:[setup_ms,ground_ms-setup_ms,trace_ms-ground_ms,started.elapsed().as_secs_f64()*1000.0-trace_ms],profile:[0.0;4],profile_frames:0,load_worst:0.0,load_total:0.0,loads:0,inflight:Default::default(),item_queue:Default::default(),texture_queue:Default::default(),grass_queue:Default::default(),banks_age:0.0,zone_music:Default::default(),music_zone:None,music_times,fishing_host:Default::default(),fishing_target:None,appendix:Default::default(),windows_age:0.0,unseen_age:0.0,windows_saved:None,console_mark:Default::default() })
     }
 
     pub fn ground_diagnostic(&self) -> Option<serde_json::Value> {
@@ -392,11 +407,7 @@ impl Runtime {
     }
 
     fn interface_sound(&mut self,name: &str) {
-        if self.audio.available() && self.audio_frame.is_some() && !name.is_empty() && name!="NAME_None"
-            && let Some((format,encoded))=self.client.sound(name) {
-            if format.eq_ignore_ascii_case("WAV") {self.audio.interface(encoded,self.audio_frame);}
-            else {log::warn!("USound {name}: formato {format} indisponível");}
-        }
+        self.interface_sounds.play(&mut self.client,&mut self.audio,self.audio_frame,name);
     }
 
     pub fn resize(&mut self, size: (u32,u32), scale: f32) {
@@ -449,7 +460,7 @@ impl Runtime {
         self.inflight.clear();
         self.walk_state=Default::default();
         self.zone_music.reset();
-        self.abnormal=Default::default();
+        self.abnormal.clear();
         self.shakes=Default::default();
         self.fade=Default::default();
         self.hovered=None;
@@ -913,7 +924,7 @@ impl Runtime {
             if usize::from(zone)<self.zones {zone} else {0}
         });
         let (client,flying_classes)=(std::cell::RefCell::new(&mut self.client),std::cell::RefCell::new(&mut self.flying_classes));
-        let flies=|class: &str|*flying_classes.borrow_mut().entry(class.to_owned()).or_insert_with(||client.borrow_mut().class_is_a(class,crate::pawn_effects::PROJECTILE_BASE).unwrap_or(false));
+        let flies=|class: &str|*flying_classes.borrow_mut().entry(class.to_owned()).or_insert_with(||client.borrow_mut().class_is_a(class,crate::effect_library::PROJECTILE_BASE).unwrap_or(false));
         let mut instances = characters::instances_drawn(&mut self.world,&mut self.cache,&self.tables,&frame,zone,|query|self.neighbours.tile_at(query.position).map_or(&self.lights,|tile|&tile.lighting).sample(query,0,0.0),|center,radius|frustum.contains_sphere(center,radius),|_|None,&drawn,&flies);
         if (self.orbit.default_move.hide_player || self.world.observer.hides_player())
             && let Some(me)=self.world.me.as_ref().map(|me|me.object_id) {
@@ -927,12 +938,12 @@ impl Runtime {
         let mut requests=Vec::new();
         self.items.request_with(&self.tables,&view,renderer,|request|{requests.push(request);true});
         for request in requests {
-            match crate::loader::handle(&mut self.client,&mut self.shared,request) {
-                LoadResult::Item {item_id,asset}=>self.items.install_asset(item_id,asset,renderer,&mut self.client),
-                LoadResult::PlaceItem {ticket,pieces}=>self.items.install_placement(ticket,pieces),
-                _=>{},
+            match request {
+                LoadRequest::Item {item_id,data,sound}=>self.item_queue.push(item_id,data,sound),
+                request=>if let LoadResult::PlaceItem {ticket,pieces}=crate::loader::handle(&mut self.client,&mut self.shared,request) {self.items.install_placement(ticket,pieces);}
             }
         }
+        self.item_queue.poll(&mut self.client,&mut self.shared,&mut self.items,renderer);
         self.fences.sync(&self.world,renderer);
         let mut fence_requests=Vec::new();
         self.fences.request_with(&self.world,&view,renderer,self.options.clipping,|request|{fence_requests.push(request);true});
@@ -956,8 +967,10 @@ impl Runtime {
         for sound in self.world.effects.take_enter_sounds() {
             self.cache.push_sound_plan(crate::world_sound::SoundPlan {actor:sound.object_id,name:sound.name,position:Vec3::from(sound.position),volume:sound.volume*crate::world_sound::VOLUME_SCALE,radius:sound.radius,skip_if_playing:false});
         }
-        for plan in self.cache.take_sound_plans() {
-            let Some(sound)=self.sound_bank.resolve(&mut self.client,&plan) else {continue;};
+        self.interface_sounds.poll(&mut self.client,&mut self.audio,self.audio_frame);
+        let mut planned=self.cache.take_sound_plans();
+        if !self.audio.audible() {planned.clear();}
+        for sound in self.sound_bank.start(&mut self.client,planned) {
             if !(sound.skip_if_playing && self.audio.is_playing(sound.actor,sound.key)) && let Err(error)=self.audio.world(&sound,self.audio_frame) {log::warn!("som {}: {error}",sound.name);}
         }
         let clear=|a,b|self.neighbours.nearest(a,b,&self.trace).is_none() && self.moving_trace.nearest(a,b).is_none();
@@ -1147,6 +1160,7 @@ impl Runtime {
     }
 
     fn clear_marks(&mut self,renderer:&mut Renderer) {
+        self.marks.waiting.clear();
         for (_,id) in self.marks.active.drain() {renderer.remove_effect(id);}
         for (id,_) in self.marks.loose.drain(..) {renderer.remove_effect(id);}
         self.marks.state=Default::default();
@@ -1155,6 +1169,10 @@ impl Runtime {
     fn sync_marks(&mut self,renderer:&mut Renderer,dt:f32) {
         use crate::landmark::{Request,Pawn};
         use killer_render::renderer::EffectPlacement;
+        // The mark answers a click, so its files are fetched before the first one.
+        if !self.spectating {
+            for class in [crate::landmark::MARK_CLASS,crate::landmark::ARRIVAL_CLASS] {let _=self.effects.library.asset(&mut self.client,&self.options,class);}
+        }
         let arrival_life=self.mark_life(crate::landmark::ARRIVAL_CLASS);
         let pawn=self.world.me.as_ref().map(|me|Pawn {location:me.position,waiting:self.cache.me_waiting});
         self.marks.state.update(dt,pawn.as_ref(),arrival_life);
@@ -1162,15 +1180,29 @@ impl Runtime {
             match request {
                 Request::Spawn {slot,class,location,rotation}=>{
                     if let Some(old)=self.marks.active.remove(&slot) {renderer.remove_effect(old);}
-                    let asset=self.effects.assets.entry(class.to_owned()).or_insert_with(||self.client.emitter_class(class).map(|emitter|killer_assets::scene::emitters::effect_asset(&mut self.client,&emitter,&self.options)));
-                    let Some(asset)=asset.as_ref() else {continue;};
-                    let id=renderer.add_effect(asset,&mut BankSource {bank:&mut self.effects.bank,catalog:self.client.catalog()});
+                    self.marks.waiting.insert(slot,Mark {class,location,rotation,since:Instant::now()});
+                }
+                Request::Remove(slot)=>{
+                    self.marks.waiting.remove(&slot);
+                    if let Some(id)=self.marks.active.remove(&slot) {renderer.remove_effect(id);}
+                }
+                Request::Release {slot,life}=>{
+                    self.marks.waiting.remove(&slot);
+                    if let Some(id)=self.marks.active.remove(&slot) {self.marks.loose.push((id,life));}
+                }
+            }
+        }
+        for (slot,mark) in std::mem::take(&mut self.marks.waiting) {
+            if self.effects.too_late(&mut self.client,mark.class,mark.since) {continue;}
+            match self.effects.library.start(renderer,&mut self.client,&self.options,mark.class,|_|{}) {
+                Poll::Pending=>{self.marks.waiting.insert(slot,mark);}
+                Poll::Ready(None)=>{}
+                Poll::Ready(Some(id))=>{
+                    let location=mark.location;
                     let zone=self.neighbours.zone_at(location).unwrap_or_else(||{let zone=self.level.bsp_tree.zone_at(location.to_array());if usize::from(zone)<self.zones {zone}else{0}});
-                    renderer.place_effect(id,EffectPlacement {location,rotation,zone,visible:true});
+                    renderer.place_effect(id,EffectPlacement {location,rotation:mark.rotation,zone,visible:true});
                     self.marks.active.insert(slot,id);
                 }
-                Request::Remove(slot)=>{if let Some(id)=self.marks.active.remove(&slot) {renderer.remove_effect(id);}}
-                Request::Release {slot,life}=>{if let Some(id)=self.marks.active.remove(&slot) {self.marks.loose.push((id,life));}}
             }
         }
         self.marks.active.retain(|_,id|{let finished=renderer.effect_finished(*id);if finished {renderer.remove_effect(*id);}!finished});

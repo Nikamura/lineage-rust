@@ -1,12 +1,49 @@
-use crate::characters::{self, AppearanceKey, CharacterCache, TransientSpawn};
-use killer_assets::{projectile::Projectile, characters::CharacterMesh, client::Client, options::ClientOptions, pawn::PawnEffect, scene::emitters::EmitterAsset, textures::{BankSource, TextureBank}};
+use crate::background::Background;
+use crate::characters::{self, ArrowModel, ArrowSpawn, AppearanceKey, CharacterCache, TransientSpawn, WorldSpawn};
+use crate::effect_library::{EffectLibrary, PROJECTILE_DEFAULT_ACC_SPEED};
+use killer_assets::{projectile::Projectile, characters::CharacterMesh, client::Client, options::ClientOptions, pawn::PawnEffect, textures::{BankSource, TextureBank}};
+use killer_platform::deferred_io::Ticket;
+use killer_platform::time::Instant;
 use killer_render::renderer::{Renderer, EffectId, EffectPlacement};
 use killer_render::skinned::{CharacterId, CharacterInstance};
 use killer_world::World;
+use killer_world::enter_event::EnterEffect;
 use std::collections::HashMap;
+use std::task::Poll;
+use std::time::Duration;
+
+/// How late an effect may start when its files were not there in time. One that comes later belongs to a spell that is
+/// over. An effect that lasts starts whenever it can.
+const LATEST_START: Duration = Duration::from_secs(1);
+
+/// What still waits for the files of its effect, and since when.
+struct Waiting<T>(Vec<(T, Instant)>);
+
+impl<T> Default for Waiting<T> {
+    fn default() -> Self {
+        Self(Vec::new())
+    }
+}
+
+impl<T> Waiting<T> {
+    /// Everything that wants to start in this frame. What still has to wait goes back into the list.
+    fn take_with(&mut self, fresh: impl IntoIterator<Item = T>) -> Vec<(T, Instant)> {
+        let now = Instant::now();
+        let mut all = std::mem::take(&mut self.0);
+        all.extend(fresh.into_iter().map(|spawn| (spawn, now)));
+        all
+    }
+}
 
 #[derive(Default)]
 pub struct Effects {
+    pub library: EffectLibrary,
+    waiting: Waiting<TransientSpawn>,
+    waiting_camera: Waiting<String>,
+    waiting_world: Waiting<WorldSpawn>,
+    waiting_enter: Waiting<EnterEffect>,
+    waiting_arrows: Vec<ArrowSpawn>,
+    waiting_firecrackers: Vec<i32>,
     weapons: HashMap<(i32, usize), (AppearanceKey, EffectId)>,
     active: HashMap<u64, EffectId>,
     spawned: HashMap<u64, TransientSpawn>,
@@ -14,24 +51,20 @@ pub struct Effects {
     loose: Vec<EffectId>,
     camera: Vec<EffectId>,
     viewer: Option<(glam::Vec3, [i32; 3], u8)>,
-    pub assets: HashMap<String, Option<EmitterAsset>>,
-    trailer: HashMap<String, killer_assets::client::TrailerClass>,
-    flying: HashMap<String, bool>,
     flights: Vec<Flight>,
-    arrow_meshes: HashMap<i32, Option<ArrowMesh>>,
+    arrow_meshes: Background<ArrowModel, ArrowMesh>,
     arrow_bank: TextureBank,
     arrows: Vec<ArrowFlight>,
     firecrackers: Vec<Firecracker>,
     enter_events: Vec<EffectId>,
     quest_arrow: Option<EffectId>,
-    pub bank: TextureBank,
 }
 
 pub const BANK_TRIM_BYTES: usize = 128 * 1024 * 1024;
 
 impl Effects {
     pub fn trim_banks(&mut self) -> usize {
-        self.bank.trim_over(BANK_TRIM_BYTES) + self.arrow_bank.trim_over(BANK_TRIM_BYTES)
+        self.library.trim_over(BANK_TRIM_BYTES) + self.arrow_bank.trim_over(BANK_TRIM_BYTES)
     }
 }
 
@@ -88,7 +121,7 @@ struct ArrowMesh {
 }
 
 struct ArrowFlight {
-    item: i32,
+    model: ArrowModel,
     projectile: Projectile,
     attacker: i32,
     light: bool,
@@ -101,14 +134,27 @@ struct ArrowFlight {
     curvature: i32,
 }
 
-pub(crate) const PROJECTILE_BASE: &str = "Engine.NProjectile";
-const PROJECTILE_DEFAULT_ACC_SPEED: f32 = 10.0;
 /// The drain orbs: spawned on the victim with the caster as owner, so they fly back to the caster.
 const MOVER_PROJECTILES: [&str; 3] = ["LineageEffect.m_u003_b", "LineageEffect.s_u019_c", "LineageEffect.s_u020_c"];
 
+/// How a projectile looks. It flies and hits the same while the files of its effect are on their way.
+enum Look {
+    Waiting { class: String, modifiers: characters::EffectModifiers },
+    Shown(EffectId),
+}
+
+impl Look {
+    fn shown(&self) -> Option<EffectId> {
+        match self {
+            Look::Waiting { .. } => None,
+            Look::Shown(effect) => Some(*effect),
+        }
+    }
+}
+
 struct Flight {
     projectile: Projectile,
-    effect: EffectId,
+    look: Look,
     shot: crate::characters::ProjectileSpawn,
     target: i32,
     explodes: bool,
@@ -134,7 +180,7 @@ impl Effects {
             .iter()
             .filter(|flight| flight.launched)
             .filter_map(|flight| {
-                let Some(Some(arrow)) = self.arrow_meshes.get(&flight.item) else { return None };
+                let arrow = self.arrow_meshes.held(&flight.model)?;
                 let position = flight.projectile.location;
                 let world = killer_assets::collision::transform::actor(
                     ue2_level::Placement { location: position.to_array(), rotation: flight.projectile.rotation },
@@ -166,38 +212,23 @@ impl Effects {
     }
 
     fn spawn_arrows(&mut self, renderer: &mut Renderer, cache: &mut CharacterCache, client: &mut Client) {
-        let spawns = cache.take_arrow_spawns();
+        let Self { arrow_meshes, arrow_bank, .. } = self;
+        arrow_meshes.poll(|model| read_arrow(client, renderer, arrow_bank, model));
+        let mut spawns = std::mem::take(&mut self.waiting_arrows);
+        spawns.extend(cache.take_arrow_spawns());
         if spawns.is_empty() {
             return;
         }
-        for spawn in &spawns {
-            let Some(model) = &spawn.model else {
-                log::warn!("flecha de {}: sem modelo do item", spawn.attacker);
-                continue;
-            };
-            if !self.arrow_meshes.contains_key(&model.item) {
-                let part = killer_assets::pawn::Part::new(&model.mesh, model.texture.iter().cloned().collect());
-                let loaded = killer_assets::characters::load_part(client, &part).map(|mesh| {
-                    let id = renderer.upload_character(&mesh, &mut BankSource { bank: &mut self.arrow_bank, catalog: client.catalog() });
-                    ArrowMesh { id, mesh }
-                });
-                log::info!("flecha item {:#x}: malha {} textura {:?} carregada={}", model.item, model.mesh, model.texture, loaded.is_some());
-                self.arrow_meshes.insert(model.item, loaded);
-            }
-        }
-        let acc_speed = client
-            .class_float_defaults(ARROW_CLASS, &["AccSpeed"])
-            .ok()
-            .and_then(|defaults| defaults.get("AccSpeed").copied())
-            .unwrap_or(PROJECTILE_DEFAULT_ACC_SPEED);
-        let directional = client
-            .class_boolean_defaults(ARROW_CLASS, &["bDirectional"])
-            .ok()
-            .and_then(|defaults| defaults.get("bDirectional").copied())
-            .unwrap_or(false);
+        let Poll::Ready(class) = self.library.class(client, ARROW_CLASS) else {
+            self.waiting_arrows = spawns;
+            return;
+        };
+        let (acc_speed, directional) = class.map_or((PROJECTILE_DEFAULT_ACC_SPEED, false), |class| (class.acc_speed, class.directional));
         for spawn in spawns {
-            let item = spawn.model.as_ref().map(|model| model.item);
-            if !item.is_some_and(|item| matches!(self.arrow_meshes.get(&item), Some(Some(_)))) {
+            let Self { arrow_meshes, arrow_bank, .. } = self;
+            let mesh = spawn.model.as_ref().map(|model| arrow_meshes.get(model, |model| read_arrow(client, renderer, arrow_bank, model)).map(|mesh| mesh.is_some()));
+            let (Some(model), Some(Poll::Pending | Poll::Ready(true))) = (spawn.model, mesh) else {
+                log::warn!("flecha de {}: sem modelo do item", spawn.attacker);
                 for effect in spawn.effects {
                     cache.push_world_spawn(effect);
                 }
@@ -206,9 +237,9 @@ impl Effects {
                     cache.attacked(spawn.victim);
                 }
                 continue;
-            }
+            };
             self.arrows.push(ArrowFlight {
-                item: item.unwrap_or_default(),
+                model,
                 projectile: Projectile::new(spawn.start, [0; 3], acc_speed, directional),
                 attacker: spawn.attacker,
                 light: spawn.light,
@@ -277,8 +308,11 @@ impl Effects {
         self.fly_arrows(cache, world, dt);
         let mut arrivals = Vec::new();
         self.flights.retain_mut(|flight| {
+            let shown = flight.look.shown();
             let Some(point) = target_point(cache, world, flight.target) else {
-                renderer.remove_effect(flight.effect);
+                if let Some(effect) = shown {
+                    renderer.remove_effect(effect);
+                }
                 return false;
             };
             if !flight.launched {
@@ -286,36 +320,33 @@ impl Effects {
                 flight.launched = true;
             }
             let hit = flight.projectile.tick(dt, point);
-            renderer.place_effect(
-                flight.effect,
-                EffectPlacement { location: flight.projectile.location, rotation: flight.projectile.rotation, zone: flight.zone, visible: true },
-            );
+            if let Some(effect) = shown {
+                renderer.place_effect(
+                    effect,
+                    EffectPlacement { location: flight.projectile.location, rotation: flight.projectile.rotation, zone: flight.zone, visible: true },
+                );
+            }
             if let Some(hit) = &hit
                 && flight.explodes
             {
                 arrivals.push(crate::characters::Arrival { shot: flight.shot.clone(), location: flight.projectile.location, rotation: flight.projectile.rotation, normal: hit.normal });
             }
-            if hit.is_some() || renderer.effect_finished(flight.effect) {
-                renderer.remove_effect(flight.effect);
-                return false;
+            if hit.is_none() && shown.is_none_or(|effect| !renderer.effect_finished(effect)) {
+                return true;
             }
-            true
+            if let Some(effect) = shown {
+                renderer.remove_effect(effect);
+            }
+            false
         });
         for arrival in arrivals {
             cache.push_arrival(arrival);
         }
     }
 
-    fn firecracker_asset(&mut self, client: &mut Client, options: &ClientOptions, class: &str) -> Option<EmitterAsset> {
-        self.assets
-            .entry(class.to_owned())
-            .or_insert_with(|| client.emitter_class(class).map(|emitter| killer_assets::scene::emitters::effect_asset(client, &emitter, options)))
-            .clone()
-    }
-
     pub fn firecrackers(&mut self, renderer: &mut Renderer, cache: &mut CharacterCache, client: &mut Client, world: &mut World, options: &ClientOptions, dt: f32) {
         self.start_firecrackers(cache, client, world, options);
-        self.launch_firecrackers(renderer, cache, client, world, dt);
+        self.launch_firecrackers(renderer, cache, client, world, options, dt);
     }
 
     pub fn enter_events(&mut self, renderer: &mut Renderer, client: &mut Client, world: &mut World, options: &ClientOptions) {
@@ -326,28 +357,42 @@ impl Effects {
             }
             !finished
         });
-        for spawn in world.effects.take_enter_effects() {
-            let Some(mut asset) = self.firecracker_asset(client, options, &spawn.class) else { continue };
-            killer_assets::weapon_effects::set_size_scale(&mut asset.definition, spawn.scale);
-            let id = renderer.add_effect(&asset, &mut killer_assets::textures::BankSource { bank: &mut self.bank, catalog: client.catalog() });
-            renderer.place_effect(id, EffectPlacement { location: glam::Vec3::from(spawn.location), rotation: [0, spawn.yaw, 0], zone: 0, visible: true });
-            self.enter_events.push(id);
-        }
-    }
-
-    fn start_firecrackers(&mut self, cache: &mut CharacterCache, client: &mut Client, world: &mut World, options: &ClientOptions) {
-        for owner in world.effects.take_firecrackers() {
-            let classes = (0..4).all(|i| {
-                self.firecracker_asset(client, options, &format!("{FIRECRACKER_SEED}{i}")).is_some()
-                    && self.firecracker_asset(client, options, &format!("{FIRECRACKER_BOOM}{i}")).is_some()
-            });
-            if classes && world.entity(owner).is_some() {
-                self.firecrackers.push(Firecracker::new(owner, || cache.crt_rand()));
+        for (spawn, since) in self.waiting_enter.take_with(world.effects.take_enter_effects()) {
+            if self.too_late(client, &spawn.class, since) {
+                continue;
+            }
+            match self.library.start(renderer, client, options, &spawn.class, |definition| killer_assets::weapon_effects::set_size_scale(definition, spawn.scale)) {
+                Poll::Pending => self.waiting_enter.0.push((spawn, since)),
+                Poll::Ready(None) => {}
+                Poll::Ready(Some(id)) => {
+                    renderer.place_effect(id, EffectPlacement { location: glam::Vec3::from(spawn.location), rotation: [0, spawn.yaw, 0], zone: 0, visible: true });
+                    self.enter_events.push(id);
+                }
             }
         }
     }
 
-    fn launch_firecrackers(&mut self, renderer: &mut Renderer, cache: &mut CharacterCache, client: &mut Client, world: &World, dt: f32) {
+    fn start_firecrackers(&mut self, cache: &mut CharacterCache, client: &mut Client, world: &mut World, options: &ClientOptions) {
+        let mut owners = std::mem::take(&mut self.waiting_firecrackers);
+        owners.extend(world.effects.take_firecrackers());
+        owners.retain(|owner| world.entity(*owner).is_some());
+        if owners.is_empty() {
+            return;
+        }
+        // Every rocket has to be there before the first one flies.
+        let rockets: Vec<Poll<bool>> = [FIRECRACKER_SEED, FIRECRACKER_BOOM]
+            .iter()
+            .flat_map(|class| (0..4).map(move |i| format!("{class}{i}")))
+            .map(|class| self.library.asset(client, options, &class).map(|asset| asset.is_some()))
+            .collect();
+        if rockets.contains(&Poll::Pending) {
+            self.waiting_firecrackers = owners;
+        } else if rockets.iter().all(|rocket| *rocket == Poll::Ready(true)) {
+            self.firecrackers.extend(owners.into_iter().map(|owner| Firecracker::new(owner, || cache.crt_rand())));
+        }
+    }
+
+    fn launch_firecrackers(&mut self, renderer: &mut Renderer, cache: &mut CharacterCache, client: &mut Client, world: &World, options: &ClientOptions, dt: f32) {
         let mut firecrackers = std::mem::take(&mut self.firecrackers);
         firecrackers.retain_mut(|show| {
             let Some(owner) = world.me.as_ref().filter(|me| me.object_id == show.owner).or_else(|| world.entity(show.owner)) else {
@@ -363,11 +408,14 @@ impl Effects {
                 match rocket.effect {
                     None if show.elapsed >= rocket.start => {
                         let position = origin + rocket.offset;
-                        let Some(asset) = self.assets.get(&format!("{FIRECRACKER_SEED}{}", rocket.class)).cloned().flatten() else {
-                            rocket.done = true;
-                            continue;
+                        let id = match self.library.start(renderer, client, options, &format!("{FIRECRACKER_SEED}{}", rocket.class), |_| {}) {
+                            Poll::Pending => continue,
+                            Poll::Ready(None) => {
+                                rocket.done = true;
+                                continue;
+                            }
+                            Poll::Ready(Some(id)) => id,
                         };
-                        let id = renderer.add_effect(&asset, &mut killer_assets::textures::BankSource { bank: &mut self.bank, catalog: client.catalog() });
                         let yaw = cache.crt_rand() & 0xffff;
                         rocket.yaw = yaw;
                         rocket.rise_from = position.z + height;
@@ -384,8 +432,7 @@ impl Effects {
                             renderer.place_effect(id, EffectPlacement { location: glam::Vec3::new(position.x, position.y, rocket.z), rotation: [0, rocket.yaw, 0], zone: 0, visible: true });
                         } else {
                             renderer.remove_effect(id);
-                            if let Some(asset) = self.assets.get(&format!("{FIRECRACKER_BOOM}{}", rocket.class)).cloned().flatten() {
-                                let boom = renderer.add_effect(&asset, &mut killer_assets::textures::BankSource { bank: &mut self.bank, catalog: client.catalog() });
+                            if let Poll::Ready(Some(boom)) = self.library.start(renderer, client, options, &format!("{FIRECRACKER_BOOM}{}", rocket.class), |_| {}) {
                                 renderer.place_effect(boom, EffectPlacement { location: glam::Vec3::new(position.x, position.y, rocket.z), rotation: [0, 0, 0], zone: 0, visible: true });
                                 self.loose.push(boom);
                             }
@@ -400,7 +447,13 @@ impl Effects {
         self.firecrackers = firecrackers;
     }
 
+    /// Whether an effect that was asked for at `since` has to be left out.
+    pub fn too_late(&mut self, client: &mut Client, class: &str, since: Instant) -> bool {
+        since.elapsed() > LATEST_START && matches!(self.library.class(client, class), Poll::Ready(Some(class)) if !class.lasting)
+    }
+
     pub fn sync(&mut self, renderer: &mut Renderer, cache: &mut CharacterCache, client: &mut Client, world: &World, options: &ClientOptions) {
+        self.library.poll(client, options);
         self.spawn_arrows(renderer, cache, client);
         sync_weapon_effects(renderer, cache, &mut self.weapons, client, world);
         sync_transients(renderer, cache, self, client, world, options);
@@ -417,8 +470,7 @@ impl Effects {
         match step {
             Frame::Idle => {}
             Frame::Spawn { location } => {
-                if let Some(asset) = self.firecracker_asset(client, options, ARROW_CLASS) {
-                    let id = renderer.add_effect(&asset, &mut BankSource { bank: &mut self.bank, catalog: client.catalog() });
+                if let Poll::Ready(Some(id)) = self.library.start(renderer, client, options, ARROW_CLASS, |_| {}) {
                     renderer.place_effect(id, EffectPlacement { location, rotation: [0; 3], zone, visible: true });
                     self.quest_arrow = Some(id);
                 }
@@ -435,7 +487,7 @@ impl Effects {
                 if let Some(id) = self.quest_arrow.take() {
                     renderer.remove_effect(id);
                 }
-                let same_rotation = self.trailer.entry(ARRIVAL_CLASS.to_owned()).or_insert_with(|| client.trailer_class(ARRIVAL_CLASS).unwrap_or_default()).same_rotation;
+                let same_rotation = matches!(self.library.class(client, ARRIVAL_CLASS), Poll::Ready(Some(class)) if class.trailer.same_rotation);
                 cache.push_world_spawn(characters::WorldSpawn {
                     class: ARRIVAL_CLASS.to_owned(),
                     location: burst,
@@ -455,7 +507,7 @@ impl Effects {
     }
 
     pub fn clear(&mut self, renderer: &mut Renderer) {
-        for flight in self.flights.drain(..) {renderer.remove_effect(flight.effect);}
+        for effect in self.flights.drain(..).filter_map(|flight| flight.look.shown()) {renderer.remove_effect(effect);}
         self.arrows.clear();
         for id in self.camera.drain(..) {renderer.remove_effect(id);}
         for (_, (_, id)) in self.weapons.drain() {renderer.remove_effect(id);}
@@ -466,10 +518,15 @@ impl Effects {
             }
         }
         self.spawned.clear();
+        self.respawn.extend(self.waiting.0.drain(..).map(|(spawn, _)| spawn));
+        self.waiting_camera.0.clear();
+        self.waiting_world.0.clear();
+        self.waiting_enter.0.clear();
+        self.waiting_arrows.clear();
+        self.waiting_firecrackers.clear();
         for id in self.loose.drain(..) {renderer.remove_effect(id);}
         if let Some(id) = self.quest_arrow.take() {renderer.remove_effect(id);}
-        self.assets.clear();
-        self.bank=TextureBank::new();
+        self.library.clear();
     }
 }
 
@@ -517,6 +574,21 @@ fn sync_weapon_effects(renderer: &mut Renderer, cache: &mut CharacterCache, acti
     });
 }
 
+fn read_arrow(client: &mut Client, renderer: &mut Renderer, bank: &mut TextureBank, model: &ArrowModel) -> Result<Option<ArrowMesh>, Ticket> {
+    let part = killer_assets::pawn::Part::new(&model.mesh, model.texture.iter().cloned().collect());
+    let mut read = TextureBank::new();
+    let mesh = client.attempt(|client| {
+        let mesh = killer_assets::characters::load_part(client, &part)?;
+        for path in mesh.sections.iter().flat_map(|section| section.material.texture_paths()) {
+            read.texture(client.catalog(), path);
+        }
+        Some(mesh)
+    })?;
+    bank.absorb(read);
+    log::info!("flecha item {:#x}: malha {} textura {:?} carregada={}", model.item, model.mesh, model.texture, mesh.is_some());
+    Ok(mesh.map(|mesh| ArrowMesh { id: renderer.upload_character(&mesh, &mut BankSource { bank, catalog: client.catalog() }), mesh }))
+}
+
 /// A skill on its own caster plans a projectile with nowhere to fly; its class never ends by itself.
 fn stranded(flying_class: bool, has_flight: bool) -> bool {
     flying_class && !has_flight
@@ -525,21 +597,31 @@ fn stranded(flying_class: bool, has_flight: bool) -> bool {
 fn sync_transients(renderer: &mut Renderer, cache: &mut CharacterCache, transients: &mut Effects, client: &mut Client, world: &World, options: &ClientOptions) {
     let exists = |object_id: i32| world.me.iter().any(|me| me.object_id == object_id) || world.entities.contains_key(&object_id);
     let respawn: Vec<TransientSpawn> = transients.respawn.drain(..).filter(|spawn| cache.transient_alive(spawn.handle, exists)).collect();
-    for spawn in respawn.into_iter().chain(cache.take_transient_spawns()) {
-        let loaded = transients.assets.entry(spawn.class.clone()).or_insert_with(|| {
-            client.emitter_class(&spawn.class).map(|emitter| killer_assets::scene::emitters::effect_asset(client, &emitter, options))
-        });
-        let Some(mut asset) = loaded.clone() else {
+    for (spawn, since) in transients.waiting.take_with(respawn.into_iter().chain(cache.take_transient_spawns())) {
+        // The status it belongs to may have ended in the meantime.
+        if !cache.transient_alive(spawn.handle, exists) || transients.too_late(client, &spawn.class, since) {
             cache.forget_transient(spawn.handle);
             continue;
-        };
-        spawn.modifiers.apply(&mut asset.definition);
-        if let Some(velocity) = spawn.stick_velocity {
-            for sprite in asset.definition.sprites.iter_mut().take(2) {
-                sprite.start_velocity[0] = [velocity, velocity];
-            }
         }
-        let id = renderer.add_effect(&asset, &mut BankSource { bank: &mut transients.bank, catalog: client.catalog() });
+        let started = transients.library.start(renderer, client, options, &spawn.class, |definition| {
+            spawn.modifiers.apply(definition);
+            if let Some(velocity) = spawn.stick_velocity {
+                for sprite in definition.sprites.iter_mut().take(2) {
+                    sprite.start_velocity[0] = [velocity, velocity];
+                }
+            }
+        });
+        let id = match started {
+            Poll::Pending => {
+                transients.waiting.0.push((spawn, since));
+                continue;
+            }
+            Poll::Ready(None) => {
+                cache.forget_transient(spawn.handle);
+                continue;
+            }
+            Poll::Ready(Some(id)) => id,
+        };
         if let Some(rate) = spawn.modifiers.speed_rate {
             renderer.set_effect_speed_rate(id, rate);
         }
@@ -549,13 +631,14 @@ fn sync_transients(renderer: &mut Renderer, cache: &mut CharacterCache, transien
         transients.active.insert(spawn.handle, id);
         transients.spawned.insert(spawn.handle, spawn);
     }
-    for class in cache.take_camera_effects() {
-        let loaded = transients.assets.entry(class.clone()).or_insert_with(|| {
-            client.emitter_class(&class).map(|emitter| killer_assets::scene::emitters::effect_asset(client, &emitter, options))
-        });
-        let Some(asset) = loaded.clone() else { continue };
-        let id = renderer.add_effect(&asset, &mut BankSource { bank: &mut transients.bank, catalog: client.catalog() });
-        transients.camera.push(id);
+    for (class, since) in transients.waiting_camera.take_with(cache.take_camera_effects()) {
+        if transients.too_late(client, &class, since) {
+            continue;
+        }
+        match transients.library.start(renderer, client, options, &class, |_| {}) {
+            Poll::Pending => transients.waiting_camera.0.push((class, since)),
+            Poll::Ready(id) => transients.camera.extend(id),
+        }
     }
     if let Some((eye, rotation, zone)) = transients.viewer {
         transients.camera.retain(|id| {
@@ -567,40 +650,26 @@ fn sync_transients(renderer: &mut Renderer, cache: &mut CharacterCache, transien
             true
         });
     }
-    for spawn in cache.take_world_spawns() {
-        let loaded = transients.assets.entry(spawn.class.clone()).or_insert_with(|| {
-            client.emitter_class(&spawn.class).map(|emitter| killer_assets::scene::emitters::effect_asset(client, &emitter, options))
-        });
-        let Some(mut asset) = loaded.clone() else { continue };
-        let flying = *transients.flying.entry(spawn.class.clone()).or_insert_with(|| client.class_is_a(&spawn.class, PROJECTILE_BASE).unwrap_or(false));
-        if stranded(flying, spawn.projectile.is_some()) {
+    for (mut spawn, since) in transients.waiting_world.take_with(cache.take_world_spawns()) {
+        let class = match transients.library.class(client, &spawn.class) {
+            Poll::Pending => {
+                transients.waiting_world.0.push((spawn, since));
+                continue;
+            }
+            Poll::Ready(None) => continue,
+            Poll::Ready(Some(class)) => class,
+        };
+        if stranded(class.flying, spawn.projectile.is_some()) {
             log::debug!("projectile {} has no target to fly to, not spawned", spawn.class);
             continue;
         }
-        if let Some(shot) = spawn.projectile
-            && (shot.flying_time.is_some() || flying)
-        {
-            spawn.modifiers.apply(&mut asset.definition);
-            let id = renderer.add_effect(&asset, &mut BankSource { bank: &mut transients.bank, catalog: client.catalog() });
-            if let Some(rate) = spawn.modifiers.speed_rate {
-                renderer.set_effect_speed_rate(id, rate);
-            }
-            let acc_speed = client
-                .class_float_defaults(&spawn.class, &["AccSpeed"])
-                .ok()
-                .and_then(|defaults| defaults.get("AccSpeed").copied())
-                .unwrap_or(PROJECTILE_DEFAULT_ACC_SPEED);
-            let directional = client
-                .class_boolean_defaults(&spawn.class, &["bDirectional"])
-                .ok()
-                .and_then(|defaults| defaults.get("bDirectional").copied())
-                .unwrap_or(false);
+        if let Some(shot) = spawn.projectile.take_if(|shot| shot.flying_time.is_some() || class.flying) {
             let (target, explodes) = flight_course(&spawn.class, &shot);
-            let mut projectile = Projectile::new(spawn.location, spawn.rotation, acc_speed, directional);
+            let mut projectile = Projectile::new(spawn.location, spawn.rotation, class.acc_speed, class.directional);
             projectile.flying_time = shot.flying_time;
             transients.flights.push(Flight {
                 projectile,
-                effect: id,
+                look: Look::Waiting { class: spawn.class, modifiers: spawn.modifiers },
                 shot,
                 target,
                 explodes,
@@ -609,7 +678,7 @@ fn sync_transients(renderer: &mut Renderer, cache: &mut CharacterCache, transien
             });
             continue;
         }
-        let mut trailer = *transients.trailer.entry(spawn.class.clone()).or_insert_with(|| client.trailer_class(&spawn.class).unwrap_or_default());
+        let mut trailer = class.trailer;
         cache.note_trailer_class(&spawn.class, trailer);
         if let Some((physics, pre_pivot, same_rotation)) = spawn.trailer_physics {
             trailer.physics = physics;
@@ -625,8 +694,17 @@ fn sync_transients(renderer: &mut Renderer, cache: &mut CharacterCache, transien
             Some(owner) if owner.relative => continue,
             _ => None,
         };
-        spawn.modifiers.apply(&mut asset.definition);
-        let id = renderer.add_effect(&asset, &mut BankSource { bank: &mut transients.bank, catalog: client.catalog() });
+        if transients.too_late(client, &spawn.class, since) {
+            continue;
+        }
+        let id = match transients.library.start(renderer, client, options, &spawn.class, |definition| spawn.modifiers.apply(definition)) {
+            Poll::Pending => {
+                transients.waiting_world.0.push((spawn, since));
+                continue;
+            }
+            Poll::Ready(None) => continue,
+            Poll::Ready(Some(id)) => id,
+        };
         if let Some(rate) = spawn.modifiers.speed_rate {
             renderer.set_effect_speed_rate(id, rate);
         }
@@ -639,6 +717,14 @@ fn sync_transients(renderer: &mut Renderer, cache: &mut CharacterCache, transien
         }
         renderer.place_effect(id, EffectPlacement { location: spawn.location, rotation: spawn.rotation, zone: spawn.zone, visible: true });
         transients.loose.push(id);
+    }
+    for flight in &mut transients.flights {
+        let Look::Waiting { class, modifiers } = &flight.look else { continue };
+        let Poll::Ready(Some(id)) = transients.library.start(renderer, client, options, class, |definition| modifiers.apply(definition)) else { continue };
+        if let Some(rate) = modifiers.speed_rate {
+            renderer.set_effect_speed_rate(id, rate);
+        }
+        flight.look = Look::Shown(id);
     }
     transients.loose.retain(|id| {
         let finished = renderer.effect_finished(*id);
@@ -702,6 +788,123 @@ mod tests {
         assert_eq!((first.start, first.speed, first.ceiling), ((10 % 5) as f32 * 0.4, 217.0, (24 % 15 + 20) as f32 * 4.5));
         assert_eq!((first.offset.x, first.offset.y, first.class), (((31 % 7) * 8 - 24) as f32, ((38 % 7) * 8 - 24) as f32, (45 % 4) as usize));
         assert_eq!(show.rockets.len(), FIRECRACKER_ROCKETS);
+    }
+
+    const FRAME: f32 = 0.05;
+
+    /// The effects of a real client over an empty world with one person, while their pictures are still on their way.
+    struct Stage {
+        client: Client,
+        options: ClientOptions,
+        gpu: killer_render::headless::Headless,
+        cache: CharacterCache,
+        world: World,
+        effects: Effects,
+    }
+
+    impl Stage {
+        fn new() -> Self {
+            use killer_assets::scene::{Scene, ZoneLighting};
+            let root = std::env::var_os("KILLER_CLIENT_DIR").expect("KILLER_CLIENT_DIR");
+            let mut client = Client::open(std::path::Path::new(&root)).unwrap();
+            let options = ClientOptions::load(&mut client).unwrap();
+            let mut gpu = killer_render::headless::Headless::new(16, 16).unwrap();
+            gpu.upload(&Scene { zones: vec![ZoneLighting::default()], ..Default::default() }, &mut BankSource { bank: &mut TextureBank::new(), catalog: client.catalog() });
+            let mut effects = Effects::default();
+            effects.library.offline = true;
+            Self { client, options, gpu, cache: CharacterCache::default(), world: characters::demo_world(glam::Vec3::ZERO, 0, 0), effects }
+        }
+
+        /// Draws a frame and tells how many effects are shown in it.
+        fn frame(&mut self) -> usize {
+            let Self { client, options, gpu, cache, world, effects } = self;
+            effects.sync(gpu.renderer_mut(), cache, client, world, options);
+            let shown = gpu.renderer_mut().effect_count();
+            effects.fly(gpu.renderer_mut(), cache, world, FRAME);
+            shown
+        }
+
+        fn spawn(&mut self, class: &str, projectile: Option<characters::ProjectileSpawn>) {
+            let location = if projectile.is_some() { glam::Vec3::X * 900.0 } else { glam::Vec3::ZERO };
+            self.cache.push_world_spawn(WorldSpawn { class: class.into(), location, rotation: [0; 3], zone: 0, modifiers: Default::default(), owner: None, projectile, trailer_physics: None });
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn a_projectile_hits_at_the_same_moment_with_or_without_its_picture() {
+        let shown_in_each_frame = |arrives: usize| -> Vec<usize> {
+            let mut stage = Stage::new();
+            let me = stage.world.me.as_ref().unwrap().object_id;
+            stage.spawn("LineageEffect.el_wind_strike_fl", Some(characters::ProjectileSpawn { target: me, caster: me + 1, skill_id: 1177, level: 1, area: Vec::new(), flying_time: None }));
+            let mut shown = Vec::new();
+            loop {
+                stage.effects.library.offline = shown.len() < arrives;
+                shown.push(stage.frame());
+                if stage.effects.flights.is_empty() {
+                    assert_eq!(stage.gpu.renderer_mut().effect_count(), 0);
+                    return shown;
+                }
+                assert!(shown.len() < 200, "it never hits");
+            }
+        };
+        let seen = shown_in_each_frame(0);
+        assert!(seen.len() > 6 && seen.iter().all(|&shown| shown == 1), "{seen:?}");
+        let late = shown_in_each_frame(4);
+        assert_eq!(late, [vec![0; 4], vec![1; seen.len() - 4]].concat());
+        assert_eq!(shown_in_each_frame(usize::MAX), vec![0; seen.len()]);
+    }
+
+    #[test]
+    #[ignore]
+    fn a_burst_that_comes_too_late_is_left_out_and_a_lasting_effect_is_not() {
+        let mut stage = Stage::new();
+        let (burst, lasting) = ("LineageEffect.el_wind_strike_ca", "LineageEffect.e_u093_a");
+        for class in [burst, lasting] {
+            stage.spawn(class, None);
+        }
+        assert_eq!((stage.frame(), stage.effects.waiting_world.0.len()), (0, 2));
+        for (_, since) in &mut stage.effects.waiting_world.0 {
+            *since -= LATEST_START + Duration::from_millis(1);
+        }
+        stage.effects.library.offline = false;
+        assert_eq!((stage.frame(), stage.effects.waiting_world.0.len()), (1, 0));
+        assert!(stage.effects.library.asset(&mut stage.client, &stage.options, burst).is_ready(), "there for the next time");
+        stage.effects.library.offline = true;
+        stage.effects.library.clear();
+        stage.spawn(burst, None);
+        assert_eq!(stage.frame(), 1);
+        stage.effects.library.offline = false;
+        assert_eq!(stage.frame(), 2, "in time");
+    }
+
+    #[test]
+    #[ignore]
+    fn a_status_effect_waits_as_long_as_the_status_and_its_owner_last() {
+        let mut stage = Stage::new();
+        let me = stage.world.me.clone().unwrap();
+        let key = characters::entity_key(&me).unwrap();
+        let class = "LineageEffect.a_u004_a";
+        let handle = stage.cache.spawn_owner_effect(me.object_id, key, class);
+        assert_eq!((stage.frame(), stage.effects.waiting.0.len()), (0, 1));
+        // Another map tile comes in and everything drawn goes with the old one.
+        stage.effects.clear(stage.gpu.renderer_mut());
+        assert_eq!((stage.frame(), stage.effects.waiting.0.len()), (0, 1));
+        stage.effects.waiting.0[0].1 -= Duration::from_secs(30);
+        stage.effects.library.offline = false;
+        assert_eq!((stage.frame(), stage.effects.active.contains_key(&handle)), (1, true));
+
+        let ended = stage.cache.spawn_owner_effect(me.object_id, key, class);
+        let left = stage.cache.spawn_owner_effect(me.object_id, key, class);
+        stage.effects.clear(stage.gpu.renderer_mut());
+        stage.effects.library.offline = true;
+        assert_eq!((stage.frame(), stage.effects.waiting.0.len()), (0, 3));
+        stage.cache.forget_transient(ended);
+        stage.frame();
+        assert_eq!(stage.effects.waiting.0.iter().map(|(spawn, _)| spawn.handle).collect::<Vec<_>>(), [handle, left]);
+        stage.world.me = None;
+        stage.frame();
+        assert!(stage.effects.waiting.0.is_empty() && !stage.cache.transient_alive(left, |_| true));
     }
 
     #[test]

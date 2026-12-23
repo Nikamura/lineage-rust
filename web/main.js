@@ -202,7 +202,7 @@ async function refreshStale({paths=[],all=false}) {
 
 const megabytes=bytes=>(bytes/1048576).toFixed(0);
 const pathList=list=>Array.isArray(list)?list.filter(path=>typeof path==='string'):[];
-// The files the lobby opens, those of the character screens, and the world's.
+// The files that are opened before the first screen, those of the character screens, of spells and dropped items, and the world's.
 async function preloadLists() {
     const read=async name=>{
         try {
@@ -211,7 +211,7 @@ async function preloadLists() {
         } catch {return null;}
     };
     const [screens,world]=await Promise.all([read('./preload-lobby.json'),read('./preload.json')]);
-    return {lobby:pathList(screens?.lobby),characters:pathList(screens?.characters),world:pathList(world)};
+    return {lobby:pathList(screens?.lobby),characters:pathList(screens?.characters),effects:pathList(screens?.effects),world:pathList(world)};
 }
 
 worker.addEventListener('message', ({ data }) => {
@@ -381,7 +381,7 @@ play.addEventListener('click', async () => {
             discardStale(entries, cache).catch(() => {});
         }
         if (cache && config.backgroundMB) pendingUpgrade=()=>{
-            const first=[new Set(lists.characters),wantedFiles([],localStorage),new Set(lists.world)];
+            const first=[new Set(lists.characters),new Set(lists.effects),wantedFiles([],localStorage),new Set(lists.world)];
             upgrade(files,{cache,first,budgetBytes:(spectator?Math.min(1000,config.backgroundMB):config.backgroundMB)*1048576,send:(name,file)=>worker.postMessage({type:'upgrade',name,file}),progress:p=>{upgraded=p;}})
                 .then(result=>console.info('Background download',JSON.stringify(result)));
         };

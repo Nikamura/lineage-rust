@@ -31,6 +31,7 @@
 "system/actionname-e.dat",
 "system/alaudio.int",
 "system/armorgrp.dat",
+"system/bighead.int",
 "system/castlename-e.dat",
 "system/chargrp.dat",
 "system/classinfo-e.dat",
@@ -51,6 +52,7 @@
 "system/itemname-e.dat",
 "system/l2.ini",
 "system/lineagedeco.u",
+"system/lineageeffect.u",
 "system/lineagemonster.int",
 "system/lineagemonster.u",
 "system/lineagemonster2.int",
@@ -141,12 +143,21 @@
 "music/ns04_f.ogg",
 "music/nt_oren.ogg",
 "sounds/itemsound.uax",
-"system/lineageeffect.u",
 "systextures/cubemaps.utx",
 "systextures/l2font-r.utx",
 "systextures/l2ui.utx",
 "systextures/l2ui_ch3.utx",
 "systextures/lineageweaponstex.utx",
 "systextures/sek.utx"
+],
+"effects": [
+"animations/dropitems.ukx",
+"animations/lineageeffectmeshes.ukx",
+"staticmeshes/fx_m_s.usx",
+"staticmeshes/lineageeffectsstaticmeshes.usx",
+"systextures/dropitemstex.utx",
+"systextures/lineageeffectstextures.utx",
+"systextures/lineageeffectstextures2.utx",
+"textures/fx_m_t.utx"
 ]
 }

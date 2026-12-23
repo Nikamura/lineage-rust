@@ -210,6 +210,12 @@ impl Items {
         }
     }
 
+    /// Whether somebody still wants what was requested for `item_id`.
+    #[cfg(target_arch = "wasm32")]
+    pub fn awaits(&self, item_id: u32) -> bool {
+        self.assets.get(&item_id).is_some_and(|asset| asset.pending)
+    }
+
     pub fn retry_pending(&mut self) {
         for asset in self.assets.values_mut() { asset.pending = false; }
         for instance in self.instances.values_mut() { instance.pending = false; }

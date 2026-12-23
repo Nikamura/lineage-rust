@@ -499,7 +499,7 @@ pub struct ExplosionRoute {
     pub sound: bool,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ArrowModel {
     pub item: i32,
     pub mesh: String,

@@ -14,6 +14,13 @@ pub struct EmitterAsset {
     pub lighting: Option<std::sync::Arc<super::actor_lighting::LightMap>>,
 }
 
+impl EmitterAsset {
+    /// The textures it is drawn with.
+    pub fn texture_paths(&self) -> impl Iterator<Item = &str> {
+        self.parts.iter().flat_map(|part| &part.draws).flat_map(|draw| draw.material.texture_paths())
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct EmitterPart {
     pub vertex_mesh: Option<std::sync::Arc<l2_catalog::VertexAnimated>>,
