@@ -1830,6 +1830,9 @@ fn synchronize_lods<'a>(states: &mut Vec<PartLodState>, parts: impl Iterator<Ite
     }));
 }
 
+/// Whoever is in view and this close gets a body before anybody farther away.
+pub const BESIDE_YOU: f32 = 400.0;
+
 #[derive(Default)]
 pub struct CharacterCache {
     lods: HashMap<i32, Vec<PartLodState>>,
@@ -1837,6 +1840,8 @@ pub struct CharacterCache {
     failed: HashSet<AppearanceKey>,
     loaded: HashMap<AppearanceKey, LoadedCharacter>,
     wanted: Vec<AppearanceKey>,
+    /// How far away the nearest person in view was with each look that isn't loaded, as of the last frame. The player is at 0.
+    missing: HashMap<AppearanceKey, f32>,
     retried: HashSet<AppearanceKey>,
     unknown: HashSet<i32>,
     poses: HashMap<i32, PoseMemory>,
@@ -2248,8 +2253,32 @@ impl CharacterCache {
         }
     }
 
+    fn want_at(&mut self, key: AppearanceKey, distance: f32) {
+        let nearest = self.missing.entry(key).or_insert(distance);
+        *nearest = nearest.min(distance);
+        self.want(key);
+    }
+
+    /// Infinite for a look that nobody in view lacks.
+    pub fn distance(&self, key: AppearanceKey) -> f32 {
+        self.missing.get(&key).copied().unwrap_or(f32::INFINITY)
+    }
+
+    /// The looks of the nearest people first.
     pub fn take_wanted(&mut self, limit: usize) -> Vec<AppearanceKey> {
-        self.wanted.drain(..self.wanted.len().min(limit)).collect()
+        self.take_wanted_within(f32::INFINITY, limit)
+    }
+
+    pub fn nearest_wanted(&self) -> f32 {
+        self.wanted.iter().map(|key| self.distance(*key)).fold(f32::INFINITY, f32::min)
+    }
+
+    pub fn take_wanted_within(&mut self, reach: f32, limit: usize) -> Vec<AppearanceKey> {
+        let mut wanted = std::mem::take(&mut self.wanted);
+        wanted.sort_by(|a, b| self.distance(*a).total_cmp(&self.distance(*b)));
+        let count = wanted.partition_point(|key| self.distance(*key) <= reach).min(limit);
+        self.wanted = wanted.split_off(count);
+        wanted
     }
 
     pub fn insert(&mut self, key: AppearanceKey, character: LoadedCharacter) {
@@ -2334,6 +2363,7 @@ impl CharacterCache {
         self.pending.clear();
         self.failed.clear();
         self.wanted.clear();
+        self.missing.clear();
         self.retried.clear();
         self.unknown.clear();
         self.poses.clear();
@@ -2459,6 +2489,7 @@ pub fn instances_drawn(
     let mut out = Vec::new();
     cache.effect_frames.clear();
     cache.transient_frames.clear();
+    cache.missing.clear();
     let mut shots = Vec::new();
     let mut hits = Vec::new();
     let mut casts = Vec::new();
@@ -2466,7 +2497,7 @@ pub fn instances_drawn(
     let mut pre_shots = Vec::new();
     let mut magic_stops = Vec::new();
     let mut notifies: Vec<(i32, AppearanceKey, killer_world::anim::NotifyKind)> = Vec::new();
-    let mut mount_wants: Vec<AppearanceKey> = Vec::new();
+    let mut mount_wants: Vec<(AppearanceKey, f32)> = Vec::new();
     for entity in world.me.iter_mut().chain(world.entities.values_mut()) {
         let Some(key) = entity_key(entity) else {
             if !matches!(entity.kind, EntityKind::Item { .. }) && cache.unknown_appearance(entity.object_id) {
@@ -2479,6 +2510,7 @@ pub fn instances_drawn(
         }
         let npc = npc_record(tables, &entity.kind);
         let set = anim_section(&entity.kind, npc.map(|n| n.class.as_str())).and_then(|s| tables.anim_names.get(&s));
+        let distance = if me_id == Some(entity.object_id) { 0.0 } else { entity.position.distance(frame.viewer) };
         if !visible(entity.position, (entity.collision_radius + entity.collision_height) * BOUNDS_SCALE) {
             continue;
         }
@@ -2492,13 +2524,13 @@ pub fn instances_drawn(
             _ => (cache.loaded.get_mut(&key), None),
         };
         let Some(character) = rider_slot else {
-            cache.want(key);
+            cache.want_at(key, distance);
             continue;
         };
         if let Some(mount_key) = mount_key
             && mount_slot.is_none()
         {
-            mount_wants.push(mount_key);
+            mount_wants.push((mount_key, distance));
         }
         let animation = character.animation.clone();
         synchronize_lods(cache.lods.entry(entity.object_id).or_default(), character.parts.iter().filter_map(|(_, mesh)| {
@@ -2773,8 +2805,8 @@ pub fn instances_drawn(
             }
         }
     }
-    for key in mount_wants {
-        cache.want(key);
+    for (key, distance) in mount_wants {
+        cache.want_at(key, distance);
     }
     for object_id in magic_stops {
         if let Some(lights) = cache.pawn_lights.get_mut(&object_id) {
@@ -6352,6 +6384,38 @@ mod tests {
         cache.want(npc_key(3));
         assert_eq!(cache.take_wanted(1), [npc_key(1)]);
         assert_eq!(cache.take_wanted(2), [npc_key(2), npc_key(3)]);
+    }
+
+    #[test]
+    fn the_player_and_the_nearest_people_are_asked_for_first() {
+        let tables = empty_tables();
+        let mut cache = CharacterCache::default();
+        let mut world = World::default();
+        let npc = |npc_id: i32| EntityKind::Npc { npc_id, rhand: 0, chest: 0, lhand: 0, attackable: false };
+        let people = [(1, 1, 2000.0), (2, 2, 300.0), (3, 3, 900.0), (4, 4, 100.0), (5, 1, 200.0), (6, 6, -350.0), (7, 7, -500.0)];
+        for (id, npc_id, x) in people {
+            let mut person = entity(npc(npc_id), Vec3::new(x, 0.0, 0.0));
+            person.object_id = id;
+            world.entities.insert(id, person);
+        }
+        let mut me = entity(npc(8), Vec3::ZERO);
+        me.object_id = 8;
+        world.me = Some(me);
+        // The camera looks along x, past the player.
+        let look = |world: &mut World, cache: &mut CharacterCache| {
+            instances(world, cache, &tables, &frame(0.016), |_| 0, |_| Sample::default(), |at, _| at.x >= 0.0);
+        };
+        look(&mut world, &mut cache);
+        assert_eq!(cache.nearest_wanted(), 0.0);
+        assert_eq!(cache.take_wanted_within(0.0, 9), [npc_key(8)]);
+        assert_eq!(cache.take_wanted_within(BESIDE_YOU, 2), [4, 1].map(npc_key), "the look of 1 is also worn 200 units away");
+        assert_eq!(cache.take_wanted_within(BESIDE_YOU, 9), [npc_key(2)]);
+        assert_eq!(cache.nearest_wanted(), 900.0);
+        // Whoever has come closer in the meantime moves up.
+        if let Some(far) = world.entities.get_mut(&3) { far.position.x = 390.0; }
+        look(&mut world, &mut cache);
+        assert_eq!(cache.take_wanted_within(BESIDE_YOU, 9), [npc_key(3)]);
+        assert!(cache.take_wanted(9).is_empty(), "nobody needs 6 and 7 before the camera turns");
     }
 
     #[test]

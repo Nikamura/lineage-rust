@@ -161,7 +161,13 @@ pub fn want_edges(file: &File) {
 pub fn dispatch() {
     let mut wanted = WANTED.with(|wanted| std::mem::take(&mut *wanted.borrow_mut()));
     wanted.retain(|(origin, index)| PENDING.with(|pending| pending.borrow_mut().insert((origin.id(), *index))));
-    wanted.sort_by(|a, b| a.0.id().cmp(&b.0.id()).then(a.1.cmp(&b.1)));
+    // File by file, so that neighbouring pieces come in one answer. What was asked for first goes first.
+    let mut turns = HashMap::new();
+    for (origin, _) in &wanted {
+        let turn = turns.len();
+        turns.entry(origin.id()).or_insert(turn);
+    }
+    wanted.sort_by_key(|(origin, index)| (turns[&origin.id()], *index));
     let mut spans: Vec<(Origin, u64, u64)> = Vec::new();
     for (origin, index) in wanted {
         match spans.last_mut() {
