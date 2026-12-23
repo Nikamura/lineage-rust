@@ -236,6 +236,8 @@ pub fn read_char_info(body: &[u8]) -> Result<CharInfo> {
     // Interlude appends heading, pledge class, pledge type, title colour and cursed weapon level to the C4 tail.
     let tail = 5 * 4;
     if body.len() >= tail {
+        // where C4 has the heading, Interlude has the vehicle
+        info.vehicle_id = info.heading;
         info.heading = s.peek_d_at(body.len() - tail)?;
     }
     // the three ints are class id, max CP and CP here; C4 reads the first as the mount

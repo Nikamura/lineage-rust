@@ -818,9 +818,12 @@ pub const SYSTEM_MESSAGE_TEXT_MAX_CHARS: usize = 0x400 / 2 - 1;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct CharInfo {
+    /// Aboard a vehicle the coordinates are inside it.
     pub x: i32,
     pub y: i32,
     pub z: i32,
+    /// 0 on foot. Chronicle 4 doesn't send it.
+    pub vehicle_id: i32,
     pub heading: i32,
     pub object_id: i32,
     pub name: String,
@@ -951,6 +954,7 @@ pub fn read_char_info(body: &[u8]) -> Result<CharInfo> {
     let fish_z = r.read_d()?;
     let name_color = r.read_d()?;
     Ok(CharInfo {
+        vehicle_id: 0,
         x,
         y,
         z,

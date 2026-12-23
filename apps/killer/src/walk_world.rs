@@ -325,8 +325,9 @@ impl WalkState {
         self.swimming.insert(object_id);
     }
 
+    /// Everybody who may move or fall in this frame. A passenger has no ground below them that we know.
     pub fn snapshot(&self, world: &killer_world::World) -> Vec<(i32, Vec3)> {
-        world.me.iter().chain(world.entities.values().filter(|entity| entity.dest.is_some() || !self.grounded.contains(&entity.object_id) || self.swimming.contains(&entity.object_id))).map(|entity| (entity.object_id, entity.position)).collect()
+        world.me.iter().chain(world.entities.values().filter(|entity| entity.vehicle.is_none()).filter(|entity| entity.dest.is_some() || !self.grounded.contains(&entity.object_id) || self.swimming.contains(&entity.object_id))).map(|entity| (entity.object_id, entity.position)).collect()
     }
 }
 

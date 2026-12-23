@@ -946,6 +946,7 @@ pub fn read_char_info(body: &[u8]) -> Result<(CharInfo, CharInfoExtrasHighFive)>
     let mut equipped = [0i32; VISIBLE_EQUIP_SLOTS];
     equipped.copy_from_slice(&paperdoll_items[..VISIBLE_EQUIP_SLOTS]);
     let info = CharInfo {
+        vehicle_id,
         x,
         y,
         z,

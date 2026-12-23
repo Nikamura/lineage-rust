@@ -117,6 +117,7 @@ pub fn world_of(events: &[SessionEvent]) -> World {
 
 pub fn character(object_id: i32, name: &str, at: [i32; 3]) -> SessionEvent {
     SessionEvent::World(WorldEvent::CharInfo(Box::new(CharInfo {
+        vehicle_id: 0,
         x: at[0],
         y: at[1],
         z: at[2],
