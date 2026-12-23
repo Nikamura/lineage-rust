@@ -4806,8 +4806,7 @@ fn open_uploader<'a>(uploader: &'a mut Option<Client>, root: &Path) -> std::io::
 }
 
 fn option_ini_path(root: &Path) -> PathBuf {
-    let system = root.join("system");
-    killer_assets::client::find_file_by_name(&system, OPTION_INI).unwrap_or_else(|| system.join(OPTION_INI))
+    killer_platform::client_path(root, "system/option.ini")
 }
 
 fn tile_center(tile: &str) -> Option<(f32, f32)> {
@@ -5208,6 +5207,11 @@ mod tests {
         assert_eq!(option_ini_path(&root).file_name().unwrap(), "option.ini");
         std::fs::write(root.join("system/Option.INI"), b"[Video]\n").unwrap();
         assert_eq!(option_ini_path(&root).file_name().unwrap(), "Option.INI");
+        for (name, text) in [("Option.INI", "[Video]\nOther=1\n"), ("option.ini", "[Video]\nMine=1\n"), ("aption.ini", "")] { std::fs::write(root.join("system").join(name), text).unwrap(); }
+        let mut client = Client::open(&root).unwrap();
+        crate::ui_option_config::save(&option_ini_path(&root), &[crate::ui_option_config::ConfigEdit::new("Video", "Saved", "7")]).unwrap();
+        let read = client.read_system_text(OPTION_INI).unwrap();
+        assert!(read.contains("Mine=1") && read.contains("Saved=7"), "{read}");
         std::fs::remove_dir_all(root).unwrap();
     }
 

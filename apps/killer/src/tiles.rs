@@ -64,6 +64,12 @@ pub struct NeighbourSet {
     pub postponed: Vec<(Instant, Job)>,
 }
 
+/// `CheckPurgeLevel` would drop the tile as soon as it arrived: 35000 u from the pawn on either axis.
+fn would_be_purged(tile: TileId, position: Vec3) -> bool {
+    let [cx, cy] = tile.center();
+    (position.x - cx).abs() > killer_assets::tiles::window::PURGE_DISTANCE || (position.y - cy).abs() > killer_assets::tiles::window::PURGE_DISTANCE
+}
+
 /// How long a job waits after the server refused its files.
 #[cfg(any(target_arch = "wasm32", test))]
 const POSTPONED: Duration = Duration::from_secs(10);
@@ -112,7 +118,11 @@ impl NeighbourSet {
             match self.window.pending() {
                 Some(request) => self.progress(request, position),
                 None => {
-                    if let Some(request) = self.window.step(position.x, position.y) {
+                    let now = Instant::now();
+                    let waiting: Vec<TileId> = self.postponed.iter().filter(|(again, _)| now < *again).filter_map(|(_, job)| match job { Job::Load(tile) => Some(*tile), Job::Reseam(_) => None }).collect();
+                    let failed = &self.failed;
+                    let possible = |request: &LoadRequest| request.tiles().iter().all(|tile| !failed.contains(tile) && !waiting.contains(tile) && !would_be_purged(*tile, position));
+                    if let Some(request) = self.window.step_if(position.x, position.y, possible) {
                         self.progress(request, position);
                     }
                 }
@@ -161,7 +171,7 @@ impl NeighbourSet {
 
     fn progress(&mut self, request: LoadRequest, position: Vec3) {
         let now = Instant::now();
-        if request.tiles().iter().any(|tile| self.failed.contains(tile) || self.postponed_until(*tile).is_some_and(|again| now < again) || self.would_be_purged(*tile, position)) {
+        if request.tiles().iter().any(|tile| self.failed.contains(tile) || self.postponed_until(*tile).is_some_and(|again| now < again) || would_be_purged(*tile, position)) {
             self.window.cancel();
             return;
         }
@@ -169,12 +179,6 @@ impl NeighbourSet {
             Some(tile) => self.jobs.push_back(Job::Load(tile)),
             None => self.window.commit(request.direction),
         }
-    }
-
-    /// `CheckPurgeLevel` would drop the tile as soon as it arrived: 35000 u from the pawn on either axis.
-    fn would_be_purged(&self, tile: TileId, position: Vec3) -> bool {
-        let [cx, cy] = tile.center();
-        (position.x - cx).abs() > killer_assets::tiles::window::PURGE_DISTANCE || (position.y - cy).abs() > killer_assets::tiles::window::PURGE_DISTANCE
     }
 
     /// A new main tile is loading: nothing queued for the old window may run any more.
@@ -394,6 +398,29 @@ mod tests {
         assert!(set.jobs.pop_front() == Some(Job::Load(west)));
         set.attach(tile("21_22"), at_west);
         assert!(set.postponed.is_empty());
+    }
+
+    #[test]
+    fn near_a_corner_the_other_neighbour_comes_while_one_is_refused_or_missing() {
+        let main = TileId { x: 22, y: 22 };
+        let [cx, cy] = main.center();
+        let corner = Vec3::new(cx - 9000.0, cy - 9000.0, 0.0);
+        for missing in [false, true] {
+            let mut set = NeighbourSet::new(main, empty_level());
+            set.follow(corner);
+            let west = Job::Load(TileId { x: 21, y: 22 });
+            assert!(set.jobs.pop_front() == Some(west.clone()));
+            if missing { set.window.cancel(); set.failed.insert(TileId { x: 21, y: 22 }); } else { set.postpone(west.clone()); }
+            set.follow(corner);
+            assert!(set.jobs.pop_front() == Some(Job::Load(TileId { x: 22, y: 21 })));
+            set.attach(tile("22_21"), corner);
+            for _ in 0..5 { set.follow(corner); set.jobs.retain(|job| matches!(job, Job::Load(_))); }
+            assert!(set.jobs.is_empty() && set.is_loaded(TileId { x: 22, y: 21 }));
+            if missing { continue; }
+            set.postponed[0].0 = Instant::now();
+            set.follow(corner);
+            assert!(set.jobs.pop_front() == Some(west));
+        }
     }
 
     #[test]

@@ -31,6 +31,17 @@ let gameLoading=false;
 let loadEpoch=0;
 let pendingPackets=[];
 let pendingBytes=0;
+let refusedSince=null;   // When the server first refused a file of the world that is loading.
+const REFUSED="The server can't send a game file right now. The game goes on once it does.";
+const GIVEN_UP="The server still can't send a game file. Log in again to retry, or reload the page.";
+const REFUSED_PAUSE=5000;
+const REFUSED_LIMIT=5*60*1000;
+
+// What the server sends while a world loads waits until the player is there.
+function keepForLater(packet) {
+    if (pendingBytes+packet.byteLength>8*1024*1024) throw new Error(refusedSince!==null?GIVEN_UP:'Incoming queue exceeded while loading');
+    pendingPackets.push(packet);pendingBytes+=packet.byteLength;
+}
 
 function cancelPreparation() {
     loadEpoch++;
@@ -105,8 +116,7 @@ async function watch(name,url) {
                     if (!current()) return;
                     if (done) break;
                     if (loading) {
-                        if (pendingBytes+value.byteLength>8*1024*1024) throw new Error('Incoming queue exceeded while loading');
-                        pendingPackets.push(value);pendingBytes+=value.byteLength;
+                        keepForLater(value);
                     } else receive(value,true);
                 }
             }
@@ -222,8 +232,7 @@ function connect(game) {
         try {
             if (!(data instanceof ArrayBuffer)) throw new Error('Gateway sent a non-binary message');
             if (game && loading) {
-                if (pendingBytes+data.byteLength>8*1024*1024) throw new Error('Incoming queue exceeded while loading');
-                pendingPackets.push(data);pendingBytes+=data.byteLength;
+                keepForLater(data);
                 return;
             }
             receive(data,game);
@@ -296,15 +305,15 @@ async function shadersReady() {
     while (!failed && client?.compiling() && performance.now()<limit) await new Promise(resolve=>setTimeout(resolve,10));
 }
 
-const REFUSED="The server can't send a game file right now. The game goes on once it does.";
-const REFUSED_PAUSE=5000;
-
-// Tries again for as long as the server refuses some of the game files, rather than show a world with holes. A file that is
-// missing for good is no reason to wait. Returns nothing if `current` turned false meanwhile.
+// Tries again while the server refuses some of the game files, rather than show a world with holes. After some minutes it gives
+// up, before too much has piled up of what happens in the world meanwhile. A file that is missing for good is no reason to wait.
+// Returns nothing if `current` turned false.
 async function whileRefused(current,attempt) {
     for (;;) {
         try {return await attempt();}
         catch (error) {if (!error?.refused || !current()) throw error;}
+        refusedSince??=Date.now();
+        if (Date.now()-refusedSince>REFUSED_LIMIT) throw Object.assign(new Error(GIVEN_UP),{givenUp:true});
         status(REFUSED);
         await new Promise(resolve=>setTimeout(resolve,REFUSED_PAUSE));
         if (!current()) return;
@@ -329,7 +338,10 @@ async function installed(tile,prepared,current,install) {
     }
     let fresh;
     try {fresh=await whileRefused(current,()=>preparation.run(tile,client.settings(),undefined,true));}
-    catch (error) {if (current()) postMessage({type:'warning',text:`Background preparation unavailable: ${error.message}. Loading from the original files.`});}
+    catch (error) {
+        if (error.givenUp) throw error;
+        if (current()) postMessage({type:'warning',text:`Background preparation unavailable: ${error.message}. Loading from the original files.`});
+    }
     await settled();
     if (current()) return install(fresh);
 }
@@ -337,6 +349,7 @@ async function installed(tile,prepared,current,install) {
 async function loadWorld(tile) {
     const epoch=++loadEpoch;
     loading=true;
+    refusedSince=null;
     reportLoading();
     let prepared;
     const current=()=>epoch===loadEpoch && !failed;
@@ -346,9 +359,10 @@ async function loadWorld(tile) {
         try {prepared=await prepare();}
         catch (error) {
             if (epoch!==loadEpoch || failed) return;
+            if (error.givenUp) throw error;
             if (staleError(error) && await refreshAll()) {
                 try {prepared=await prepare();}
-                catch (retry) {postMessage({type:'warning',text:`Background preparation unavailable: ${retry.message}. Loading from the original files.`});}
+                catch (retry) {if (retry.givenUp) throw retry;postMessage({type:'warning',text:`Background preparation unavailable: ${retry.message}. Loading from the original files.`});}
             }
             else postMessage({type:'warning',text:`Background preparation unavailable: ${error.message}. Loading from the original files.`});
         }
@@ -420,7 +434,7 @@ async function start(data) {
     const module=await compiled(wasmUrl);
     await init({module_or_path:module || fetch(wasmUrl)});
     if (data.chronicle && !set_chronicle(data.chronicle)) throw new Error(`Unknown chronicle: ${data.chronicle}`);
-    report_refusals(refused=>{if (loading) status(refused?REFUSED:'Loading the map…');});
+    report_refusals(refused=>{if (refused && loading) refusedSince??=Date.now();if (loading) status(refused?REFUSED:'Loading the map…');});
     canvas = data.canvas;
     client = guarded(await WebClient.create(canvas, data.scale));
     mobileView=data.mobileView;

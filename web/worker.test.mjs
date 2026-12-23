@@ -168,6 +168,23 @@ test('a world with holes is not entered but installed again, from the same prepa
     assert.equal(messages.some(message=>message.type==='disconnected'),false);
 });
 
+test('waiting for a refused file ends after some minutes, or when too much has piled up, and says so',async()=>{
+    const {state,messages,run}=worker();
+    await run(refusing+`
+        state.now=0;Date.now=()=>state.now;
+        client.finish_world=()=>{state.original=true;};
+        preparation={run:()=>{state.runs++;state.now+=60000;return Promise.reject(refuse());},cancel(){}};
+        loadWorld("23_24");
+    `);
+    assert.equal(state.runs,7);
+    assert.equal(state.original,undefined);
+    assert.match(messages.at(-1).text,/Log in again to retry/);
+    assert.match(state.lobbyError,/Log in again to retry/);
+    run('refusedSince=null;pendingBytes=8*1024*1024;');
+    assert.throws(()=>run('keepForLater(new ArrayBuffer(1))'),/queue exceeded/);
+    assert.throws(()=>run('refusedSince=1;keepForLater(new ArrayBuffer(1))'),/Log in again to retry/);
+});
+
 test('waiting for a refused file ends with the connection',async()=>{
     const {state,messages,run}=worker();
     await run(refusing+`

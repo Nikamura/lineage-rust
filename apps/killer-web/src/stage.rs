@@ -28,25 +28,32 @@ pub struct Staged<T> {
     stage: Stage,
     work: Work<T>,
     lost: bool,
+    refused: bool,
 }
 
 impl<T> Staged<T> {
     pub fn new<W: Future<Output = T> + 'static>(work: impl FnOnce(Stage) -> W) -> Self {
         let stage = Stage::default();
-        Self { work: Box::pin(work(stage.clone())), stage, lost: false }
+        Self { work: Box::pin(work(stage.clone())), stage, lost: false, refused: false }
     }
 
     /// Goes on for about as long as `time`, or until the work has to wait for something.
     pub fn advance(&mut self, renderer: &mut Renderer, time: Duration) -> Poll<T> {
-        let lost = lost_reads::count();
+        let (lost, all) = (lost_reads::count(), lost_reads::count_all());
         let result = self.go_on(renderer, time);
         self.lost |= lost_reads::count() != lost;
+        self.refused |= lost_reads::count_all() != all;
         result
     }
 
     /// Whether the server refused something that the work needed. What comes of it then isn't whole.
     pub fn lost(&self) -> bool {
         self.lost
+    }
+
+    /// Whether the server refused anything, even if the work can do without. If the work failed, it may succeed later.
+    pub fn refused(&self) -> bool {
+        self.refused
     }
 
     fn go_on(&mut self, renderer: &mut Renderer, time: Duration) -> Poll<T> {
@@ -124,6 +131,9 @@ mod tests {
             slices::pause().await;
             stage.with(|_| lost_reads::note()).await;
         });
+        let mut spared = Staged::new(async |stage: Stage| stage.with(|_| lost_reads::spared(lost_reads::note)).await);
+        assert!(spared.advance(headless.renderer_mut(), Duration::from_secs(60)).is_ready());
+        assert!(spared.refused() && !spared.lost());
         lost_reads::note();
         assert!(work.advance(headless.renderer_mut(), Duration::from_secs(60)).is_pending());
         lost_reads::note();

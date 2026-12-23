@@ -845,12 +845,13 @@ fn find_file(dir: &Path, stem: &str, extension: &str) -> Option<PathBuf> {
     })
 }
 
+/// The file whose name is written exactly like that comes first, as in `client_path`: whatever is saved is read again.
 pub fn find_file_by_name(dir: &Path, name: &str) -> Option<PathBuf> {
-    fs::read_dir(dir)
-        .ok()?
-        .flatten()
-        .map(|e| e.path())
-        .find(|p| p.file_name().is_some_and(|n| n.eq_ignore_ascii_case(name)))
+    if name.contains(['/', '\\']) {
+        return None;
+    }
+    let path = killer_platform::client_path(dir, name);
+    if fs::exists(&path).unwrap_or(false) { Some(path) } else { None }
 }
 
 #[cfg(test)]

@@ -760,9 +760,9 @@ impl WebClient {
     pub fn finish_world(&mut self, scene: Option<web_sys::Blob>, trace: Option<web_sys::Blob>) -> Result<String,JsValue> {
         self.begin_world(scene,trace)?;
         let work=self.loading_world.take().ok_or_else(|| error("no pending load"))?;
-        let lost=lost_reads::count();
+        let (lost,all)=(lost_reads::count(),lost_reads::count_all());
         let world=work.finish(&mut self.renderer);
-        if lost_reads::count()!=lost {return Err(self.refuse_world());}
+        if lost_reads::count()!=lost || (world.is_err() && lost_reads::count_all()!=all) {return Err(self.refuse_world());}
         self.arrive(world.map_err(error)?)
     }
 
@@ -782,7 +782,7 @@ impl WebClient {
     pub fn step_world(&mut self, milliseconds: u32) -> Result<Option<String>,JsValue> {
         let work=self.loading_world.as_mut().ok_or_else(|| error("no pending load"))?;
         let step=work.advance(&mut self.renderer,killer_platform::time::Duration::from_millis(milliseconds.into()));
-        if work.lost() {return Err(self.refuse_world());}
+        if work.lost() || (work.refused() && matches!(step,std::task::Poll::Ready(Err(_)))) {return Err(self.refuse_world());}
         let std::task::Poll::Ready(world)=step else {return Ok(None);};
         self.loading_world=None;
         self.arrive(world.map_err(error)?).map(Some)
@@ -1053,7 +1053,7 @@ impl WebClient {
             if runtime.online && runtime.world.me.is_some() {
                 for command in commands {self.network.command(command).map_err(error)?;}
             }
-            if runtime.online && let Some(me)=&runtime.world.me && self.validate.poll(dt,crate::pace::moved(me_before,Some(me.position))) {
+            if runtime.online && !runtime.world.still && let Some(me)=&runtime.world.me && self.validate.poll(dt,crate::pace::moved(me_before,Some(me.position))) {
                 self.network.command(killer_world::NetCommand::Validate {position:me.position.to_array().map(|v|v as i32),heading:me.heading}).map_err(error)?;
             }
         }

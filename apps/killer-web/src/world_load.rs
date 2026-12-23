@@ -63,6 +63,7 @@ async fn build(stage: &Stage, mut client: Client, tile: String, level: Arc<ue2_l
 async fn run(stage: Stage, order: Order) -> Result<World, String> {
     let Order { tile, prepared, page, adapter, tables, report } = order;
     let started = Instant::now();
+    let tile_name = tile.clone();
     let mut last = 0.0;
     let mut stages = serde_json::json!({"tile":tile});
     // The loading screen knows only some of the stages.
@@ -77,11 +78,11 @@ async fn run(stage: Stage, order: Order) -> Result<World, String> {
     let level = Arc::new(client.read_later(|client| client.load_level(&tile)).await.map_err(|e| e.to_string())?.level);
     slices::breathe().await;
     let options = ClientOptions::load(&mut client).map_err(|e| e.to_string())?;
-    let weather = Weather::load(&mut client).map_err(|e| e.to_string())?;
+    let weather = lost_reads::spared(|| Weather::load(&mut client)).map_err(|e| e.to_string())?;
     slices::breathe().await;
     let (wanted, size) = (options.clone(), page.size);
     let (mut client, video, device) = stage.with(move |renderer| {
-        let video = Video::load(&mut client, &wanted, renderer, &adapter, size);
+        let video = lost_reads::spared(|| Video::load(&mut client, &wanted, renderer, &adapter, size));
         if let Ok(video) = &video {
             renderer.clear();
             renderer.reload_texture_detail(video.texture_detail(), &mut BankSource { bank: &mut TextureBank::new(), catalog: client.catalog() });
@@ -92,7 +93,7 @@ async fn run(stage: Stage, order: Order) -> Result<World, String> {
     mark("read");
     // The main tile has no name of its own.
     let main = String::new();
-    let (scene, movement);
+    let (scene, mut movement);
     if let Some((file, movement_file)) = prepared {
         let (mut opened, draws) = Draws::open(file)?;
         opened.emitters = emitters::build_in_slices(&mut client, &level, &options).await;
@@ -106,6 +107,8 @@ async fn run(stage: Stage, order: Order) -> Result<World, String> {
         (client, scene, movement) = build(&stage, client, main, level.clone(), options.clone()).await;
         mark("upload");
     }
+    if movement.collision.is_none() { movement.collision = crate::preparation::read_collision_of(&mut client, &tile_name, &level); }
+    slices::breathe().await;
     let sky = if options.shared_sky { client.read_later(|client| sky::load_shared(client, &options)).await } else { None };
     if let Some(mut sky) = sky {
         let draws = Draws::of(&mut sky);
@@ -115,10 +118,11 @@ async fn run(stage: Stage, order: Order) -> Result<World, String> {
     // Hidden behind the loading screen until the player is there.
     stage.with(|renderer| for tile in ["", "sky"] { renderer.set_tile_visible(tile, false); }).await;
     let lights = LightMap::new_in_slices(&level, &scene.lights).await;
-    let tables = tables.load_in_slices(&mut client).await.map_err(|e| e.to_string())?;
+    let tables = lost_reads::spared_in_slices(tables.load_in_slices(&mut client)).await.map_err(|e| e.to_string())?;
     mark("tables");
     let map = Map { level, lights, zones: scene.zones.len(), ground: movement.ground, trace: movement.trace, collision: movement.collision };
-    let runtime = Runtime::new(client, map, device, page, tables.clone()).await?;
+    // The interface has a default for everything it may lack, and must not keep the player out.
+    let runtime = lost_reads::spared_in_slices(Runtime::new(client, map, device, page, tables.clone())).await?;
     mark("runtime");
     stages["runtime"] = serde_json::json!(runtime.loading_profile);
     stages["total_ms"] = serde_json::json!(started.elapsed().as_secs_f64() * 1000.0);
@@ -127,8 +131,8 @@ async fn run(stage: Stage, order: Order) -> Result<World, String> {
 
 /// Loads a world now, however long it takes. It fails with `lost_reads::REFUSED` if the server refused some of its files.
 pub fn load_now(order: Order, renderer: &mut Renderer) -> Result<World, String> {
-    let lost = lost_reads::count();
+    let (lost, all) = (lost_reads::count(), lost_reads::count_all());
     let world = load(order).finish(renderer);
-    if lost_reads::count() != lost { return Err(lost_reads::REFUSED.into()); }
+    if lost_reads::count() != lost || (world.is_err() && lost_reads::count_all() != all) { return Err(lost_reads::REFUSED.into()); }
     world
 }

@@ -105,7 +105,7 @@ fn write_scene(sink: js_sys::Function, scene: Scene, bank: &TextureBank, consume
     Ok(format!("{:016x}", sink.hash))
 }
 
-fn read_collision_of(client: &mut Client, tile: &str, level: &Arc<Level>) -> Option<PreparedTile> {
+pub(crate) fn read_collision_of(client: &mut Client, tile: &str, level: &Arc<Level>) -> Option<PreparedTile> {
     PreparedTile::read(client, tile, level).inspect_err(|reason| log::warn!("colisão do tile {tile}: {reason}")).ok()
 }
 

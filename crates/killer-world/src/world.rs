@@ -1134,6 +1134,8 @@ pub struct World {
     pub object_cycle: std::cell::Cell<crate::object_scan::ObjectCycle>,
     pub store_matches: std::collections::HashMap<i32, u8>,
     pub teleport_fades: bool,
+    /// The ground isn't there yet. Everybody stays where the server last put them, and goes on once this is off.
+    pub still: bool,
     /// `me` is somebody else's character: it follows the server like any other pawn, instead of leading it.
     pub spectating: bool,
     pub teleport_announce: bool,
@@ -2412,6 +2414,9 @@ impl World {
             }
         }
         self.fishing_window.tick(dt);
+        if self.still {
+            return;
+        }
         self.tick_rising(dt);
         let followed: Vec<i32> = self.me.iter().chain(self.entities.values()).filter_map(|e| e.follow).map(|f| f.target_id).collect();
         let positions: std::collections::HashMap<i32, Vec3> =
@@ -3750,6 +3755,26 @@ mod tests {
         };
         assert_eq!(drift(false), (30.0, false));
         assert_eq!(drift(true), (0.0, true), "walks the drift off instead of jumping");
+    }
+
+    #[test]
+    fn without_ground_everybody_stays_where_the_server_puts_them_and_goes_on_later() {
+        let mut world = World::default();
+        world.apply(&SessionEvent::UserInfo(Box::new(head())));
+        let id = world.me.as_ref().unwrap().object_id;
+        world.still = true;
+        world.apply_world(&WorldEvent::MoveToLocation(MoveToLocation { object_id: id, to_x: 5000, to_y: 0, to_z: 0, x: 0, y: 0, z: 0 }));
+        let start = world.me.as_ref().unwrap().position;
+        world.tick(1.0);
+        assert_eq!(world.me.as_ref().unwrap().position, start);
+        world.apply_world(&WorldEvent::TeleportToLocation(TeleportToLocation { target_id: id, x: 100, y: 200, z: 300, instant: 1 }));
+        world.tick(1.0);
+        let moved = world.me.as_ref().unwrap().position;
+        assert_eq!((moved.x, moved.y), (100.0, 200.0));
+        world.apply_world(&WorldEvent::MoveToLocation(MoveToLocation { object_id: id, to_x: 5000, to_y: 200, to_z: 300, x: 100, y: 200, z: 300 }));
+        world.still = false;
+        world.tick(1.0);
+        assert!(world.me.as_ref().unwrap().position.x > 100.0);
     }
 
     #[test]

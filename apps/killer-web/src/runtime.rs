@@ -374,19 +374,13 @@ impl Runtime {
         if let Some((position,heading))=self.world.me.as_ref().map(|me|(me.position,me.heading)) {
             let tile=killer_assets::tiles::tile_name(position.x,position.y);
             let id=killer_assets::tiles::TileId::of(position.x,position.y);
-            if self.covers(position) {self.held=None;}
+            if self.covers(position) {self.stand();}
             else if !self.waits_for(id) {
-                let lost=lost_reads::count();
-                let loaded=match self.client.load_level(&tile) {
-                    Err(_) if lost_reads::count()!=lost=>{self.hold(id);self.orbit.follow(position);return Ok(());}
-                    loaded=>loaded.map_err(|e|e.to_string())?,
-                };
-                let options=killer_assets::options::ClientOptions::load(&mut self.client).map_err(|e|e.to_string())?;
-                let mut scene=killer_assets::scene::build_scene_with(&mut self.client,&loaded.level,&options,Default::default());
-                let level=Arc::new(loaded.level);
-                if let Err(error)=self.shared.collision.tile(&mut self.client,&tile,&level) {log::warn!("colisão do tile {tile}: {error}");}
+                let (lost,all)=(lost_reads::count(),lost_reads::count_all());
+                let read=self.read_map(&tile);
                 // What is on the screen stays until there is something whole to show.
-                if lost_reads::count()!=lost {self.hold(id);self.orbit.follow(position);return Ok(());}
+                if lost_reads::count()!=lost || (read.is_err() && lost_reads::count_all()!=all) {self.hold(id);self.orbit.follow(position);return Ok(());}
+                let (level,options,mut scene)=read?;
                 let mut bank=TextureBank::new();
                 self.effects.clear(renderer);
                 renderer.upload(&scene,&mut BankSource {bank:&mut bank,catalog:self.client.catalog()});
@@ -398,7 +392,6 @@ impl Runtime {
                 self.client.catalog().release_files();
                 self.picture_gone=lost_reads::count()!=lost;
                 if self.picture_gone {renderer.clear();self.hold(id);self.orbit.follow(position);return Ok(());}
-                self.held=None;
                 self.lights=LightMap::new(&level,&scene.lights);
                 self.level=level;
                 self.zones=scene.zones.len();
@@ -416,9 +409,7 @@ impl Runtime {
                 self.fences.clear();
                 self.clear_marks(renderer);
                 self.tile=tile;
-                for entity in self.world.me.iter_mut().chain(self.world.entities.values_mut()) {
-                    self.neighbours.ground_at(entity.position,&self.ground).place(entity);
-                }
+                self.place_all();
                 let placed=self.world.me.as_ref().map_or(position,|me|me.position);
                 self.ui.update_zone(&self.tables,(placed.x,placed.y,placed.z),Instant::now());
                 for (&object_id,door) in &self.world.doors {
@@ -433,6 +424,29 @@ impl Runtime {
             else {self.orbit.follow(position);}
         }
         Ok(())
+    }
+
+    /// Reads all that the player's map needs.
+    fn read_map(&mut self,tile: &str) -> Result<(Arc<ue2_level::Level>,killer_assets::options::ClientOptions,killer_assets::scene::Scene),String> {
+        let loaded=self.client.load_level(tile).map_err(|e|e.to_string())?;
+        let options=killer_assets::options::ClientOptions::load(&mut self.client).map_err(|e|e.to_string())?;
+        let scene=killer_assets::scene::build_scene_with(&mut self.client,&loaded.level,&options,Default::default());
+        let level=Arc::new(loaded.level);
+        if let Err(error)=self.shared.collision.tile(&mut self.client,tile,&level) {log::warn!("colisão do tile {tile}: {error}");}
+        Ok((level,options,scene))
+    }
+
+    fn place_all(&mut self) {
+        self.held=None;
+        self.world.still=false;
+        for entity in self.world.me.iter_mut().chain(self.world.entities.values_mut()) {
+            self.neighbours.ground_at(entity.position,&self.ground).place(entity);
+        }
+    }
+
+    /// Whoever came here before the ground did now gets onto it.
+    fn stand(&mut self) {
+        if self.held.is_some() {self.place_all();}
     }
 
     /// Leaves the picture as it is, because the server refuses files of the map the player is on.
@@ -660,7 +674,7 @@ impl Runtime {
             }
             return Ok(());
         }
-        if !crate::input::ground_click_allowed(&self.world,self.keyboard_moving,shift) {return Ok(());}
+        if self.held.is_some() || !crate::input::ground_click_allowed(&self.world,self.keyboard_moving,shift) {return Ok(());}
         if let Some(me)=self.world.me.as_ref() {
             let target=hit.hit.position.to_array().map(|v|v as i32);
             let command=killer_world::NetCommand::MoveTo {target,origin:me.position.to_array().map(|v|v as i32)};
@@ -753,6 +767,7 @@ impl Runtime {
                 UiCommand::Net(killer_world::NetCommand::AutoSoulShot {item_id,enable}) if !self.online && self.layout.is_some()=>{
                     self.world.apply_world(&killer_world::WorldEvent::AutoSoulShot(l2_net::game::AutoSoulShot {values:[item_id,i32::from(enable)]}));
                 }
+                UiCommand::Net(killer_world::NetCommand::MoveTo {..}) if self.held.is_some()=>{},
                 UiCommand::Net(command)=>outgoing.push(command),
                 UiCommand::ServerTransfer {..}=>outgoing.push(killer_world::NetCommand::Logout),
                 UiCommand::ReplayRecord(_)=>{},
@@ -845,8 +860,9 @@ impl Runtime {
         if self.turn_keys!=0.0 && self.ui.movement_keys_enabled() {
             self.orbit.turn(self.turn_keys*TURN_SPEED*dt);
         }
+        self.world.still=self.held.is_some();
         self.world.tick(dt);
-        // Without the ground everybody would fall. They go where the server says until it is there.
+        // Without the ground everybody would fall.
         if !before.is_empty() && self.held.is_none() {
             let origin=self.world.me.as_ref().map_or(Vec3::ZERO,|me|me.position);
             let view=crate::items::GeometryView {neighbours:&self.neighbours,lighting:&self.lights,bsp_tree:&self.level.bsp_tree,zones:self.zones};
@@ -1091,11 +1107,11 @@ impl Runtime {
             self.joystick.set_scale(layout.density as f64);
             self.mobile.tick_shot(&mut self.ui,&self.world,Instant::now());
             if self.mobile.busy(&self.ui) { self.joystick.reset(); }
-            if let Some(command)=self.joystick.drive(&mut self.world,&camera,&mut self.joystick_sent,|p| {
+            if self.held.is_none() && let Some(command)=self.joystick.drive(&mut self.world,&camera,&mut self.joystick_sent,|p| {
                 self.neighbours.ground_at(p,&self.ground).ground_at(p.x,p.y,p.z+200.,p.z-400.)
             }) { self.ui.keys.send(command); }
         }
-        if self.joystick.vector().is_none() {
+        if self.held.is_none() && self.joystick.vector().is_none() {
             let keys=self.walk_keys;
             let held=self.ui.movement_keys_enabled() && !self.world.camera_fixed
                 && self.world.me.as_ref().is_some_and(|me|!me.dead);
@@ -1171,7 +1187,11 @@ impl Runtime {
     }
 
     fn advance_neighbours(&mut self,renderer: &mut Renderer) {
-        if self.held.is_some() && let Err(error)=self.follow_tile(renderer,false) {self.held=None;log::error!("the map the player is on: {error}");}
+        if self.held.is_some() && let Err(error)=self.follow_tile(renderer,false) {
+            log::error!("the map the player is on: {error}");
+            // Letting go without any ground would drop everybody.
+            if let Some(at)=self.world.me.as_ref().map(|me|me.position) {self.hold(killer_assets::tiles::TileId::of(at.x,at.y));}
+        }
         let Some(position)=self.world.me.as_ref().map(|me|me.position) else {return;};
         if self.picture_gone {return;}
         for name in self.neighbours.follow(position) {renderer.remove_tile(&name);}
@@ -1269,13 +1289,7 @@ impl Runtime {
 
     fn attach(&mut self,loaded: crate::tiles::NeighbourTile,position: Vec3,renderer: &mut Renderer) {
         for name in self.neighbours.attach(loaded,position) {renderer.remove_tile(&name);}
-        // Whoever came here before the ground did now gets onto it.
-        if self.held.is_some() && self.covers(position) {
-            self.held=None;
-            for entity in self.world.me.iter_mut().chain(self.world.entities.values_mut()) {
-                self.neighbours.ground_at(entity.position,&self.ground).place(entity);
-            }
-        }
+        if self.covers(position) {self.stand();}
     }
 
     /// What the page's worker is to prepare next.
