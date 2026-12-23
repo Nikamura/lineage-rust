@@ -150,31 +150,48 @@ pub(crate) struct BoneBox {
     bone: usize,
     middle: Vec3,
     half: Vec3,
+    /// The least and the most that the weights of a vertex in it add up to. A mesh has four of them for each vertex at most,
+    /// so they can be less than one.
+    weight: [f32; 2],
 }
 
+/// The middle of a box, and half of each side.
+pub(crate) type PlacedBox = (Vec3, [Vec3; 3]);
+
 impl BoneBox {
-    /// A vertex lies between the places its bones take it to, so together these boxes hold every pose of the mesh.
+    /// A vertex lies between the places its bones take it to, moved towards the origin of the mesh or away from it by what its
+    /// weights add up to. Together these boxes hold every pose.
     pub fn all(mesh: &CharacterMesh) -> Vec<Self> {
-        let mut corners: Vec<Option<(Vec3, Vec3)>> = Vec::new();
+        let mut found: Vec<Option<(Vec3, Vec3, [f32; 2])>> = Vec::new();
         for vertex in &mesh.vertices {
             let at = Vec3::from(vertex.position);
+            let sum: f32 = vertex.weights.iter().sum();
+            // Rounding in the file is far less than the soft edge of a shadow.
+            let sum = if (sum - 1.0).abs() < 0.002 { 1.0 } else { sum };
             for (&bone, _) in vertex.bones.iter().zip(&vertex.weights).filter(|&(_, &weight)| weight > 0.0) {
                 let bone = usize::from(bone);
-                if corners.len() <= bone {
-                    corners.resize(bone + 1, None);
+                if found.len() <= bone {
+                    found.resize(bone + 1, None);
                 }
-                let (low, high) = corners[bone].unwrap_or((at, at));
-                corners[bone] = Some((low.min(at), high.max(at)));
+                let (low, high, [least, most]) = found[bone].unwrap_or((at, at, [sum; 2]));
+                found[bone] = Some((low.min(at), high.max(at), [least.min(sum), most.max(sum)]));
             }
         }
-        corners.into_iter().enumerate().filter_map(|(bone, corners)| corners.map(|(low, high)| Self { bone, middle: (low + high) * 0.5, half: (high - low) * 0.5 })).collect()
+        found.into_iter().enumerate().filter_map(|(bone, found)| found.map(|(low, high, weight)| Self { bone, middle: (low + high) * 0.5, half: (high - low) * 0.5, weight })).collect()
     }
 
-    /// Its middle and half of each side in the world. Like the shader, it takes the last bone for one that isn't there.
-    pub fn placed(&self, world: &Mat4, palette: &[[[f32; 4]; 4]]) -> Option<(Vec3, [Vec3; 3])> {
-        let bone = Mat4::from_cols_array_2d(palette.get(self.bone).or(palette.last())?);
-        let place = |vector: Vec3| world.transform_vector3(bone.transform_vector3(vector));
-        Some((world.transform_point3(bone.transform_point3(self.middle)), [Vec3::X * self.half.x, Vec3::Y * self.half.y, Vec3::Z * self.half.z].map(place)))
+    /// Where it is in the world: one box, or two if the weights differ. Like the shader, it takes the last bone for one that
+    /// isn't there.
+    pub fn placed(&self, world: &Mat4, palette: &[[[f32; 4]; 4]]) -> impl Iterator<Item = PlacedBox> + use<> {
+        let (world, [least, most]) = (*world, self.weight);
+        let bone = palette.get(self.bone).or(palette.last()).map(Mat4::from_cols_array_2d);
+        let posed = bone.map(|bone| {
+            let sides = [Vec3::X * self.half.x, Vec3::Y * self.half.y, Vec3::Z * self.half.z];
+            (bone.transform_point3(self.middle), sides.map(|side| bone.transform_vector3(side)))
+        });
+        posed.into_iter().flat_map(move |(middle, sides)| {
+            [Some(least), Some(most).filter(|&most| most > least)].into_iter().flatten().map(move |weight| (world.transform_point3(middle * weight), sides.map(|side| world.transform_vector3(side * weight))))
+        })
     }
 }
 
@@ -468,11 +485,16 @@ mod tests {
     fn the_boxes_of_the_bones_hold_every_pose() {
         let mut mesh = two_quads_two_bones();
         for vertex in &mut mesh.vertices[2..6] { (vertex.bones, vertex.weights) = ([0, 1, 0, 0], [0.3, 0.7, 0.0, 0.0]); }
-        let world = Mat4::from_rotation_z(0.7) * Mat4::from_scale(Vec3::splat(1.3));
-        let palette = [Mat4::from_rotation_x(0.9) * Mat4::from_translation(vec3(4.0, 5.0, 6.0)), Mat4::from_rotation_y(-1.1)];
-        let boxes: Vec<_> = BoneBox::all(&mesh).iter().filter_map(|part| part.placed(&world, &palette.map(|bone| bone.to_cols_array_2d()))).collect();
-        assert_eq!(boxes.len(), 2);
-        for axis in [Vec3::X, Vec3::Y, Vec3::Z, Vec3::ONE.normalize(), vec3(-0.6, 0.0, 0.8)] {
+        // Four weights were kept of more, and one vertex has more than its share.
+        mesh.vertices[3].weights = [0.2, 0.3, 0.0, 0.0];
+        mesh.vertices[5].weights = [0.5, 0.8, 0.0, 0.0];
+        let world = Mat4::from_translation(vec3(300.0, -200.0, 90.0)) * Mat4::from_rotation_z(0.7) * Mat4::from_scale(Vec3::splat(1.3));
+        let palette = [Mat4::from_rotation_x(0.9) * Mat4::from_translation(vec3(140.0, 90.0, 60.0)), Mat4::from_translation(vec3(150.0, 80.0, 70.0)) * Mat4::from_rotation_y(-1.1)];
+        let boxes: Vec<_> = BoneBox::all(&mesh).iter().flat_map(|part| part.placed(&world, &palette.map(|bone| bone.to_cols_array_2d()))).collect();
+        assert_eq!(boxes.len(), 4, "two for each bone");
+        let whole = BoneBox::all(&two_quads_two_bones());
+        assert!(whole.iter().all(|part| part.weight == [1.0; 2]));
+        for axis in [Vec3::X, Vec3::Y, Vec3::Z, Vec3::ONE.normalize(), vec3(-0.6, 0.0, 0.8)].into_iter().flat_map(|axis| [axis, -axis]) {
             let farthest = boxes.iter().map(|(middle, sides)| middle.dot(axis) + sides.iter().map(|side| side.dot(axis).abs()).sum::<f32>()).fold(f32::MIN, f32::max);
             for vertex in &mesh.vertices {
                 let skinned: Vec3 = vertex.bones.iter().zip(vertex.weights).map(|(&bone, weight)| palette[usize::from(bone)].transform_point3(vertex.position.into()) * weight).sum();

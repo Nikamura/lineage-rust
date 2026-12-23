@@ -1601,7 +1601,7 @@ impl Renderer {
             caster.fit(bodies.flat_map(|(part, character)| {
                 let (first, bones) = (part.palette.0 as usize, part.palette.1 as usize);
                 let palette = self.palette_matrices.get(first..first + bones).unwrap_or_default();
-                character.boxes.iter().filter_map(move |bone| bone.placed(&part.world, palette))
+                character.boxes.iter().flat_map(move |bone| bone.placed(&part.world, palette))
             }));
         }
         let groups: Vec<wgpu::BindGroup> = people
