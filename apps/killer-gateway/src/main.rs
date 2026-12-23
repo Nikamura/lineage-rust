@@ -66,7 +66,9 @@ fn reject() -> ErrorResponse {
 /// The address our own reverse proxy saw. Earlier entries come from the client and can be forged.
 fn forwarded_address(request: &Request) -> Option<IpAddr> {
     let last=request.headers().get_all("x-forwarded-for").iter().next_back()?;
-    last.to_str().ok()?.rsplit(',').next()?.trim().parse::<IpAddr>().ok().map(|address|address.to_canonical())
+    // Split the bytes first: the client's part may not be text at all.
+    let address=last.as_bytes().rsplit(|&byte|byte==b',').next()?;
+    std::str::from_utf8(address).ok()?.trim().parse::<IpAddr>().ok().map(|address|address.to_canonical())
 }
 
 /// Names are resolved on every login, because a container gets a new address when it is recreated.
@@ -298,7 +300,7 @@ mod tests {
         let gateway=TcpListener::bind("127.0.0.1:0").await.unwrap();
         let mut request=format!("ws://{}{path}",gateway.local_addr().unwrap()).into_client_request().unwrap();
         request.headers_mut().insert("origin","http://localhost:8080".parse().unwrap());
-        for value in forwarded {request.headers_mut().append("x-forwarded-for",value.parse().unwrap());}
+        for value in forwarded {request.headers_mut().append("x-forwarded-for",value.as_bytes().try_into().unwrap());}
         let server=tokio::spawn(async move {let (stream,_)=gateway.accept().await.unwrap();let _=relay(stream,&args).await;});
         let (mut socket,_)=tokio_tungstenite::connect_async(request).await.unwrap();
         socket.send(Message::Binary(vec![1,2,3].into())).await.unwrap();
@@ -315,6 +317,7 @@ mod tests {
             (vec!["::ffff:203.0.113.7"],vec![0x11,0,12,203,0,113,7]),
             // A player can send this header too. Only what the proxy added last counts.
             (vec!["198.51.100.1, 203.0.113.7"],vec![0x11,0,12,203,0,113,7]),
+            (vec!["\u{e9}, 203.0.113.7"],vec![0x11,0,12,203,0,113,7]),
             (vec!["198.51.100.1","203.0.113.7"],vec![0x11,0,12,203,0,113,7]),
             (vec!["2001:db8::7"],vec![0x21,0,36,0x20,1,0x0d,0xb8,0,0,0,0,0,0,0,0,0,0,0,7]),
         ] {
