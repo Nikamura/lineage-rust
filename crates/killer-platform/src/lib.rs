@@ -26,6 +26,19 @@ pub fn saved_login() -> String { LOGIN.with(|text| text.borrow().clone()) }
 #[cfg(target_arch = "wasm32")]
 pub fn set_saved_login(text: String) { LOGIN.with(|value| *value.borrow_mut() = text); }
 
+// Kept apart for the same reason.
+#[cfg(target_arch = "wasm32")]
+thread_local! {
+    static FRAME_LIMIT: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// The most frames per second to draw, or 0 for all the screen shows.
+#[cfg(target_arch = "wasm32")]
+pub fn frame_limit() -> u32 { FRAME_LIMIT.get() }
+
+#[cfg(target_arch = "wasm32")]
+pub fn set_frame_limit(limit: u32) { FRAME_LIMIT.set(limit); }
+
 #[cfg(not(target_arch = "wasm32"))]
 pub use std::fs;
 

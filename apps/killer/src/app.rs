@@ -1653,7 +1653,7 @@ impl App {
             runtime.state.screenshot_quality = option.int("Game", "ScreenShotQuality").unwrap_or(0);
             let settings = runtime.settings();
             let post = killer_render::postprocess::PostProcessSettings::read(settings.post_process_type, settings.keep_min_frame_rate != 0, &self.video_env);
-            stage.renderer.set_antialiasing(&stage.gpu.adapter, if post.active() { 0 } else { settings.antialiasing })?;
+            stage.renderer.set_antialiasing(&stage.gpu.adapter, settings.antialiasing);
             stage.renderer.set_postprocess(post)?;
             let detail = if settings.keep_min_frame_rate != 0 { 2 } else { settings.texture_detail };
             let mut bank = crate::ui_video::reload_bank(&self.ui_bank);
@@ -1685,7 +1685,7 @@ impl App {
             self.settings_error("video window unavailable");
             return;
         };
-        let multisample = killer_render::video::multisample_capability(&stage.gpu.adapter, stage.renderer.device());
+        let multisample = killer_render::video::multisample_counts(&stage.gpu.adapter, stage.renderer.device());
         let (Some(runtime), Some(ui)) = (&mut self.video_options, &mut self.game_ui) else {
             self.settings_error("video state unavailable");
             return;
@@ -3220,7 +3220,7 @@ impl App {
             {
                 runtime.display = display;
             }
-            let multisample = killer_render::video::multisample_capability(&stage.gpu.adapter, stage.renderer.device());
+            let multisample = killer_render::video::multisample_counts(&stage.gpu.adapter, stage.renderer.device());
             runtime.show(&mut ui.keys.option.video_page, multisample, |id| ui.keys.sysstrings.get(&id).cloned());
         }
         ui.sync_option_window();
@@ -3880,7 +3880,7 @@ impl App {
                         && let Some(display) = crate::ui_video::VideoDisplay::capture(&stage.window, &stage.gpu.config) {
                         runtime.display = display;
                     }
-                    let multisample = killer_render::video::multisample_capability(&stage.gpu.adapter, stage.renderer.device());
+                    let multisample = killer_render::video::multisample_counts(&stage.gpu.adapter, stage.renderer.device());
                     runtime.show(&mut ui.keys.option.video_page, multisample, |id| ui.keys.sysstrings.get(&id).cloned());
             }
             self.modern_hud.sync(ui);

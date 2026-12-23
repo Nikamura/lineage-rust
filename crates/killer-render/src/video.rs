@@ -48,7 +48,8 @@ impl TextureFiltering {
     }
 }
 
-pub fn multisample_capability(adapter: &wgpu::Adapter, device: &wgpu::Device) -> i32 {
+/// The samples per pixel antialiasing can use here, fewest first. A browser only promises 4.
+pub fn multisample_counts(adapter: &wgpu::Adapter, device: &wgpu::Device) -> &'static [u32] {
     let flags = |format: wgpu::TextureFormat| {
         if device.features().contains(wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES) {
             adapter.get_texture_format_features(format).flags
@@ -58,13 +59,19 @@ pub fn multisample_capability(adapter: &wgpu::Adapter, device: &wgpu::Device) ->
     };
     let color = flags(crate::pipeline::COLOR_FORMAT);
     let depth = flags(crate::pipeline::DEPTH_FORMAT);
-    if !color.contains(wgpu::TextureFormatFeatureFlags::MULTISAMPLE_RESOLVE)
-        || !color.sample_count_supported(2)
-        || !depth.sample_count_supported(2)
-    {
-        return 0;
+    let supported = |count| color.contains(wgpu::TextureFormatFeatureFlags::MULTISAMPLE_RESOLVE) && color.sample_count_supported(count) && depth.sample_count_supported(count);
+    match (supported(2), supported(4)) {
+        (true, true) => &[2, 4],
+        (true, false) => &[2],
+        (false, true) => &[4],
+        (false, false) => &[],
     }
-    if color.sample_count_supported(4) && depth.sample_count_supported(4) { 2 } else { 1 }
+}
+
+/// `AntiAliasing` in `option.ini` as a position in the option's list, where 0 is off and `counts` follow. The game writes 1
+/// for 2x and 2 for 4x. Where only one of them exists, both mean that one. Any other value is off.
+pub fn antialiasing_choice(counts: &[u32], value: i32) -> i32 {
+    if (1..=2).contains(&value) { value.min(counts.len() as i32) } else { 0 }
 }
 
 pub(crate) struct MultisampleFrame {
@@ -84,7 +91,7 @@ impl MultisampleFrame {
                     sample_count: samples,
                     dimension: wgpu::TextureDimension::D2,
                     format,
-                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
                     view_formats: &[],
                 })
                 .create_view(&Default::default())
@@ -123,6 +130,18 @@ mod tests {
             assert_eq!(ramp[255], 65535);
         }
         assert_eq!(GammaSettings { gamma: f32::NAN, brightness: 0.5, contrast: 0.5 }.ramp(), [0; 256]);
+    }
+
+    #[test]
+    fn every_antialiasing_value_has_a_choice_the_device_offers() {
+        for (counts, expected) in [(&[2, 4][..], [0, 1, 2]), (&[4], [0, 1, 1]), (&[2], [0, 1, 1]), (&[], [0, 0, 0])] {
+            for (value, expected) in (0..).zip(expected) {
+                assert_eq!(antialiasing_choice(counts, value), expected, "{counts:?} {value}");
+            }
+            for value in [i32::MIN, -1, 3, 4, 99, i32::MAX] {
+                assert_eq!(antialiasing_choice(counts, value), 0, "{counts:?} {value}");
+            }
+        }
     }
 
     #[test]

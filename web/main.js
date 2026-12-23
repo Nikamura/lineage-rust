@@ -118,6 +118,10 @@ if (spectator) {
     });
 }
 
+// A game beside the window in use draws slowly. In a frame the page around it has the focus, and somebody may be watching.
+const embedded=parent!==window;
+const windowActive=()=>embedded || document.hasFocus();
+
 let hosted=false;
 // Starts the engine ahead of the game files, so it loads while they download.
 function boot() {
@@ -135,6 +139,8 @@ function boot() {
     let preferences = '';
     let settings = '{}';
     let login = '';
+    let frameLimit = 0;
+    try { frameLimit = Number(localStorage.getItem('killer.frame-limit')) || 0; } catch {}
     if (!spectator) try { login = localStorage.getItem('killer.login') || ''; } catch {}
     try { preferences = localStorage.getItem('killer.hud') || ''; settings = localStorage.getItem('killer.settings') || '{}'; } catch {warn('Could not read the preferences saved in this browser.');}
     preferences = withStyle(preferences, document.querySelector('#hud-style').value);
@@ -148,7 +154,7 @@ function boot() {
         safe.style.cssText='position:fixed;visibility:hidden;pointer-events:none;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)';
         document.body.append(safe);
     }
-    worker.postMessage({ type: 'start', ...viewSettings(), canvas: surface, mode, watch: watching, feed, crowd, varied, scale: devicePixelRatio, preferences, settings, login, chronicle }, [surface]);
+    worker.postMessage({ type: 'start', ...viewSettings(), canvas: surface, mode, watch: watching, feed, crowd, varied, scale: devicePixelRatio, preferences, settings, login, chronicle, frameLimit, active: windowActive() }, [surface]);
     return true;
 }
 function start(files,trusted=false,streaming=false) {
@@ -254,6 +260,10 @@ worker.addEventListener('message', ({ data }) => {
         tell({type:data.type,name:data.name,reason:data.reason});
     } else if (data.type === 'preferences' || data.type === 'settings') {
         try { localStorage.setItem(data.type === 'settings' ? 'killer.settings' : 'killer.hud', data.text); }
+        catch {warn('Could not save preferences in this browser.');}
+    } else if (data.type === 'frameLimit') {
+        // Not among the settings, whose text decides whether a prepared map can be used again.
+        try { localStorage.setItem('killer.frame-limit', String(data.value)); }
         catch {warn('Could not save preferences in this browser.');}
     } else if (data.type === 'login') {
         // The account and password of the last login that reached the server list.
@@ -424,6 +434,7 @@ const keyboard = (event, pressed) => {
 addEventListener('keydown', event => { keyboard(event,true); if (ready && document.activeElement === canvas) { keys.add(event.code); movement(); } });
 addEventListener('keyup', event => { keyboard(event,false); keys.delete(event.code); if (ready) movement(); });
 addEventListener('blur', () => { keys.clear(); if (ready) {movement();worker.postMessage({type:'focus',focused:false});} });
+for (const type of ['blur','focus']) addEventListener(type, () => { if (booted) worker.postMessage({type:'active',value:windowActive()}); });
 addEventListener('focus', () => {if (ready) worker.postMessage({type:'focus',focused:true});});
 canvas.addEventListener('contextmenu', event => event.preventDefault());
 const touchKeyboard=touchDevice() ? attachTouchKeyboard({

@@ -33,7 +33,7 @@ impl Headless {
         let required_features = adapter.features() & wgpu::Features::TEXTURE_COMPRESSION_BC;
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor { required_features, ..Default::default() })).map_err(|e| RenderError::Device(e.to_string()))?;
         let color = target(&device, width, height, COLOR_FORMAT, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC);
-        let depth = target(&device, width, height, DEPTH_FORMAT, wgpu::TextureUsages::RENDER_ATTACHMENT);
+        let depth = target(&device, width, height, DEPTH_FORMAT, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING);
         let renderer = Renderer::new(device, queue, COLOR_FORMAT);
         Ok(Self { renderer, color, depth, width, height })
     }
@@ -1276,9 +1276,9 @@ mod tests {
         gpu.upload(&quad([0.2,0.2,0.2,1.0]),&mut White);
         let off=crate::postprocess::PostProcessSettings::read(0,false,&killer_ui::ini::parse_ini(""));
         for (aa,post) in [(0,false),(2,false),(0,true)] {
-            if aa>crate::video::multisample_capability(&adapter,gpu.renderer.device()) {continue;}
+            if aa>crate::video::multisample_counts(&adapter,gpu.renderer.device()).len() as i32 {continue;}
             gpu.renderer.set_postprocess(off).unwrap();
-            gpu.renderer.set_antialiasing(&adapter,aa).unwrap();
+            gpu.renderer.set_antialiasing(&adapter,aa);
             if post {
                 let settings=crate::postprocess::PostProcessSettings::read(1,false,&killer_ui::ini::parse_ini("[S1]\nGlow=true\nHdr=true"));
                 assert!(settings.active());

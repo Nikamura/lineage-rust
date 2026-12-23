@@ -24,7 +24,7 @@ impl ViewportTarget {
             view_formats: &[],
         });
         let color = make(COLOR_FORMAT, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC);
-        let depth = make(DEPTH_FORMAT, wgpu::TextureUsages::RENDER_ATTACHMENT);
+        let depth = make(DEPTH_FORMAT, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING);
         Self { size, color_view: Arc::new(color.create_view(&Default::default())), depth_view: depth.create_view(&Default::default()), multisample: None, texture: Arc::new(color) }
     }
 
