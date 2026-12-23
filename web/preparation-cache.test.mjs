@@ -24,6 +24,7 @@ test('cleanup removes only unpublished cache entries under the preparation lock'
 test('cache namespace changes with original assets, options and compiled engine',async()=>{
     const original=await cacheKey(files,'{"b":"2","a":"1"}','a','build');
     assert.equal(original,await cacheKey([...files].reverse(),'{"a":"1","b":"2"}','a','build'));
+    assert.equal(original,await cacheKey(files,'{"a":"1","b":"2","windowsinfo.ini":"[7]"}','a','build'));
     for (const [source,settings,tile,build] of [
         [[['L2/maps/a.unr',{size:123,lastModified:6}],files[1]],'{"a":"1","b":"2"}','a','build'],
         [files,'{"a":"2","b":"2"}','a','build'],[files,'{"a":"1","b":"2"}','b','build'],

@@ -71,7 +71,8 @@ export async function discardStale(entries,cache) {
 export async function openCache() {
     try {
         if (!globalThis.caches) return null;
-        try {await navigator.storage?.persist?.();} catch {}
+        // Firefox asks the player first, and the game must not wait for the answer.
+        navigator.storage?.persist?.().catch(()=>{});
         return await caches.open(CACHE_NAME);
     } catch {return null;}
 }

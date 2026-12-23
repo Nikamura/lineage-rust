@@ -221,7 +221,7 @@ test('the time for a refused file starts with the first refusal and stops once t
 test('a map that can never be shown leads back to the login screen with the reason',()=>{
     const {state,messages,run}=worker();
     run(`
-        client.frame=()=>{};client.settings_revision=()=>0;client.game_cursor_request=()=>'0';client.audio_commands=()=>[];
+        client.frame=()=>{};client.settings_revision=()=>0;client.game_cursor_request=()=>'0';client.crest_request=()=>undefined;client.audio_commands=()=>[];
         client.preferences=()=>'';client.saved_login=()=>'';client.frame_limit=()=>0;client.lobby_actions=()=>'[]';
         client.map_failure=()=>{const reason=state.reason;state.reason=undefined;return reason;};
         beginFrames('');state.nextFrame(1000);
@@ -264,7 +264,7 @@ test('lobby frames keep rendering during background preparation without reenteri
         client.frame=()=>{state.frames=(state.frames||0)+1;state.inFrame=false;};
         client.settings_revision=()=>0;
         client.game_cursor_request=()=>'0';
-        client.audio_commands=()=>[];
+        client.crest_request=()=>undefined;client.audio_commands=()=>[];
         client.preferences=()=>'';
         client.saved_login=()=>'';
         client.frame_limit=()=>0;
@@ -287,7 +287,7 @@ test('a chosen frame limit is kept and leaves out frames of the screen',()=>{
         client.frame=()=>{state.frames++;};
         client.settings_revision=()=>0;
         client.game_cursor_request=()=>'0';
-        client.audio_commands=()=>[];
+        client.crest_request=()=>undefined;client.audio_commands=()=>[];
         client.preferences=()=>'';
         client.saved_login=()=>'';
         client.lobby_actions=()=>'[]';
@@ -685,4 +685,13 @@ test('a connection lost while the map is prepared ends the preparation',async()=
     assert.equal(state.begun,undefined);
     assert.equal(messages.at(-1).type,'returning');
     assert.equal(messages.some(message=>message.type==='warning'),false);
+});
+
+test('a chosen crest file reaches the client with the kind that was asked for',()=>{
+    const {state,run}=playing();
+    run(`
+        client.crest_file=(kind,bytes)=>{state.crest=[kind,bytes.length];};
+        handle({type:'crestFile',kind:'insignia',bytes:new Uint8Array(12)});
+    `);
+    assert.deepEqual(Array.from(state.crest),['insignia',12]);
 });
