@@ -10,6 +10,12 @@ use std::sync::Arc;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(super) struct MaterialId(u32);
 
+impl MaterialId {
+    pub fn index(self) -> u128 {
+        self.0.into()
+    }
+}
+
 /// Everything the look of a piece depends on.
 pub(super) struct Look<'a> {
     pub material: &'a Material,

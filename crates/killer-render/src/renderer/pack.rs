@@ -12,11 +12,18 @@ impl GpuDraw {
         self.instances.is_none() && self.moving.is_none()
     }
 
-    /// Near pieces get near numbers, so what is in view is mostly one stretch.
-    pub(super) fn place(&self) -> u32 {
-        let spread = |value: f32| (0..16).fold(0, |bits, bit| bits | (((value / SQUARE).floor() as i32 as u32 >> bit) & 1) << (2 * bit));
-        spread(self.center.x) | spread(self.center.y) << 1
+    /// The turn, the material, the tile, the place and the number, in one because a frame compares thousands of them.
+    pub(super) fn order(&self) -> u128 {
+        let above = |bits: u32, value: u128, all: u128| all << bits | value.min((1 << bits) - 1);
+        let first = above(24, self.material.index(), above(12, u128::from(self.turn), 0));
+        above(48, u128::from(self.number), above(32, u128::from(self.place), above(12, self.tile as u128, first)))
     }
+}
+
+/// Near pieces get near numbers, so what is in view is mostly one stretch.
+pub(super) fn place(center: glam::Vec3) -> u32 {
+    let spread = |value: f32| (0..16).fold(0, |bits, bit| bits | (((value / SQUARE).floor() as i32 as u32 >> bit) & 1) << (2 * bit));
+    spread(center.x) | spread(center.y) << 1
 }
 
 /// The most indices and pieces that one step moves, so that a frame has room for it.
@@ -47,20 +54,25 @@ struct Piece {
 }
 
 /// Moves pieces into shared buffers in steps. They can be drawn at any time, before it as well as after.
-#[derive(Default)]
 pub(super) struct Packing {
+    /// How many bytes a buffer may have.
+    pub largest: u64,
     groups: Vec<Group>,
     pieces: Vec<Piece>,
     next: usize,
 }
 
 impl Packing {
-    /// Pieces that came in one buffer follow each other. All of them go into one group, unless that would be `largest`.
-    pub fn add(&mut self, draw: &GpuDraw, indices: &[u32], largest: u64) {
+    pub fn new(device: &wgpu::Device) -> Self {
+        Self { largest: device.limits().max_buffer_size, groups: Vec::new(), pieces: Vec::new(), next: 0 }
+    }
+
+    /// Pieces that came in one buffer follow each other. All of them go into one group, unless that would be too large.
+    pub fn add(&mut self, draw: &GpuDraw, indices: &[u32]) {
         let known = self.groups.last().and_then(|group| group.sources.last()).filter(|(source, _)| *source == draw.vertices).map(|(_, start)| *start);
         let vertices = if known.is_some() { 0 } else { draw.vertices.size() };
         let bytes = size_of_val(indices) as u64;
-        let full = self.groups.last().is_none_or(|group| group.vertices + vertices > largest || group.indices + bytes > largest);
+        let full = self.groups.last().is_none_or(|group| group.vertices + vertices > self.largest || group.indices + bytes > self.largest);
         if full {
             self.groups.push(Group { sources: Vec::new(), vertices: 0, indices: 0, moved: 0, buffers: None });
         }
@@ -76,7 +88,7 @@ impl Packing {
         };
         group.indices += bytes;
         let first = (start / size_of::<Vertex>() as u64) as u32 + draw.base_vertex as u32;
-        self.pieces.push(Piece { group: number, key: (draw.turn, draw.material, draw.place()), number: draw.number, indices: indices.into(), first });
+        self.pieces.push(Piece { group: number, key: (draw.turn, draw.material, draw.place), number: draw.number, indices: indices.into(), first });
     }
 
     /// The next step, after the last `add`. `draws` are in the order of their numbers, and some may have gone. Returns
@@ -357,6 +369,53 @@ mod tests {
         assert!(renderer.install_draws(&mut install, &scene().draws, &mut Colours) && renderer.pack_draws(&mut install));
         renderer.remove_tile("22_22");
         assert!(!renderer.pack_draws(&mut install));
+    }
+
+    #[test]
+    fn the_last_piece_is_seen_before_during_and_after_packing() {
+        /// Dark on one side and bright on the other.
+        struct Halves;
+        impl TextureSource for Halves {
+            fn texture(&mut self, _: &str) -> Arc<TextureData> {
+                let row = [[20, 20, 20, 255], [20, 20, 20, 255], [240, 240, 240, 255], [240, 240, 240, 255]].concat();
+                Arc::new(TextureData { width: 4, height: 4, format: TextureFormatKind::Rgba8, mips: vec![row.repeat(4)] })
+            }
+        }
+        let shaded = |u: f32| {
+            let mut draw = piece(300.0, 0.0, "halves");
+            for vertex in &mut draw.vertices { vertex.uv = [u, 0.5]; }
+            draw
+        };
+        // As many pieces elsewhere as let the first step end between the two in one place.
+        let elsewhere: Vec<_> = (1..STEP_PIECES).map(|n| piece(10.0, 100.0 + n as f32 * 20.0, "halves")).collect();
+        let picture = |first: f32, second: f32, steps: usize, largest: Option<u64>| {
+            let mut headless = Headless::new(64, 64).unwrap();
+            let renderer = headless.renderer_mut();
+            let scene = Scene { zones: vec![ZoneLighting::default()], ..Default::default() };
+            let mut install = renderer.begin_tile("22_22", &scene, Default::default());
+            if let Some(largest) = largest { install.packing.largest = largest; }
+            for batch in [[elsewhere.as_slice(), &[shaded(first)]].concat(), vec![shaded(second)]] {
+                assert!(renderer.install_draws(&mut install, &batch, &mut Halves));
+            }
+            for _ in 0..steps { renderer.pack_draws(&mut install); }
+            assert!(renderer.finish_tile(install, &scene, &mut Halves) && renderer.show_tile("22_22"));
+            let mut buffers: Vec<&wgpu::Buffer> = Vec::new();
+            for draw in renderer.draws.iter() { if !buffers.contains(&&draw.indices) { buffers.push(&draw.indices); } }
+            let buffers = buffers.len();
+            let at = Vec3::new(300.0, 0.0, 0.0);
+            (buffers, headless.render(&Camera { eye: at - Vec3::Y * 20.0, target: at, ..camera() }, &Environment::default()).unwrap())
+        };
+        let batch = (STEP_PIECES * 4 * size_of::<Vertex>()) as u64;
+        for (first, second) in [(0.25, 0.75), (0.75, 0.25)] {
+            let expected = picture(second, second, 0, None).1;
+            assert!(expected != picture(first, first, 0, None).1);
+            // Two batches as they came, one piece still to be moved, all in one buffer, and in one for each batch.
+            for (steps, largest, buffers) in [(0, None, 2), (2, None, 2), (9, None, 1), (9, Some(batch), 2)] {
+                let (count, seen) = picture(first, second, steps, largest);
+                assert_eq!(count, buffers, "{steps} {largest:?}");
+                assert!(seen == expected, "{second} after {steps} steps, {largest:?}");
+            }
+        }
     }
 
     #[test]

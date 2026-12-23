@@ -7,11 +7,13 @@ use super::*;
 /// say so by returning false.
 pub struct TileInstall {
     name: String,
+    /// That of the tile, which another one of the same name doesn't have. `None` if there is no such tile.
+    number: Option<u64>,
     /// The projector of every draw that has one, by the number of the draw.
     projectors: rustc_hash::FxHashMap<usize, usize>,
     drawn: usize,
     turns: Turns,
-    packing: Packing,
+    pub(super) packing: Packing,
 }
 
 impl Renderer {
@@ -24,7 +26,9 @@ impl Renderer {
         self.zones.extend((0..zone_count).map(|id| scene.zones.get(id).copied().unwrap_or_default()));
         self.zone_buffer = zone_buffer(&self.device, &self.zones, 0);
         self.uniform_slots.get_mut().groups.clear();
+        self.begun += 1;
         self.tiles.push(GpuTile {
+            number: self.begun,
             projectors: scene.projectors.clone(),
             visible_projectors: Vec::new(),
             moving: Vec::new(),
@@ -41,16 +45,17 @@ impl Renderer {
         });
         self.update_projector_visibility();
         let projectors = scene.projectors.iter().enumerate().flat_map(|(projector, state)| state.draws.iter().map(move |&draw| (draw, projector))).collect();
-        TileInstall { name: name.to_owned(), projectors, drawn: 0, turns: Turns::default(), packing: Packing::default() }
+        TileInstall { name: name.to_owned(), number: Some(self.begun), projectors, drawn: 0, turns: Turns::default(), packing: Packing::new(&self.device) }
     }
 
     /// Prepares draws for a tile that is there already, to take the place of others with `exchange_draws`.
     pub fn begin_exchange(&self, name: &str) -> TileInstall {
-        TileInstall { name: name.to_owned(), projectors: Default::default(), drawn: 0, turns: Turns::default(), packing: Packing::default() }
+        let number = self.tiles.iter().find(|tile| tile.name == name).map(|tile| tile.number);
+        TileInstall { name: name.to_owned(), number, projectors: Default::default(), drawn: 0, turns: Turns::default(), packing: Packing::new(&self.device) }
     }
 
     fn installing(&self, install: &TileInstall) -> Option<usize> {
-        self.tiles.iter().position(|tile| tile.name == install.name)
+        self.tiles.iter().position(|tile| Some(tile.number) == install.number)
     }
 
     /// One lightmap group after the other, all of them before the first draw.
@@ -67,11 +72,10 @@ impl Renderer {
     /// The next draws of the scene, in its order.
     pub fn install_draws(&mut self, install: &mut TileInstall, draws: &[MeshDraw], textures: &mut dyn TextureSource) -> bool {
         let Some(tile) = self.installing(install) else { return false };
-        let largest = self.device.limits().max_buffer_size;
         for (draw, geometry) in draws.iter().zip(self.shared_geometry(draws)) {
             if let Some(mut gpu) = self.gpu_draw_geometry(draw, textures, tile, geometry) {
                 install.turns.take(&mut gpu, draw);
-                install.packing.add(&gpu, &draw.indices, largest);
+                install.packing.add(&gpu, &draw.indices);
                 gpu.projector = install.projectors.get(&install.drawn).copied();
                 self.draws.prepare(gpu);
             }
@@ -263,6 +267,20 @@ mod tests {
         assert!(!renderer.install_draws(&mut steps, &second.draws[1..], &mut White));
         assert!(!renderer.finish_tile(steps, &second, &mut White) && !renderer.show_tile("22_24"));
         assert!(places(renderer).is_empty());
+    }
+
+    #[test]
+    fn an_old_install_leaves_a_new_tile_of_the_same_name_alone() {
+        let mut headless = Headless::new(64, 64).unwrap();
+        let renderer = headless.renderer_mut();
+        let (first, second) = (scene(&[10.0, 20.0]), scene(&[30.0, 40.0]));
+        let mut old = install(renderer, "22_22", &first, 1);
+        let mut new = install(renderer, "22_22", &second, 1);
+        assert!(!renderer.install_draws(&mut old, &first.draws[1..], &mut White) && !renderer.pack_draws(&mut old));
+        assert!(!renderer.finish_tile(old, &first, &mut White));
+        assert!(renderer.install_draws(&mut new, &second.draws[1..], &mut White));
+        assert!(renderer.finish_tile(new, &second, &mut White) && renderer.show_tile("22_22"));
+        assert_eq!(places(renderer).iter().map(|place| place.0).collect::<Vec<_>>(), [30.0, 40.0]);
     }
 
     #[test]

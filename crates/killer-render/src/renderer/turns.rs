@@ -53,7 +53,7 @@ impl Turns {
             return;
         }
         let number = self.pieces.len() as u32;
-        let key = (piece.material, piece.place());
+        let key = (piece.material, piece.place);
         let mut turn = 0;
         for surface in surfaces(draw, number) {
             let steps = surface.normal * STEPS;

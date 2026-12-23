@@ -123,6 +123,8 @@ struct GpuDraw {
     index_count: u32,
     /// A later piece has a higher one.
     number: u64,
+    /// Near pieces have near ones: see `pack`.
+    place: u32,
     material: MaterialId,
     kind: DrawKind,
     fade: Option<[f32; 2]>,
@@ -205,6 +207,8 @@ struct GpuTile {
     visible_projectors: Vec<bool>,
     moving: Vec<movers::MovingState>,
     name: String,
+    /// Tells it from another one of the same name.
+    number: u64,
     zone_base: u32,
     zone_count: usize,
     lightmap_base: usize,
@@ -391,6 +395,8 @@ pub struct Renderer {
     shared: SharedMaterials,
     /// How many pieces there have been.
     made: u64,
+    /// How many times a tile was begun.
+    begun: u64,
     material_upload: MaterialUpload,
     time: f32,
     terrain_range: f32,
@@ -496,6 +502,7 @@ impl Renderer {
             materials,
             shared: SharedMaterials::default(),
             made: 0,
+            begun: 0,
             material_upload: MaterialUpload::default(),
             time: 0.0,
             terrain_range: f32::INFINITY,
@@ -1035,11 +1042,11 @@ impl Renderer {
     fn add_draws(&mut self, tile: usize, draws: &[MeshDraw], textures: &mut dyn TextureSource) {
         self.reserve_materials(draws.iter().map(|draw| draw.material.passes.len() as u32).sum());
         let mut added = Vec::with_capacity(draws.len());
-        let (mut turns, mut packing, largest) = (Turns::default(), Packing::default(), self.device.limits().max_buffer_size);
+        let (mut turns, mut packing) = (Turns::default(), Packing::new(&self.device));
         for (draw, geometry) in draws.iter().zip(self.shared_geometry(draws)) {
             if let Some(mut gpu) = self.gpu_draw_geometry(draw, textures, tile, geometry) {
                 turns.take(&mut gpu, draw);
-                packing.add(&gpu, &draw.indices, largest);
+                packing.add(&gpu, &draw.indices);
                 added.push(gpu);
             }
         }
@@ -1283,7 +1290,7 @@ impl Renderer {
             })
         });
         self.made += 1;
-        Some(GpuDraw { instances, instance_count: draw.instances.len().max(1) as u32, projector: None, source: 0, moving: None, spawned: None, vertices, indices, base_vertex, first_index, index_count: draw.indices.len() as u32, number: self.made, material, kind: draw.kind, fade: draw.fade, solid, turn: 0, pass: draw.pass, sort_level: draw.material.sorting_level, center, radius, zone, sector: draw.sector, actor: draw.actor, view, tile })
+        Some(GpuDraw { instances, instance_count: draw.instances.len().max(1) as u32, projector: None, source: 0, moving: None, spawned: None, vertices, indices, base_vertex, first_index, index_count: draw.indices.len() as u32, number: self.made, place: pack::place(center), material, kind: draw.kind, fade: draw.fade, solid, turn: 0, pass: draw.pass, sort_level: draw.material.sorting_level, center, radius, zone, sector: draw.sector, actor: draw.actor, view, tile })
     }
 
     pub fn upload_character(&mut self, mesh: &CharacterMesh, textures: &mut dyn TextureSource) -> CharacterId {
@@ -1953,15 +1960,16 @@ impl Renderer {
                         _ => 2,
                     };
                     let grouped = matches!(group, 1 | 2);
-                    (group, grouped.then_some((draw.turn, draw.material, draw.tile, draw.first_index)))
+                    // The order they are packed in, so that it stays the same before, during and after that.
+                    (group, if grouped { draw.order() } else { 0 })
                 });
             }
         }
         layers.sort_by_key(|draw| match draw.pass {
             // The sectors of the ground lie side by side, so within a layer their order doesn't matter.
-            Pass::Layer(layer) if draw.kind == DrawKind::Terrain => (layer, Some((draw.material, draw.tile, draw.first_index))),
-            Pass::Layer(layer) => (layer, None),
-            _ => (0, None),
+            Pass::Layer(layer) if draw.kind == DrawKind::Terrain => (layer, draw.order()),
+            Pass::Layer(layer) => (layer, 0),
+            _ => (0, 0),
         });
         translucent.sort_by(|a, b| {
             let da = (a.center - eye).length_squared();
