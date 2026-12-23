@@ -1,5 +1,6 @@
 use super::GroundGrid;
 use glam::{Vec2, Vec3};
+use killer_platform::slices;
 use std::io::{self, Read, Write};
 
 const MAGIC: &[u8; 8] = b"KLRGND01";
@@ -19,20 +20,27 @@ fn read_u32(input: &mut impl Read) -> io::Result<u32> {
     Ok(u32::from_le_bytes(bytes))
 }
 
-/// `bytes` of data, in pieces so that a damaged length can't ask for all the memory there is.
-fn read_bytes(input: &mut impl Read, bytes: u64) -> io::Result<Vec<u8>> {
-    let mut data = Vec::new();
-    input.take(bytes).read_to_end(&mut data)?;
-    if data.len() as u64 == bytes { Ok(data) } else { Err(invalid()) }
+/// Reads `count` parts of `WORDS` words, with a look at the time in between. The list grows as it is read, so that a damaged
+/// count can't ask for all the memory there is.
+async fn read_parts<const WORDS: usize, T>(input: &mut impl Read, count: u32, part: impl Fn([u32; WORDS]) -> T) -> io::Result<Vec<T>> {
+    const STEP: usize = 1024;
+    let mut left = count as usize;
+    let mut list = Vec::with_capacity(left.min(1 << 20));
+    let mut bytes = vec![0; STEP.min(left) * WORDS * 4];
+    while left > 0 {
+        slices::breathe().await;
+        let now = STEP.min(left);
+        let bytes = &mut bytes[..now * WORDS * 4];
+        input.read_exact(bytes)?;
+        list.extend(bytes.as_chunks::<4>().0.as_chunks::<WORDS>().0.iter().map(|words| part(words.map(u32::from_le_bytes))));
+        left -= now;
+    }
+    Ok(list)
 }
 
-fn words(data: &[u8]) -> impl Iterator<Item = u32> {
-    data.as_chunks::<4>().0.iter().map(|word| u32::from_le_bytes(*word))
-}
-
-fn read_list(input: &mut impl Read, limit: u32) -> io::Result<Vec<u32>> {
+async fn read_list(input: &mut impl Read, limit: u32) -> io::Result<Vec<u32>> {
     let count = read_u32(input)?;
-    let list: Vec<u32> = words(&read_bytes(input, u64::from(count) * 4)?).collect();
+    let list = read_parts(input, count, |[value]| value).await?;
     if list.iter().any(|&value| value > limit) { return Err(invalid()); }
     Ok(list)
 }
@@ -52,15 +60,20 @@ impl GroundGrid {
         self.seam.as_ref().map_or(Ok(()), |seam| seam.write(out))
     }
 
+    #[cfg(test)]
     pub fn read_cache(input: &mut impl Read) -> io::Result<Self> {
+        slices::finish(Self::read_in_slices(input))
+    }
+
+    pub async fn read_in_slices(input: &mut impl Read) -> io::Result<Self> {
         let mut magic = [0; 8];
         input.read_exact(&mut magic)?;
         if &magic != MAGIC { return Err(invalid()); }
-        let mut grid = Self::read(input)?;
+        let mut grid = Self::read(input).await?;
         let mut seam = [0];
         input.read_exact(&mut seam)?;
         if seam[0] != 0 {
-            grid.seam = Some(Box::new(Self::read(input)?));
+            grid.seam = Some(Box::new(Self::read(input).await?));
             input.read_exact(&mut seam)?;
             // A seam has none of its own.
             if seam[0] != 0 { return Err(invalid()); }
@@ -68,14 +81,16 @@ impl GroundGrid {
         Ok(grid)
     }
 
-    fn read(input: &mut impl Read) -> io::Result<Self> {
+    async fn read(input: &mut impl Read) -> io::Result<Self> {
         let origin = Vec2::new(f32::from_bits(read_u32(input)?), f32::from_bits(read_u32(input)?));
         let (columns, rows, count) = (read_u32(input)? as usize, read_u32(input)? as usize, read_u32(input)?);
-        let points: Vec<f32> = words(&read_bytes(input, u64::from(count) * 36)?).map(f32::from_bits).collect();
-        let triangles: Vec<[Vec3; 3]> = points.as_chunks::<9>().0.iter().map(|p| [Vec3::new(p[0], p[1], p[2]), Vec3::new(p[3], p[4], p[5]), Vec3::new(p[6], p[7], p[8])]).collect();
-        let cell_start = read_list(input, u32::MAX)?;
-        let cell_triangles = read_list(input, count.saturating_sub(1))?;
-        let large_triangles = read_list(input, count.saturating_sub(1))?;
+        let triangles: Vec<[Vec3; 3]> = read_parts(input, count, |words: [u32; 9]| {
+            let p = words.map(f32::from_bits);
+            [Vec3::new(p[0], p[1], p[2]), Vec3::new(p[3], p[4], p[5]), Vec3::new(p[6], p[7], p[8])]
+        }).await?;
+        let cell_start = read_list(input, u32::MAX).await?;
+        let cell_triangles = read_list(input, count.saturating_sub(1)).await?;
+        let large_triangles = read_list(input, count.saturating_sub(1)).await?;
         let cells = columns.checked_mul(rows).ok_or_else(invalid)?;
         let fits = if cells == 0 { cell_start.is_empty() && cell_triangles.is_empty() } else {
             cell_start.len() == cells + 1 && cell_start.is_sorted() && cell_start.last().is_some_and(|&end| end as usize == cell_triangles.len())

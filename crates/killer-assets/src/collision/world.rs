@@ -366,7 +366,7 @@ fn shorten(start: Vec3,hit: TraceHit,margin: f64) -> f32 {
     (((distance+margin)*hit.time as f64)/(distance+0.0001_f32 as f64)).min(1.0) as f32
 }
 
-fn world_box(bounds: [[f32;3];2],transform: Mat4) -> (Vec3,Vec3) {
+pub(super) fn world_box(bounds: [[f32;3];2],transform: Mat4) -> (Vec3,Vec3) {
     let mut lo = Vec3::splat(f32::INFINITY);
     let mut hi = Vec3::splat(f32::NEG_INFINITY);
     for corner in 0..8 {
