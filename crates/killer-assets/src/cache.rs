@@ -14,8 +14,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 pub const MAGIC: &[u8; 8] = b"KLRSCN\0\0";
-pub const FORMAT_VERSION: u32 = 18;
+pub const FORMAT_VERSION: u32 = 19;
+mod collision;
 mod movers;
+pub use collision::{read_collision, write_collision};
 const APP_DIR: &str = "killer";
 const CACHE_DIR: &str = "cache";
 const EXTENSION: &str = "scene";
@@ -224,6 +226,8 @@ struct Reader<I: Read> {
 type R<T> = Result<T, CacheError>;
 
 const MAX_ITEMS: usize = 1 << 28;
+/// Long lists grow by so many items as they are read. A damaged length then can't ask for more memory than the file fills.
+const GROWTH: usize = 1 << 16;
 
 impl<I: Read> Reader<I> {
     fn array<const N: usize>(&mut self) -> R<[u8; N]> {
@@ -233,9 +237,9 @@ impl<I: Read> Reader<I> {
     }
 
     fn take(&mut self, n: usize) -> R<Vec<u8>> {
-        let mut out = vec![0u8; n];
-        self.input.read_exact(&mut out).map_err(|_| CacheError::Truncated)?;
-        Ok(out)
+        let mut out = Vec::with_capacity(n.min(GROWTH));
+        (&mut self.input).take(n as u64).read_to_end(&mut out).map_err(|_| CacheError::Truncated)?;
+        if out.len() == n { Ok(out) } else { Err(CacheError::Truncated) }
     }
 
     fn u8(&mut self) -> R<u8> {
@@ -795,8 +799,16 @@ fn read_vertices<I: Read>(r: &mut Reader<I>) -> R<Vec<Vertex>> {
         return Ok(Vec::new());
     }
     let columns = r.u8()?;
-    let mut vertices = vec![Vertex::zeroed(); count];
-    read_column(r, &mut vertices, columns & COLUMN_POSITION != 0, |v| &mut v.position)?;
+    let one_place = columns & COLUMN_POSITION != 0;
+    if one_place && count > GROWTH {
+        return Err(CacheError::Invalid("vertices"));
+    }
+    let mut vertices = Vec::new();
+    while vertices.len() < count {
+        let start = vertices.len();
+        vertices.resize(count.min(start + GROWTH), Vertex::zeroed());
+        read_column(r, &mut vertices[start..], one_place, |v| &mut v.position)?;
+    }
     read_column(r, &mut vertices, columns & COLUMN_NORMAL != 0, |v| &mut v.normal)?;
     read_column(r, &mut vertices, columns & COLUMN_UV != 0, |v| &mut v.uv)?;
     read_column(r, &mut vertices, columns & COLUMN_MASK_UV != 0, |v| &mut v.mask_uv)?;
@@ -868,8 +880,13 @@ fn pod_vec<T: bytemuck::Pod, I: Read>(r: &mut Reader<I>) -> R<Vec<T>> {
     if !bytes.is_multiple_of(size) {
         return Err(CacheError::Invalid("pod"));
     }
-    let mut out: Vec<T> = vec![T::zeroed(); bytes / size];
-    r.input.read_exact(bytemuck::cast_slice_mut(&mut out)).map_err(|_| CacheError::Truncated)?;
+    let count = bytes / size;
+    let mut out: Vec<T> = Vec::new();
+    while out.len() < count {
+        let start = out.len();
+        out.resize(count.min(start + GROWTH), T::zeroed());
+        r.input.read_exact(bytemuck::cast_slice_mut(&mut out[start..])).map_err(|_| CacheError::Truncated)?;
+    }
     Ok(out)
 }
 
@@ -1077,15 +1094,15 @@ pub fn encode_to_vec(stamp: &SourceStamp, cached: &CachedScene) -> Vec<u8> {
 }
 
 pub fn encode<W: Write>(out: W, stamp: &SourceStamp, scene: &Scene, textures: &[(String, Arc<TextureData>)], alpha_maps: &[(String, Arc<TextureData>)]) -> io::Result<()> {
-    encode_draws(out, stamp, scene, textures, alpha_maps, scene.draws.iter(), |_| {})
+    encode_draws(out, stamp, (scene, DrawSummary::of(&scene.draws)), textures, alpha_maps, scene.draws.iter(), |_| {})
 }
 
 pub fn encode_consuming<W: Write>(out: W, stamp: &SourceStamp, mut scene: Scene, textures: &[(String, Arc<TextureData>)], alpha_maps: &[(String, Arc<TextureData>)], consume: impl FnMut(MeshDraw)) -> io::Result<()> {
     let draws = std::mem::take(&mut scene.draws);
-    encode_draws(out, stamp, &scene, textures, alpha_maps, draws.into_iter(), consume)
+    encode_draws(out, stamp, (&scene, DrawSummary::of(&draws)), textures, alpha_maps, draws.into_iter(), consume)
 }
 
-fn encode_draws<W: Write, T: std::borrow::Borrow<MeshDraw>>(out: W, stamp: &SourceStamp, scene: &Scene, textures: &[(String, Arc<TextureData>)], alpha_maps: &[(String, Arc<TextureData>)], draws: impl ExactSizeIterator<Item = T>, mut consume: impl FnMut(T)) -> io::Result<()> {
+fn encode_draws<W: Write, T: std::borrow::Borrow<MeshDraw>>(out: W, stamp: &SourceStamp, (scene, summary): (&Scene, DrawSummary), textures: &[(String, Arc<TextureData>)], alpha_maps: &[(String, Arc<TextureData>)], draws: impl ExactSizeIterator<Item = T>, mut consume: impl FnMut(T)) -> io::Result<()> {
     let mut w = Writer { out, error: None };
     w.put(MAGIC);
     w.u32(FORMAT_VERSION);
@@ -1106,12 +1123,6 @@ fn encode_draws<W: Write, T: std::borrow::Borrow<MeshDraw>>(out: W, stamp: &Sour
     }
     w.len(scene.moving.len());
     for actor in &scene.moving { movers::write(&mut w, actor); }
-    w.len(draws.len());
-    for draw in draws {
-        write_draw(&mut w, draw.borrow());
-        if let Some(error) = w.error.take() { return Err(error); }
-        consume(draw);
-    }
     w.len(scene.lightmaps.len());
     for group in &scene.lightmaps {
         w.u32(group.width);
@@ -1174,6 +1185,14 @@ fn encode_draws<W: Write, T: std::borrow::Borrow<MeshDraw>>(out: W, stamp: &Sour
     for info in &scene.fog_infos {
         write_fog_info(&mut w, info);
     }
+    w.u32(summary.passes);
+    w.u8(summary.highest_zone);
+    w.len(draws.len());
+    for draw in draws {
+        write_draw(&mut w, draw.borrow());
+        if let Some(error) = w.error.take() { return Err(error); }
+        consume(draw);
+    }
     for list in [textures, alpha_maps] {
         w.len(list.len());
         for (name, data) in list {
@@ -1187,58 +1206,106 @@ fn encode_draws<W: Write, T: std::borrow::Borrow<MeshDraw>>(out: W, stamp: &Sour
     }
 }
 
+/// What has to be known about all the draws of a scene before the first one.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct DrawSummary {
+    pub passes: u32,
+    pub highest_zone: u8,
+}
+
+impl DrawSummary {
+    pub fn of(draws: &[MeshDraw]) -> Self {
+        Self { passes: draws.iter().map(|draw| draw.material.passes.len() as u32).sum(), highest_zone: draws.iter().map(|draw| draw.zone).max().unwrap_or(0) }
+    }
+}
+
+/// Reads the draws of a scene one at a time, for somebody who can't stop for all of them.
+pub struct SceneReader<I: Read> {
+    reader: Reader<I>,
+    left: usize,
+    pub summary: DrawSummary,
+}
+
+impl<I: Read> SceneReader<I> {
+    /// The scene comes without its draws.
+    pub fn open(input: I, stamp: &SourceStamp) -> R<(Scene, Self)> {
+        let mut r = Reader { input };
+        if r.array::<8>()? != *MAGIC {
+            return Err(CacheError::BadMagic);
+        }
+        let version = r.u32()?;
+        if version != FORMAT_VERSION {
+            return Err(CacheError::Version(version));
+        }
+        let stored = SourceStamp { size: r.u64()?, hash: r.u64()? };
+        if stored != *stamp {
+            return Err(CacheError::Stale);
+        }
+        let projectors = r.vec(|r| Ok(crate::scene::projectors::ProjectorState {
+            enabled: r.bool()?,
+            visibility: ue2_level::projectors::Visibility {
+                only_owner: r.bool()?, owner_no_see: r.bool()?,
+                high_detail: r.bool()?, super_high_detail: r.bool()?,
+            },
+            detail: r.u8()?,
+            owners: r.vec(|r| r.str())?,
+            draws: r.vec(|r| Ok(r.u32()? as usize))?,
+        }))?;
+        let moving = r.vec(movers::read)?;
+        let lightmaps = r.vec(|r| {
+            Ok(LightmapGroup {
+                width: r.u32()?,
+                height: r.u32()?,
+                format: format(r.u8()?)?,
+                slices: r.vec(|r| r.vec(|r| r.bytes()))?,
+            })
+        })?;
+        let zones = r.vec(read_zone)?;
+        let lights = r.vec(|r| Ok(PointLight { source: r.u32()? as usize, position: Vec3::from(r.f32s::<3>()?), radius: r.f32()?, color: r.f32s()?, brightness: r.f32()?, direction: Vec3::from(r.f32s::<3>()?), effect: r.u8()?, cone: r.u8()?, special_lit: r.bool()? }))?;
+        let bounds_min = r.f32s()?;
+        let coronas = r.vec(|r| Ok(crate::scene::lights::CoronaLight {
+            position: Vec3::from(r.f32s::<3>()?), radius: r.f32()?, hue: r.u8()?, saturation: r.u8()?,
+            min_size: r.f32()?, max_size: r.f32()?, draw_scale: r.f32()?, scale_glow: r.f32()?, material: read_material(r)?,
+        }))?;
+        let bounds_max = r.f32s()?;
+        let terrain_range = r.f32()?;
+        let sky_bodies = r.vec(read_body)?;
+        let flares = r.vec(|r| Ok(Flare { texture: r.str()?, offset: r.f32()?, scale: r.f32()? }))?;
+        let global_fog = GlobalFog { start: r.f32()?, end: r.f32()?, speed: r.f32()?, level: r.u32()? as usize };
+        let fog_infos = r.vec(read_fog_info)?;
+        let summary = DrawSummary { passes: r.u32()?, highest_zone: r.u8()? };
+        let left = r.len()?;
+        let scene = Scene { projectors, moving, emitters: Vec::new(), draws: Vec::new(), lightmaps, zones, lights, coronas, bounds_min, bounds_max, terrain_range, sky_bodies, flares, global_fog, fog_infos };
+        Ok((scene, Self { reader: r, left, summary }))
+    }
+
+    pub fn next_draw(&mut self) -> R<Option<MeshDraw>> {
+        let Some(left) = self.left.checked_sub(1) else { return Ok(None) };
+        self.left = left;
+        read_draw(&mut self.reader).map(Some)
+    }
+
+    /// The textures and alpha maps that came with the scene. They are behind the last draw.
+    fn textures(mut self) -> R<(NamedTextures, NamedTextures)> {
+        let r = &mut self.reader;
+        let textures = r.vec(|r| Ok((r.str()?, Arc::new(read_texture(r)?))))?;
+        let alpha_maps = r.vec(|r| Ok((r.str()?, Arc::new(read_texture(r)?))))?;
+        if !r.at_end()? {
+            return Err(CacheError::Invalid("sobra"));
+        }
+        Ok((textures, alpha_maps))
+    }
+}
+
+type NamedTextures = Vec<(String, Arc<TextureData>)>;
+
 pub fn decode<I: Read>(input: I, stamp: &SourceStamp) -> R<CachedScene> {
-    let mut r = Reader { input };
-    if r.array::<8>()? != *MAGIC {
-        return Err(CacheError::BadMagic);
+    let (mut scene, mut reader) = SceneReader::open(input, stamp)?;
+    scene.draws.reserve(reader.left.min(1 << 16));
+    while let Some(draw) = reader.next_draw()? {
+        scene.draws.push(draw);
     }
-    let version = r.u32()?;
-    if version != FORMAT_VERSION {
-        return Err(CacheError::Version(version));
-    }
-    let stored = SourceStamp { size: r.u64()?, hash: r.u64()? };
-    if stored != *stamp {
-        return Err(CacheError::Stale);
-    }
-    let projectors = r.vec(|r| Ok(crate::scene::projectors::ProjectorState {
-        enabled: r.bool()?,
-        visibility: ue2_level::projectors::Visibility {
-            only_owner: r.bool()?, owner_no_see: r.bool()?,
-            high_detail: r.bool()?, super_high_detail: r.bool()?,
-        },
-        detail: r.u8()?,
-        owners: r.vec(|r| r.str())?,
-        draws: r.vec(|r| Ok(r.u32()? as usize))?,
-    }))?;
-    let moving = r.vec(movers::read)?;
-    let draws = r.vec(read_draw)?;
-    let lightmaps = r.vec(|r| {
-        Ok(LightmapGroup {
-            width: r.u32()?,
-            height: r.u32()?,
-            format: format(r.u8()?)?,
-            slices: r.vec(|r| r.vec(|r| r.bytes()))?,
-        })
-    })?;
-    let zones = r.vec(read_zone)?;
-    let lights = r.vec(|r| Ok(PointLight { source: r.u32()? as usize, position: Vec3::from(r.f32s::<3>()?), radius: r.f32()?, color: r.f32s()?, brightness: r.f32()?, direction: Vec3::from(r.f32s::<3>()?), effect: r.u8()?, cone: r.u8()?, special_lit: r.bool()? }))?;
-    let bounds_min = r.f32s()?;
-    let coronas = r.vec(|r| Ok(crate::scene::lights::CoronaLight {
-        position: Vec3::from(r.f32s::<3>()?), radius: r.f32()?, hue: r.u8()?, saturation: r.u8()?,
-        min_size: r.f32()?, max_size: r.f32()?, draw_scale: r.f32()?, scale_glow: r.f32()?, material: read_material(r)?,
-    }))?;
-    let bounds_max = r.f32s()?;
-    let terrain_range = r.f32()?;
-    let sky_bodies = r.vec(read_body)?;
-    let flares = r.vec(|r| Ok(Flare { texture: r.str()?, offset: r.f32()?, scale: r.f32()? }))?;
-    let global_fog = GlobalFog { start: r.f32()?, end: r.f32()?, speed: r.f32()?, level: r.u32()? as usize };
-    let fog_infos = r.vec(read_fog_info)?;
-    let textures = r.vec(|r| Ok((r.str()?, Arc::new(read_texture(r)?))))?;
-    let alpha_maps = r.vec(|r| Ok((r.str()?, Arc::new(read_texture(r)?))))?;
-    if !r.at_end()? {
-        return Err(CacheError::Invalid("sobra"));
-    }
-    let scene = Scene { projectors, moving, emitters: Vec::new(), draws, lightmaps, zones, lights, coronas, bounds_min, bounds_max, terrain_range, sky_bodies, flares, global_fog, fog_infos };
+    let (textures, alpha_maps) = reader.textures()?;
     Ok(CachedScene { scene, textures, alpha_maps })
 }
 
@@ -1558,6 +1625,11 @@ mod tests {
         let vertices = vec![vertex(0.0, 0.0), vertex(1.0, 0.5), vertex(2.0, 1.0)];
         assert_eq!(constant_columns(&vertices), COLUMN_NORMAL | COLUMN_MASK_UV | COLUMN_COLOR);
         assert_eq!(constant_columns(&[]), 0);
+        for (columns, error) in [(0, CacheError::Truncated), (COLUMN_POSITION, CacheError::Invalid("vertices"))] {
+            let mut damaged = (MAX_ITEMS as u32).to_le_bytes().to_vec();
+            damaged.push(columns);
+            assert_eq!(format!("{:?}", read_vertices(&mut Reader { input: damaged.as_slice() }).unwrap_err()), format!("{error:?}"));
+        }
         assert_eq!(constant_columns(&vertices[..1]), COLUMN_POSITION | COLUMN_NORMAL | COLUMN_UV | COLUMN_MASK_UV | COLUMN_COLOR);
         let mut out = Vec::new();
         let mut w = Writer { out: &mut out, error: None };

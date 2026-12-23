@@ -1,3 +1,4 @@
+use killer_platform::{deferred_io, slices};
 use super::{DrawKind, MeshDraw, Pass, Vertex, resolve_material, texture_material};
 use crate::client::Client;
 use crate::options::{ClientOptions, range_units};
@@ -32,12 +33,25 @@ pub struct EmitterPart {
 }
 
 pub fn build(client: &mut Client, level: &Level, options: &ClientOptions) -> Vec<EmitterAsset> {
-    let lighting = level.emitters.iter().flat_map(|a| &a.sprites).any(|e| e.mesh.as_ref().or(e.vertex_mesh.as_ref()).is_some_and(|m| m.own_blend)).then(|| std::sync::Arc::new(super::actor_lighting::LightMap::new(level, &super::lights::point_lights(&level.lights))));
+    slices::finish(build_in_slices(client, level, options))
+}
+
+pub async fn build_in_slices(client: &mut Client, level: &Level, options: &ClientOptions) -> Vec<EmitterAsset> {
+    let lit = level.emitters.iter().flat_map(|a| &a.sprites).any(|e| e.mesh.as_ref().or(e.vertex_mesh.as_ref()).is_some_and(|m| m.own_blend));
+    let lighting = if lit { Some(std::sync::Arc::new(super::actor_lighting::LightMap::new_in_slices(level, &super::lights::point_lights(&level.lights)).await)) } else { None };
     let mut bitmap_materials = std::collections::HashMap::new();
-    level.emitters.iter().map(|actor| {
+    let mut assets = Vec::with_capacity(level.emitters.len());
+    for actor in &level.emitters {
+        slices::breathe().await;
         let zone = level.bsp_tree.zone_at(actor.location);
-        emitter_asset(client, actor, Some(level), zone, lighting.clone(), &mut bitmap_materials, range_units(options.clipping.actor))
-    }).collect()
+        assets.push(client.read_later(|client| {
+            let asset = emitter_asset(client, actor, Some(level), zone, lighting.clone(), &mut bitmap_materials, range_units(options.clipping.actor));
+            // What it found missing before its files came must not stay.
+            if deferred_io::blocked() { bitmap_materials.clear(); }
+            asset
+        }).await);
+    }
+    assets
 }
 
 pub fn effect_asset(client: &mut Client, actor: &Emitter, options: &ClientOptions) -> EmitterAsset {

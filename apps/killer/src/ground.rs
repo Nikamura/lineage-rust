@@ -2,6 +2,10 @@ use glam::{Mat4, Vec2, Vec3};
 use killer_assets::scene::{DrawKind, MeshDraw, Pass, Scene};
 use killer_world::Entity;
 
+#[cfg(any(test, target_arch = "wasm32"))]
+#[path = "ground/cache.rs"]
+mod cache;
+
 pub const WALKABLE_FLOOR_Z: f32 = 0.7;
 pub const ENGINE_PLACE_ABOVE: f32 = 20.0;
 pub const ENGINE_PLACE_BELOW: f32 = 10.0;

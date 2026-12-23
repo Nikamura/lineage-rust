@@ -116,6 +116,19 @@ impl Default for WetRuntime {
     }
 }
 
+fn layered_key(dimension: wgpu::TextureViewDimension, paths: &[String]) -> String {
+    format!("{:?}#{}", dimension, paths.iter().map(|path| path.to_lowercase()).collect::<Vec<_>>().join("|"))
+}
+
+/// The name under which the pictures of a material stage are kept.
+pub fn array_key(paths: &[String]) -> String {
+    layered_key(wgpu::TextureViewDimension::D2Array, paths)
+}
+
+pub fn alpha_key(path: &str) -> String {
+    format!("D2#alpha#{}", path.to_lowercase())
+}
+
 fn white_data() -> Arc<TextureData> {
     Arc::new(TextureData { width: 1, height: 1, format: TextureFormatKind::Rgba8, mips: vec![vec![255, 255, 255, 255]] })
 }
@@ -280,6 +293,11 @@ impl GpuTextures {
         self.sized_view(device, queue, source, path).0
     }
 
+    /// The names of what is here already, as `array_key` and `alpha_key` make them.
+    pub fn held(&self) -> impl Iterator<Item = &String> {
+        self.views.iter().filter(|(_, held)| held.view.strong_count() > 0).map(|(key, _)| key)
+    }
+
     pub fn sized_view(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, source: &mut dyn TextureSource, path: &str) -> (SharedView, [f32; 2]) {
         if path.is_empty() {
             return (self.white.clone(), [1.0, 1.0]);
@@ -288,7 +306,7 @@ impl GpuTextures {
     }
 
     pub fn alpha_map_view(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, source: &mut dyn TextureSource, path: &str) -> SharedView {
-        let key = format!("D2#alpha#{}", path.to_lowercase());
+        let key = alpha_key(path);
         if let Some(entry) = self.cached(&key) {
             return entry.0.clone();
         }
@@ -331,7 +349,7 @@ impl GpuTextures {
     }
 
     fn layered_view(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, source: &mut dyn TextureSource, paths: &[String], dimension: wgpu::TextureViewDimension) -> (SharedView, [f32; 2]) {
-        let key = format!("{:?}#{}", dimension, paths.iter().map(|path| path.to_lowercase()).collect::<Vec<_>>().join("|"));
+        let key = layered_key(dimension, paths);
         if let Some(entry) = self.cached(&key) {
             return entry;
         }

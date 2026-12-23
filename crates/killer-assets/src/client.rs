@@ -9,7 +9,7 @@ use l2_dat::{
     npcname, questname, skillgrp, skillname, sysstring, symbolname, systemmsg, weapongrp, zonename,
 };
 use std::collections::{HashMap, HashSet};
-use killer_platform::{deferred_io, fs};
+use killer_platform::{deferred_io, fs, slices};
 use std::io;
 use std::path::{Path, PathBuf};
 use thiserror::Error;
@@ -277,6 +277,24 @@ impl Client {
         loaded
     }
 
+    /// Reads what the work of a slice needs, while others use the thread. Outside of a slice it waits for the files itself.
+    pub async fn read_later<T>(&mut self, mut load: impl FnMut(&mut Self) -> T) -> T {
+        if !slices::active() {
+            return load(self);
+        }
+        loop {
+            match self.attempt(&mut load) {
+                Ok(loaded) => return loaded,
+                Err(missing) => {
+                    deferred_io::dispatch();
+                    while !deferred_io::ready(&missing) {
+                        slices::pause().await;
+                    }
+                }
+            }
+        }
+    }
+
     pub fn level_path(&self, tile: &str) -> Result<PathBuf, AssetError> {
         find_file(&self.root.join("maps"), tile, "unr").ok_or_else(|| AssetError::NotFound(format!("maps/{tile}.unr")))
     }
@@ -324,13 +342,26 @@ impl Client {
     }
 
     pub fn read_system_file(&mut self, name: &str) -> Result<Vec<u8>, AssetError> {
+        let (raw, path) = self.read_encrypted_system_file(name)?;
+        decrypt(&raw, &path)
+    }
+
+    /// The same, some blocks at a time where opening them takes long.
+    async fn read_system_file_in_slices(&mut self, name: &str) -> Result<Vec<u8>, AssetError> {
+        let (raw, path) = self.read_later(|client| client.read_encrypted_system_file(name)).await?;
+        slices::breathe().await;
+        let Some(mut file) = l2_crypto::in_blocks(&raw).map_err(crypto_error)? else { return decrypt(&raw, &path) };
+        while file.open_blocks(BLOCKS_IN_A_SLICE).map_err(crypto_error)? { slices::breathe().await; }
+        slices::breathe().await;
+        file.finish().map_err(crypto_error)
+    }
+
+    fn read_encrypted_system_file(&mut self, name: &str) -> Result<(Vec<u8>, PathBuf), AssetError> {
         let root = self.data_root(name).map_or_else(|| self.root.clone(), |base| base.0.clone());
         let path = find_file_by_name(&root.join("system"), name)
             .or_else(|| self.base.as_ref().and_then(|base| find_file_by_name(&base.0.join("system"), name)))
             .ok_or_else(|| AssetError::NotFound(format!("system/{name}")))?;
-        let raw = fs::read(&path)?;
-        let file = l2_crypto::decrypt(&raw, &path).map_err(|e| AssetError::Crypto(format!("{e:?}")))?;
-        Ok(file.into_owned())
+        Ok((fs::read(&path)?, path))
     }
 
     pub fn emitter_class(&mut self, path: &str) -> Option<ue2_level::Emitter> {
@@ -492,21 +523,33 @@ impl Client {
     }
 
     pub fn rotation_rates(&mut self, npcs: &NpcTable) -> crate::pawn_rotation::RotationRates {
+        slices::finish(self.rotation_rates_in_slices(npcs))
+    }
+
+    async fn rotation_rates_in_slices(&mut self, npcs: &NpcTable) -> crate::pawn_rotation::RotationRates {
         let mut classes: HashMap<String,Option<i32>> = HashMap::new();
-        let mut yaw_rate = |client: &mut Self, name: &str| {
-            *classes.entry(name.to_owned()).or_insert_with(|| match client.pawn_rotation_defaults(name) {
-                Ok(defaults) => Some(defaults.rate[1]),
-                Err(error) => {
-                    log::warn!("RotationRate de {name}: {error}");
-                    None
-                }
-            })
+        let mut rates = crate::pawn_rotation::RotationRates::default();
+        for (row,name) in (0..).map_while(|row| crate::pawn::ClassSource::Player { row }.name().map(|name| (row,name))) {
+            if let Some(rate) = self.yaw_rate(&mut classes,&name).await { rates.players.insert(row,rate); }
+        }
+        for npc in npcs.iter().filter(|npc| !npc.class.eq_ignore_ascii_case("None")) {
+            if let Some(rate) = self.yaw_rate(&mut classes,&npc.class).await { rates.npcs.insert(npc.id,rate); }
+        }
+        rates
+    }
+
+    async fn yaw_rate(&mut self, known: &mut HashMap<String,Option<i32>>, class: &str) -> Option<i32> {
+        if let Some(rate) = known.get(class) { return *rate; }
+        slices::breathe().await;
+        let rate = match self.read_later(|client| client.pawn_rotation_defaults(class)).await {
+            Ok(defaults) => Some(defaults.rate[1]),
+            Err(error) => {
+                log::warn!("RotationRate de {class}: {error}");
+                None
+            }
         };
-        let players = (0..).map_while(|row| crate::pawn::ClassSource::Player { row }.name().map(|name| (row,name)))
-            .filter_map(|(row,name)| yaw_rate(self,&name).map(|rate| (row,rate))).collect();
-        let npcs = npcs.iter().filter(|npc| !npc.class.eq_ignore_ascii_case("None"))
-            .filter_map(|npc| yaw_rate(self,&npc.class).map(|rate| (npc.id,rate))).collect();
-        crate::pawn_rotation::RotationRates { players, npcs }
+        known.insert(class.to_owned(),rate);
+        rate
     }
 
     fn class_property_defaults<T>(&mut self, path: &str, names: &[&str], read: impl for<'p> Fn(&ue2_assets::Property<'p>, &'p Package) -> Option<T>) -> Result<HashMap<String,T>,AssetError> {
@@ -588,19 +631,19 @@ impl Client {
     }
 
     pub fn class_info(&mut self) -> Result<Vec<l2_dat::ClassInfo>, AssetError> {
-        self.table("classinfo-e.dat", l2_dat::classinfo::read)
+        slices::finish(self.table("classinfo-e.dat", l2_dat::classinfo::read))
     }
 
     pub fn server_names(&mut self) -> Result<Vec<l2_dat::ServerName>, AssetError> {
-        self.table("servername-e.dat", l2_dat::servername::read)
+        slices::finish(self.table("servername-e.dat", l2_dat::servername::read))
     }
 
     pub fn idc_names(&mut self) -> Result<Vec<l2_dat::ServerName>, AssetError> {
-        self.table("idcname-e.dat", l2_dat::servername::read)
+        slices::finish(self.table("idcname-e.dat", l2_dat::servername::read))
     }
 
     pub fn logongrp(&mut self) -> Result<l2_dat::Logongrp, AssetError> {
-        self.table_as("logongrp.dat", l2_dat::logongrp::read_as)
+        slices::finish(self.table_as("logongrp.dat", l2_dat::logongrp::read_as))
     }
 
     pub fn tables(&mut self) -> Result<DatTables, AssetError> {
@@ -634,10 +677,13 @@ impl Client {
         )
     }
 
-    fn black_texture_for_unloadable_icons(&mut self, icons: &mut ItemIcons) {
-        for icon in icons.items.values_mut() {
+    async fn black_texture_for_unloadable_icons(&mut self, icons: &mut ItemIcons) {
+        for (count, icon) in icons.items.values_mut().enumerate() {
+            if count % 16 == 0 {
+                slices::breathe().await;
+            }
             if let Some(name) = icon.texture(0)
-                && self.catalog().object_class(&name).is_none()
+                && self.read_later(|client| client.catalog().object_class(&name)).await.is_none()
             {
                 icon.icons[0] = ITEM_ICON_LOAD_FAILED.to_owned();
             }
@@ -645,14 +691,18 @@ impl Client {
     }
 
     pub fn tables_for_language(&mut self, language: &crate::language::ClientLanguage) -> Result<DatTables, AssetError> {
-        let zones = self.table_as(&language.table_name("zonename"), zonename::read_with_maps)?;
-        let recipes = self.table_as("Recipe-c.dat", l2_dat::recipe::read_as)?;
-        let (weapons, weapon_icons) = self.table_with_icons_as("weapongrp.dat", weapongrp::read_as, ItemKind::Weapon)?;
-        let (armors, armor_icons) = self.table_with_icons_as("armorgrp.dat", armorgrp::read_as, ItemKind::Armor)?;
-        let (etc_items, etc_icons) = self.table_with_icons_as("etcitemgrp.dat", etcitemgrp::read_as, ItemKind::Etc)?;
+        slices::finish(self.tables_in_slices(language))
+    }
+
+    pub async fn tables_in_slices(&mut self, language: &crate::language::ClientLanguage) -> Result<DatTables, AssetError> {
+        let zones = self.table_as(&language.table_name("zonename"), zonename::read_with_maps).await?;
+        let recipes = self.table_as("Recipe-c.dat", l2_dat::recipe::read_as).await?;
+        let (weapons, weapon_icons) = self.table_with_icons_as("weapongrp.dat", weapongrp::read_as, ItemKind::Weapon).await?;
+        let (armors, armor_icons) = self.table_with_icons_as("armorgrp.dat", armorgrp::read_as, ItemKind::Armor).await?;
+        let (etc_items, etc_icons) = self.table_with_icons_as("etcitemgrp.dat", etcitemgrp::read_as, ItemKind::Etc).await?;
         let mut item_icons = ItemIcons::default();
         for icons in [etc_icons, armor_icons, weapon_icons] { item_icons.insert_all(icons); }
-        self.black_texture_for_unloadable_icons(&mut item_icons);
+        self.black_texture_for_unloadable_icons(&mut item_icons).await;
         let weapongrp = by_id(weapons, |w| w.id);
         let mut armorgrp = by_id(armors, |a| a.id);
         armorgrp.retain(|id, _| !weapongrp.contains_key(id));
@@ -660,31 +710,31 @@ impl Client {
         crate::pawn::dress_sealed_majestic_boots(&mut armorgrp);
         let mut etcitemgrp = by_id(etc_items, |e| e.id);
         etcitemgrp.retain(|id, _| !weapongrp.contains_key(id) && !armorgrp.contains_key(id));
-        let npc_rows = self.table_as("npcgrp.dat", npcgrp::read_as)?;
+        let npc_rows = self.table_as("npcgrp.dat", npcgrp::read_as).await?;
         let mut search_order = SearchOrder::default();
         for (index, npc) in npc_rows.iter().enumerate() {
             search_order.npc.entry(npc.id).or_insert(index as u32);
         }
         let npcs: NpcTable = npc_rows.into_iter().collect();
-        let item_names = self.table_as(&language.table_name("itemname"), itemname::read_as)?;
+        let item_names = self.table_as(&language.table_name("itemname"), itemname::read_as).await?;
         for (index, item) in item_names.iter().enumerate() {
             search_order.item.entry(item.id).or_insert(index as u32);
         }
-        let skill_names = self.table(&language.table_name("skillname"), skillname::read)?;
+        let skill_names = self.table(&language.table_name("skillname"), skillname::read).await?;
         for (index, skill) in skill_names.iter().enumerate() {
             search_order.skill.entry((skill.id, skill.level)).or_insert(index as u32);
         }
-        let npc_names = npcname::npc_records(npcs.iter().map(|npc| npc.id), self.table(&language.table_name("npcname"), npcname::read)?);
-        let rotation_rates = self.rotation_rates(&npcs);
+        let npc_names = npcname::npc_records(npcs.iter().map(|npc| npc.id), self.table(&language.table_name("npcname"), npcname::read).await?);
+        let rotation_rates = self.rotation_rates_in_slices(&npcs).await;
         let (chargrp, chargrp_high_five, hairgrp, helmetgrp, hairaccessarygrp) = if self.chronicle_of("chargrp.dat") == l2_dat::Chronicle::HighFive {
-            (Vec::new(), self.table("chargrp.dat", chargrp::read_high_five)?, Vec::new(), HashMap::new(), HashMap::new())
+            (Vec::new(), self.table("chargrp.dat", chargrp::read_high_five).await?, Vec::new(), HashMap::new(), HashMap::new())
         } else {
             (
-                self.table("chargrp.dat", chargrp::read)?,
+                self.table("chargrp.dat", chargrp::read).await?,
                 Vec::new(),
-                self.table("hairgrp.dat", hairgrp::read)?,
-                self.table("helmetgrp.dat", helmetgrp::read)?.into_iter().map(|h| (h.helmet_index, h.rows)).collect(),
-                self.table("hairaccessarygrp.dat", helmetgrp::read)?.into_iter().map(|h| (h.helmet_index, h.rows)).collect(),
+                self.table("hairgrp.dat", hairgrp::read).await?,
+                self.table("helmetgrp.dat", helmetgrp::read).await?.into_iter().map(|h| (h.helmet_index, h.rows)).collect(),
+                self.table("hairaccessarygrp.dat", helmetgrp::read).await?.into_iter().map(|h| (h.helmet_index, h.rows)).collect(),
             )
         };
         Ok(DatTables {
@@ -696,62 +746,70 @@ impl Client {
             helmetgrp,
             hairaccessarygrp,
             accessory_locs: hairaccessorylocgrp::by_mesh(
-                self.table("hairaccessorylocgrp.dat", hairaccessorylocgrp::read)?,
+                self.table("hairaccessorylocgrp.dat", hairaccessorylocgrp::read).await?,
             ),
             armorgrp,
             weapongrp,
             etcitemgrp,
-            skillsound: self.table_as("skillsoundgrp.dat", l2_dat::skillsoundgrp::read_as)?,
-            eula: self.table_as(&language.table_name("eula"), l2_dat::eula::read_as).ok(),
-            warning_notice: self.table(&language.table_name("warningnotice"), l2_dat::warningnotice::read).ok(),
-            credits: self.table(&language.table_name("creditgrp"), l2_dat::creditgrp::read).unwrap_or_default(),
-            questname: questname::by_id_state(self.table_as(&language.table_name("questname"), questname::read_as)?),
+            skillsound: self.table_as("skillsoundgrp.dat", l2_dat::skillsoundgrp::read_as).await?,
+            eula: self.table_as(&language.table_name("eula"), l2_dat::eula::read_as).await.ok(),
+            warning_notice: self.table(&language.table_name("warningnotice"), l2_dat::warningnotice::read).await.ok(),
+            credits: self.table(&language.table_name("creditgrp"), l2_dat::creditgrp::read).await.unwrap_or_default(),
+            questname: questname::by_id_state(self.table_as(&language.table_name("questname"), questname::read_as).await?),
             npcname: npc_names,
-            systemmsg: by_id(self.table_as(&language.table_name("systemmsg"), systemmsg::read_as)?, |m| m.id),
-            sysstring: self.table(&language.table_name("sysstring"), sysstring::read)?.into_iter().map(|s| (s.id, s.text)).collect(),
-            symbolname: self.table(&language.table_name("symbolname"), symbolname::read)?.into_iter().collect(),
-            hennagrp: by_id(self.table(&language.table_name("hennagrp"), hennagrp::read)?, |h| h.symbol_id),
+            systemmsg: by_id(self.table_as(&language.table_name("systemmsg"), systemmsg::read_as).await?, |m| m.id),
+            sysstring: self.table(&language.table_name("sysstring"), sysstring::read).await?.into_iter().map(|s| (s.id, s.text)).collect(),
+            symbolname: self.table(&language.table_name("symbolname"), symbolname::read).await?.into_iter().collect(),
+            hennagrp: by_id(self.table(&language.table_name("hennagrp"), hennagrp::read).await?, |h| h.symbol_id),
             recipe_order: recipes.iter().map(|r| r.id).collect(),
             recipes: recipes.into_iter().map(|r| (r.id, r)).collect(),
-            skillgrp: skillgrp::by_id_level(self.table_as("skillgrp.dat", skillgrp::read_as)?),
-            skill_visual: self.skill_visual_table(),
+            skillgrp: skillgrp::by_id_level(self.table_as("skillgrp.dat", skillgrp::read_as).await?),
+            skill_visual: self.read_later(|client| client.skill_visual_table()).await,
             zonename: zones.iter().map(|(zone, _)| zone.clone()).collect(),
             zone_maps: zones.iter().filter(|(_, info)| !info.is_empty()).map(|(zone, info)| (zone.id, info.clone())).collect(),
-            castlename: by_id(self.table_as(&language.table_name("castlename"), l2_dat::castlename::read_as)?, |castle| castle.id),
-            staticobject: self.table(&language.table_name("staticobject"), l2_dat::staticobject::read)?.into_iter().map(|object| (object.id, object.name)).collect(),
-            anim_names: self.anim_names()?,
+            castlename: by_id(self.table_as(&language.table_name("castlename"), l2_dat::castlename::read_as).await?, |castle| castle.id),
+            staticobject: self.table(&language.table_name("staticobject"), l2_dat::staticobject::read).await?.into_iter().map(|object| (object.id, object.name)).collect(),
+            anim_names: self.anim_names().await?,
             language_type: language.language_type,
-            logo_textures: crate::language::logo_textures(&self.read_system_text(LOCALIZATION_INI).unwrap_or_default(), &language.country),
-            login_ini: crate::login_ini::LoginIni::parse(&self.read_system_text("lineage2.ini").unwrap_or_default(), &self.read_system_text("AutoLog.txt").unwrap_or_default()),
+            logo_textures: crate::language::logo_textures(&self.read_later(|client| client.read_system_text(LOCALIZATION_INI)).await.unwrap_or_default(), &language.country),
+            login_ini: crate::login_ini::LoginIni::parse(&self.read_later(|client| client.read_system_text("lineage2.ini")).await.unwrap_or_default(), &self.read_later(|client| client.read_system_text("AutoLog.txt")).await.unwrap_or_default()),
             item_icons,
             itemname: by_id(item_names, |n| n.id),
             skillname: skillname::by_id_level(skill_names),
             search_order,
-            debug_ini: self.read_system_text("L2Debug.ini").unwrap_or_default(),
-            mobskillanimgrp: mobskillanimgrp::by_npc_skill(self.table("mobskillanimgrp.dat", mobskillanimgrp::read)?),
-            actions: self.table(&language.table_name("actionname"), actionname::read)?,
-            commandname: commandname::by_name(self.table(&language.table_name("commandname"), commandname::read)?),
-            soulshot: crate::shots::SoulShotData::parse(&self.read_system_text("soulshot.int").unwrap_or_default()),
-            obscene: self.table_as(&language.table_name("obscene"), l2_dat::obscene::read_as).unwrap_or_default(),
-            musicinfo: self.table("musicinfo.dat", l2_dat::musicinfo::read).map(|rows| rows.into_iter().map(|row| (row.id, row.titles)).collect()).unwrap_or_default(),
-            entereventgrp: self.table("entereventgrp.dat", l2_dat::entereventgrp::read).map(l2_dat::entereventgrp::by_npc).unwrap_or_default(),
+            debug_ini: self.read_later(|client| client.read_system_text("L2Debug.ini")).await.unwrap_or_default(),
+            mobskillanimgrp: mobskillanimgrp::by_npc_skill(self.table("mobskillanimgrp.dat", mobskillanimgrp::read).await?),
+            actions: self.table(&language.table_name("actionname"), actionname::read).await?,
+            commandname: commandname::by_name(self.table(&language.table_name("commandname"), commandname::read).await?),
+            soulshot: crate::shots::SoulShotData::parse(&self.read_later(|client| client.read_system_text("soulshot.int")).await.unwrap_or_default()),
+            obscene: self.table_as(&language.table_name("obscene"), l2_dat::obscene::read_as).await.unwrap_or_default(),
+            musicinfo: self.table("musicinfo.dat", l2_dat::musicinfo::read).await.map(|rows| rows.into_iter().map(|row| (row.id, row.titles)).collect()).unwrap_or_default(),
+            entereventgrp: self.table("entereventgrp.dat", l2_dat::entereventgrp::read).await.map(l2_dat::entereventgrp::by_npc).unwrap_or_default(),
         })
     }
 
-    fn table_with_icons_as<T>(&mut self, name: &str, read: fn(&[u8], l2_dat::Chronicle) -> Result<Vec<T>, l2_dat::Error>, kind: ItemKind) -> Result<(Vec<T>, Vec<itemicons::ItemIcon>), AssetError> {
-        let body = self.read_system_file(name)?;
+    async fn table_file(&mut self, name: &str) -> Result<Vec<u8>, AssetError> {
+        slices::breathe().await;
+        let file = self.read_system_file_in_slices(name).await;
+        slices::breathe().await;
+        file
+    }
+
+    async fn table_with_icons_as<T>(&mut self, name: &str, read: fn(&[u8], l2_dat::Chronicle) -> Result<Vec<T>, l2_dat::Error>, kind: ItemKind) -> Result<(Vec<T>, Vec<itemicons::ItemIcon>), AssetError> {
+        let body = self.table_file(name).await?;
         let records = read(&body, self.chronicle_of(name)).map_err(|e| AssetError::Table(name.to_string(), e))?;
+        slices::breathe().await;
         let icons = itemicons::read_as(&body, kind, self.chronicle_of(name)).map_err(|e| AssetError::Table(name.to_string(), e))?;
         Ok((records, icons))
     }
 
-    fn anim_names(&mut self) -> Result<HashMap<String, AnimSet>, AssetError> {
+    async fn anim_names(&mut self) -> Result<HashMap<String, AnimSet>, AssetError> {
         let mut sets = HashMap::new();
         for name in ANIM_NAME_FILES {
-            sets.extend(animnames::parse(&decode_text(&self.read_system_file(name)?)));
+            sets.extend(animnames::parse(&decode_text(&self.table_file(name).await?)));
         }
         for name in LATER_ANIM_NAME_FILES {
-            match self.read_system_file(name) {
+            match self.table_file(name).await {
                 Ok(body) => sets.extend(animnames::parse(&decode_text(&body))),
                 Err(error) => log::debug!("{name}: {error}"),
             }
@@ -759,15 +817,26 @@ impl Client {
         Ok(sets)
     }
 
-    fn table_as<T>(&mut self, name: &str, read: fn(&[u8], l2_dat::Chronicle) -> Result<T, l2_dat::Error>) -> Result<T, AssetError> {
-        let body = self.read_system_file(name)?;
+    async fn table_as<T>(&mut self, name: &str, read: fn(&[u8], l2_dat::Chronicle) -> Result<T, l2_dat::Error>) -> Result<T, AssetError> {
+        let body = self.table_file(name).await?;
         read(&body, self.chronicle_of(name)).map_err(|e| AssetError::Table(name.to_string(), e))
     }
 
-    fn table<T>(&mut self, name: &str, read: fn(&[u8]) -> Result<T, l2_dat::Error>) -> Result<T, AssetError> {
-        let body = self.read_system_file(name)?;
+    async fn table<T>(&mut self, name: &str, read: fn(&[u8]) -> Result<T, l2_dat::Error>) -> Result<T, AssetError> {
+        let body = self.table_file(name).await?;
         read(&body).map_err(|e| AssetError::Table(name.to_string(), e))
     }
+}
+
+/// They take a browser about two milliseconds.
+const BLOCKS_IN_A_SLICE: usize = 16;
+
+fn crypto_error(error: l2_crypto::Error) -> AssetError {
+    AssetError::Crypto(format!("{error:?}"))
+}
+
+fn decrypt(raw: &[u8], path: &Path) -> Result<Vec<u8>, AssetError> {
+    Ok(l2_crypto::decrypt(raw, path).map_err(crypto_error)?.into_owned())
 }
 
 fn find_file(dir: &Path, stem: &str, extension: &str) -> Option<PathBuf> {
@@ -832,7 +901,7 @@ mod tests {
     fn shared_item_bytes_preserve_every_original_record_and_icon() {
         fn verify<T: PartialEq>(client: &mut Client, name: &str, read: fn(&[u8], l2_dat::Chronicle) -> Result<Vec<T>, l2_dat::Error>, kind: ItemKind) {
             let chronicle = client.chronicle_of(name);
-            let (records, icons) = client.table_with_icons_as(name, read, kind).unwrap();
+            let (records, icons) = slices::finish(client.table_with_icons_as(name, read, kind)).unwrap();
             let original = client.read_system_file(name).unwrap();
             let expected = read(&original, chronicle).unwrap();
             assert_eq!(records.len(), expected.len(), "{name}");

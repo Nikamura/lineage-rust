@@ -63,7 +63,7 @@ impl Renderer {
                         if grade.is_some() {
                             draw.index_count = 0;
                         }
-                        self.draws.push(draw);
+                        self.draws.prepare(draw);
                     }
                 }
             }
@@ -177,8 +177,13 @@ impl Renderer {
         }
     }
 
+    /// Those that people can be on, also if they are too far away to be drawn.
+    fn complete_tiles(&self) -> impl Iterator<Item = &super::GpuTile> {
+        self.tiles.iter().filter(|tile| tile.complete)
+    }
+
     pub fn collision_poses(&self) -> impl Iterator<Item = (&str, &str, killer_assets::collision::world::Pose)> {
-        self.tiles.iter().flat_map(|tile| tile.moving.iter().map(move |state| {
+        self.complete_tiles().flat_map(|tile| tile.moving.iter().map(move |state| {
             let mesh = state.grade.and_then(|grade| state.asset.mover.as_ref().and_then(|mover| mover.meshes.get(grade))).cloned().flatten()
                 .or_else(|| state.asset.mesh.clone());
             (tile.name.as_str(),state.asset.name.as_str(),killer_assets::collision::world::Pose {
@@ -188,7 +193,7 @@ impl Renderer {
     }
 
     pub fn moving_actors(&self) -> impl Iterator<Item = (&str, &MovingAsset, Mat4, Option<usize>)> {
-        self.tiles.iter().flat_map(|tile| {
+        self.complete_tiles().flat_map(|tile| {
             tile.moving.iter().map(move |state| {
                 (tile.name.as_str(), &state.asset, delta_matrix(state.asset.origin, state.pose), state.grade)
             })
@@ -264,8 +269,16 @@ mod tests {
                 panic!("sem textura")
             }
         }
-        headless.upload(&scene, &mut Empty);
         let renderer = headless.renderer_mut();
+        let install = renderer.begin_tile("", &scene, Default::default());
+        assert!(renderer.install_emitters(&install, &scene.emitters, &mut Empty));
+        assert!(renderer.install_movers(&install, &scene.moving, &mut Empty));
+        assert!(renderer.finish_tile(install, &scene, &mut Empty));
+        let in_the_way = |renderer: &Renderer| (renderer.moving_actors().count(), renderer.collision_poses().count());
+        assert_eq!(in_the_way(renderer), (0, 0));
+        renderer.show_tile("");
+        renderer.set_tile_visible("", false);
+        assert_eq!(in_the_way(renderer), (1, 1));
         renderer.door_info(1, 123);
         renderer.door_status(1, false, 0, false);
         renderer.tick_movers(1.0);

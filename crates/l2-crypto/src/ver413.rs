@@ -29,35 +29,59 @@ const KNOWN_413_KEYS: [RsaKey; 2] = [
 /// Everything after the header: RSA blocks that concatenate to
 /// `u32 decompressed size` + zlib stream, then an optional trailer.
 pub(crate) fn decrypt(body: &[u8]) -> Result<Vec<u8>, Error> {
-    let payload = match body.len() % BLOCK_LEN {
-        0 => body,
-        TRAILER_LEN => body.split_last_chunk::<TRAILER_LEN>().map_or(body, |(payload, _)| payload),
-        _ => return Err(Error::MisalignedRsaPayload(body.len())),
-    };
-    let first = payload.get(..BLOCK_LEN).ok_or(Error::Truncated)?;
-    let (modulus, exponent) = KNOWN_413_KEYS
-        .iter()
-        .map(|key| {
-            let modulus = BigUint::parse_bytes(key.modulus_hex.as_bytes(), 16).expect("key modulus is valid hex");
-            (modulus, BigUint::from(key.exponent))
-        })
-        .find(|(modulus, exponent)| open_block(first, modulus, exponent).is_some())
-        .ok_or(Error::NoMatchingRsaKey)?;
+    let mut file = Ver413::new(body)?;
+    while file.open_blocks(usize::MAX)? {}
+    file.finish()
+}
 
-    let mut compressed = Vec::with_capacity(payload.len());
-    for (index, block) in payload.as_chunks::<BLOCK_LEN>().0.iter().enumerate() {
-        let data = open_block(block, &modulus, &exponent).ok_or(Error::InvalidRsaBlock(index))?;
-        compressed.extend_from_slice(&data);
+/// A `Ver413` file that is opened some blocks at a time, because all of them take a while.
+pub struct Ver413<'a> {
+    blocks: std::iter::Enumerate<std::slice::Iter<'a, [u8; BLOCK_LEN]>>,
+    modulus: BigUint,
+    exponent: BigUint,
+    compressed: Vec<u8>,
+}
+
+impl<'a> Ver413<'a> {
+    pub(crate) fn new(body: &'a [u8]) -> Result<Self, Error> {
+        let payload = match body.len() % BLOCK_LEN {
+            0 => body,
+            TRAILER_LEN => body.split_last_chunk::<TRAILER_LEN>().map_or(body, |(payload, _)| payload),
+            _ => return Err(Error::MisalignedRsaPayload(body.len())),
+        };
+        let first = payload.get(..BLOCK_LEN).ok_or(Error::Truncated)?;
+        let (modulus, exponent) = KNOWN_413_KEYS
+            .iter()
+            .map(|key| {
+                let modulus = BigUint::parse_bytes(key.modulus_hex.as_bytes(), 16).expect("key modulus is valid hex");
+                (modulus, BigUint::from(key.exponent))
+            })
+            .find(|(modulus, exponent)| open_block(first, modulus, exponent).is_some())
+            .ok_or(Error::NoMatchingRsaKey)?;
+        let compressed = Vec::with_capacity(payload.len());
+        Ok(Self { blocks: payload.as_chunks::<BLOCK_LEN>().0.iter().enumerate(), modulus, exponent, compressed })
     }
 
-    let (size, stream) = compressed.split_first_chunk::<4>().ok_or(Error::Truncated)?;
-    let declared = u32::from_le_bytes(*size) as usize;
-    let mut plain = Vec::new();
-    ZlibDecoder::new(stream).read_to_end(&mut plain).map_err(Error::Inflate)?;
-    if plain.len() != declared {
-        return Err(Error::SizeMismatch { declared, actual: plain.len() });
+    /// Opens up to `count` more blocks. Returns whether there are any left.
+    pub fn open_blocks(&mut self, count: usize) -> Result<bool, Error> {
+        for (index, block) in self.blocks.by_ref().take(count) {
+            let data = open_block(block, &self.modulus, &self.exponent).ok_or(Error::InvalidRsaBlock(index))?;
+            self.compressed.extend_from_slice(&data);
+        }
+        Ok(self.blocks.len() > 0)
     }
-    Ok(plain)
+
+    /// The decrypted file, once all blocks are open.
+    pub fn finish(self) -> Result<Vec<u8>, Error> {
+        let (size, stream) = self.compressed.split_first_chunk::<4>().ok_or(Error::Truncated)?;
+        let declared = u32::from_le_bytes(*size) as usize;
+        let mut plain = Vec::new();
+        ZlibDecoder::new(stream).read_to_end(&mut plain).map_err(Error::Inflate)?;
+        if plain.len() != declared {
+            return Err(Error::SizeMismatch { declared, actual: plain.len() });
+        }
+        Ok(plain)
+    }
 }
 
 /// A block decrypts to `[0, 0, 0, size, ...]` with `size` data bytes right-aligned

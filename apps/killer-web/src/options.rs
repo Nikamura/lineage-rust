@@ -1,4 +1,5 @@
-use super::Runtime;
+use super::{Runtime,WINDOWS_SAVE_SECONDS};
+use killer_assets::client::AssetError;
 use crate::texture_queue::TextureQueue;
 use crate::ui_option_config::{ConfigEdit,edit_ini};
 use crate::ui_video::{DisplayBackend,RendererVideoCapabilities,VideoOptionRuntime};
@@ -207,6 +208,7 @@ impl Runtime {
 
     pub fn apply_options(&mut self,renderer: &mut Renderer,adapter: &wgpu::Adapter,close: Option<bool>) -> Result<(),String> {
         let applied=self.apply_video(renderer,adapter);
+        self.restart_tile(renderer);
         self.client.catalog().release_files();
         let mut edits=applied?;
         if let Some(close)=close {
@@ -244,7 +246,16 @@ impl Runtime {
 
     pub fn save_windows_info(&mut self) {
         if self.layout.is_some() {return;}
-        let current=self.client.read_system_text("WindowsInfo.ini").unwrap_or_default();
+        // The game goes on while the file arrives. Without it nothing is saved: its other sections would be lost.
+        let Ok(read)=self.client.attempt(|client|client.read_system_text("WindowsInfo.ini")) else {
+            killer_platform::deferred_io::dispatch();
+            self.windows_age=WINDOWS_SAVE_SECONDS-1.0;
+            return;
+        };
+        let current=match to_be_edited(read) {
+            Ok(current)=>current,
+            Err(error)=>{log::warn!("WindowsInfo.ini: {error}");return;}
+        };
         let saved=crate::ui_option_config::edit_ini(&current,&crate::ui_windows_info::edits(&self.ui));
         if self.windows_saved.as_deref()==Some(saved.as_str()) || saved==current {
             self.windows_saved=Some(saved);
@@ -505,4 +516,24 @@ pub async fn check() -> Result<String,String> {
     renderer.queue().submit([encoder.finish()]);
     if let Some(error)=scope.pop().await {return Err(error.to_string());}
     Ok("Opções passaram: vídeo aplicado e quadro WebGPU sem erros, canais/ganho de áudio, estado de jogo e persistência; sem frequência física inventada.".into())
+}
+
+/// A file that isn't there starts empty. One that couldn't be read must stay as it is.
+fn to_be_edited(read: Result<String,AssetError>) -> Result<String,AssetError> {
+    match read {
+        Err(AssetError::NotFound(_))=>Ok(String::new()),
+        read=>read,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_file_that_could_not_be_read_is_not_written_anew() {
+        assert_eq!(to_be_edited(Ok("[A]".into())).unwrap(),"[A]");
+        assert_eq!(to_be_edited(Err(AssetError::NotFound("system/WindowsInfo.ini".into()))).unwrap(),"");
+        assert!(to_be_edited(Err(AssetError::Io(std::io::ErrorKind::ConnectionAborted.into()))).is_err());
+    }
 }

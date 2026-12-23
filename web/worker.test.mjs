@@ -3,12 +3,14 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
 import {FramePacer} from './frame-pacer.mjs';
+import {TileBuilder} from './tile-builder.mjs';
+import {enterWorld} from './world-load.mjs';
 
 const source = readFileSync(new URL('./worker.js', import.meta.url), 'utf8').replace(/^(import .*;\n)+/,'').replaceAll('import.meta.url', '"http://localhost/worker.js"');
 function worker() {
     const messages = [];
     const state = {disconnects:0,closed:0,inputs:0};
-    const context = vm.createContext({postMessage:message=>messages.push(message),console:{error(){},warn(){}},WebAssembly,state,performance:{now:()=>0},FramePacer,requestAnimationFrame:callback=>{state.nextFrame=callback;}});
+    const context = vm.createContext({postMessage:message=>messages.push(message),console:{error(){},warn(){}},WebAssembly,state,performance:{now:()=>0},FramePacer,TileBuilder,enterWorld,requestAnimationFrame:callback=>{state.nextFrame=callback;}});
     vm.runInContext(source+`\nclient={lobby_error(text){state.lobbyError=text;},disconnect(){state.disconnects++;},pointer(){state.inputs++;},compiling(){return false;},can_return(){return false;}};socket={close(){state.closed++;}};`,context);
     return {messages,state,run:code=>vm.runInContext(code,context)};
 }
@@ -50,7 +52,7 @@ test('disconnect cancels preparation and discards queued packets',()=>{
 
 test('late preparation cannot install a world after disconnect',async()=>{
     const {state,run}=worker();
-    const task=run('client.settings=()=>"{}";client.finish_world=()=>{state.installed=true;};preparation={run:()=>new Promise(resolve=>{state.resolve=resolve;}),cancel(){}};loadWorld("23_24");');
+    const task=run('client.settings=()=>"{}";client.begin_world=()=>{state.installed=true;};preparation={run:()=>new Promise(resolve=>{state.resolve=resolve;}),cancel(){}};loadWorld("23_24");');
     run('disconnected(new Error("closed"));state.resolve({scene:{},trace:{}});');
     await task;
     assert.equal(state.installed,undefined);
@@ -61,7 +63,8 @@ test('prepared entry installs before draining packets in arrival order',async()=
     const task=run(`
         state.order=[];
         client.settings=()=>"{}";
-        client.finish_world=(scene,trace)=>{state.order.push(["install",scene,trace]);return '{"entered":true}';};
+        client.begin_world=(scene,trace)=>{state.order.push(["install",scene,trace]);};
+        client.step_world=()=>'{"entered":true}';
         client.loading_stats=()=>"{}";
         client.game_receive=bytes=>{state.order.push(["packet",bytes[0]]);return "{}";};
         preparation={run:()=>new Promise(resolve=>{state.resolve=resolve;}),cancel(){}};
@@ -71,6 +74,43 @@ test('prepared entry installs before draining packets in arrival order',async()=
     await task;
     assert.deepEqual(JSON.parse(JSON.stringify(state.order)),[['install','scene','trace'],['packet',1],['packet',2]]);
     assert.equal(run('loading'),false);
+});
+
+test('a damaged prepared map is prepared anew once',async()=>{
+    for (const again of ['Promise.resolve({scene:"new",trace:"new",hit:false})','Promise.reject(new Error("quota"))']) {
+        const {state,messages,run}=worker();
+        await run(`
+            state.order=[];
+            client.settings=()=>"{}";
+            client.begin_world=scene=>{state.order.push(scene);state.scene=scene;};
+            client.step_world=()=>{if (state.scene==='damaged') throw new Error('scene cache: Truncated');return '{"entered":true}';};
+            client.finish_world=()=>{state.order.push('original');return '{"entered":true}';};
+            client.loading_stats=()=>"{}";
+            preparation={run:(tile,settings,neighbour,fresh)=>{state.order.push(Boolean(fresh));return fresh?${again}:Promise.resolve({scene:'damaged',trace:'damaged',hit:true});},cancel(){}};
+            loadWorld("23_24");
+        `);
+        assert.deepEqual(Array.from(state.order),[false,'damaged',true,again.includes('new",hit')?'new':'original']);
+        assert.equal(messages.some(message=>message.type==='entered'),true);
+        assert.equal(messages.some(message=>message.type==='disconnected'),false);
+    }
+});
+
+test('a freshly prepared map that is damaged ends the attempt',async()=>{
+    const {state,messages,run}=worker();
+    await run(`
+        client.settings=()=>"{}";
+        client.begin_world=()=>{throw new Error('scene cache: Truncated');};
+        preparation={run:()=>{state.runs=(state.runs||0)+1;return Promise.resolve({scene:'damaged',trace:'damaged',hit:state.runs===1});},cancel(){}};
+        loadWorld("23_24");
+    `);
+    assert.equal(state.runs,2);
+    assert.equal(messages.at(-1).type,'disconnected');
+});
+
+test('disconnect ends the preparation of the next map tile',()=>{
+    const {state,run}=worker();
+    run('tiles={cancel(){state.cancelled=true;}};disconnected(new Error("closed"));');
+    assert.equal(state.cancelled,true);
 });
 
 test('cache failure keeps the original load path available',async()=>{
@@ -482,4 +522,48 @@ test('everybody who gets the game files from us starts with sound, touch control
         begin('own folder',{trusted:false});
     `);
     assert.deepEqual(Array.from(state.sound),['hosted','streaming']);
+});
+
+test('a connection lost while the world loads in steps drops the half of it and goes the way back',async()=>{
+    const {state,messages,run}=playing();
+    const pictures=[];
+    globalThis.requestAnimationFrame=callback=>{pictures.push(callback);};
+    try {
+        const task=run(`
+            state.saved=true;state.steps=0;
+            tiles={cancel(){state.calls.push('tile cancelled');},poll(){}};
+            client.settings=()=>'{}';
+            client.begin_world=()=>{};
+            client.step_world=()=>{state.steps++;};
+            preparation={run:()=>Promise.resolve({scene:'scene',trace:'trace',hit:true}),cancel(){}};
+            loadWorld('23_24');
+        `);
+        await new Promise(resolve=>setImmediate(resolve));
+        assert.equal(state.steps,1);
+        run('state.calls.length=0;lost(new Error("Connection closed"));');
+        assert.deepEqual(Array.from(state.calls),['tile cancelled','prepare']);
+        pictures.shift()();
+        await task;
+        assert.equal(state.steps,1);
+        assert.equal(run('loading'),false);
+        assert.equal(messages.at(-1).type,'returning');
+        assert.equal(messages.some(message=>['entered','disconnected'].includes(message.type)),false);
+    } finally {delete globalThis.requestAnimationFrame;}
+});
+
+test('a connection lost while the map is prepared ends the preparation',async()=>{
+    const {state,messages,run}=playing();
+    const task=run(`
+        state.saved=true;
+        client.settings=()=>'{}';
+        client.begin_world=()=>{state.begun=true;};
+        client.finish_world=()=>{state.begun=true;};
+        preparation={run:()=>new Promise((resolve,reject)=>{state.reject=reject;}),cancel(){state.reject?.(new Error('Preparation cancelled'));}};
+        loadWorld('23_24');
+    `);
+    run('lost(new Error("Connection closed"));');
+    await task;
+    assert.equal(state.begun,undefined);
+    assert.equal(messages.at(-1).type,'returning');
+    assert.equal(messages.some(message=>message.type==='warning'),false);
 });

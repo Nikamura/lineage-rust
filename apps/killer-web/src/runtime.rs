@@ -8,6 +8,7 @@ use glam::Vec3;
 use killer_assets::client::{Client, DatTables};
 use killer_assets::scene::actor_lighting::LightMap;
 use killer_assets::textures::{BankSource, TextureBank};
+use killer_platform::slices;
 use killer_platform::time::Instant;
 use killer_render::camera::Camera;
 use killer_render::renderer::Renderer;
@@ -40,6 +41,8 @@ const TURN_SPEED: f32 = 2.0;
 /// How often people behind the camera are loaded, and how many at once, while nobody in view is waiting.
 const UNSEEN_SECONDS: f32 = 0.1;
 const UNSEEN_LOOKS: usize = 4;
+/// How often the places of the windows are saved.
+const WINDOWS_SAVE_SECONDS: f32 = 5.0;
 
 pub struct Runtime {
     pub client: Client,
@@ -122,7 +125,7 @@ pub struct Runtime {
     pub turn_keys: f32,
     pub cursor: Option<(f32,f32)>,
     pub hovered: Option<(i32,u64)>,
-    pub loading_profile: [f64;4],
+    pub loading_profile: [f64;3],
     pub profile: [f64;4],
     pub profile_frames: u32,
     pub load_worst: f64,
@@ -132,13 +135,36 @@ pub struct Runtime {
     item_queue: crate::item_queue::ItemQueue,
     texture_queue: crate::texture_queue::TextureQueue,
     grass_queue: crate::grass_queue::GrassQueue,
+    pub tile_work: crate::tile_work::TileWork,
+}
+
+/// The map the player arrives on.
+pub struct Map {
+    pub level: Arc<ue2_level::Level>,
+    pub lights: LightMap,
+    pub zones: usize,
+    pub ground: crate::ground::GroundGrid,
+    pub trace: crate::trace::TraceMesh,
+    /// `None` when it still has to be read.
+    pub collision: Option<killer_assets::collision::resources::PreparedTile>,
+}
+
+/// What the page says about the picture and the player.
+#[derive(Clone, Copy)]
+pub struct Page {
+    pub format: wgpu::TextureFormat,
+    pub size: (u32,u32),
+    pub scale: f32,
+    pub spawn: Option<(Vec3,i32)>,
+    pub crowd: (usize,bool),
+    pub layout: Option<crate::mobile::Layout>,
 }
 
 impl Runtime {
-    #[allow(clippy::too_many_arguments)]
-    pub fn new(mut client: Client, level: ue2_level::Level, scene: killer_assets::scene::Scene, renderer: &Renderer, format: wgpu::TextureFormat, size: (u32,u32), scale: f32, spawn: Option<(Vec3,i32)>, trace_file: Option<web_sys::Blob>, table_cache: &mut crate::table_cache::SessionTables, crowd: (usize,bool), layout: Option<crate::mobile::Layout>) -> Result<Self, String> {
+    pub async fn new(mut client: Client, map: Map, device: wgpu::Device, page: Page, tables: Arc<DatTables>) -> Result<Self, String> {
+        let Map {level,lights,zones,ground,trace,collision}=map;
+        let Page {format,size,scale,spawn,crowd,layout}=page;
         let started = Instant::now();
-        let tables = table_cache.load(&mut client).map_err(|e| e.to_string())?;
         let user = killer_ui::ini::parse_ini(&client.read_system_text("user.ini").map_err(|e| e.to_string())?);
         let option = killer_ui::ini::parse_ini(&client.read_system_text("option.ini").map_err(|e| e.to_string())?);
         let system = killer_ui::ini::parse_ini(&client.read_system_text("l2.ini").map_err(|e| e.to_string())?);
@@ -154,38 +180,37 @@ impl Runtime {
         characters::demo_npcs_of(&mut world,|id|tables.npcgrp.get(id).is_some());
         if crowd.1 {characters::vary_demo_crowd(&mut world,&tables);}
         let setup_ms = started.elapsed().as_secs_f64()*1000.0;
-        let ground = crate::ground::GroundGrid::build(&scene);
-        let lights = LightMap::new(&level,&scene.lights);
-        let zones = scene.zones.len();
-        let ground_ms = started.elapsed().as_secs_f64()*1000.0;
-        let trace = if let Some(file) = trace_file {
-            drop(scene);
-            let size = file.size() as u64;
-            crate::trace::TraceMesh::read_cache(std::io::BufReader::with_capacity(1 << 20, killer_platform::fs::File::from_blob(file)), size).map_err(|e| e.to_string())?
-        } else { crate::trace::TraceMesh::from_owned_scene(scene) };
-        let trace_ms = started.elapsed().as_secs_f64()*1000.0;
+        slices::breathe().await;
         if let Some(me) = world.me.as_mut() { ground.place(me); }
         if layout.is_some() && spawn.is_none() {
             crate::ui_keys::demo_fill(&mut world);
             crate::mobile::demo_shots(&mut world);
         }
         let scale = layout.map_or(scale, |l| l.scale(None,None));
-        let mut ui = GameUi::load_with_touch(&mut client, ((size.0 as f32 / scale) as i32,(size.1 as f32 / scale) as i32), layout.is_some()).map_err(|e| e.to_string())?;
+        let mut ui = GameUi::load_in_slices(&mut client, ((size.0 as f32 / scale) as i32,(size.1 as f32 / scale) as i32), layout.is_some()).await.map_err(|e| e.to_string())?;
+        let ui_ms = started.elapsed().as_secs_f64()*1000.0;
+        slices::breathe().await;
         ui.set_tab_names(&tables);
         let mut modern = ModernHud::default();
         modern.configure(if killer_platform::hud_preferences().contains("modern=") {None}else{Some("classic")});
         modern.sync(&mut ui);
         let options=killer_assets::options::ClientOptions::load(&mut client).map_err(|e|e.to_string())?;
-        let level=Arc::new(level);
+        slices::breathe().await;
         let neighbours=crate::tiles::NeighbourSet::new(killer_assets::tiles::TileId::of(anchor.x,anchor.y),level.clone());
         let mut shared=Shared::default();
         let music_times=client.read_system_text("alaudio.int").map(|text|{let ini=killer_ui::ini::parse_ini(&text);crate::zone_music::MusicTimes::read(|section,key|ini.get(section,key).map(str::to_owned))}).unwrap_or_default();
-        if let Err(error)=shared.collision.tile(&mut client,&killer_assets::tiles::tile_name(anchor.x,anchor.y),&level) {log::warn!("colisão do tile: {error}");}
+        match collision {
+            Some(collision)=>shared.collision.install(&level,collision),
+            None=>if let Err(error)=shared.collision.tile(&mut client,&killer_assets::tiles::tile_name(anchor.x,anchor.y),&level) {log::warn!("colisão do tile: {error}");}
+        }
+        slices::breathe().await;
         // The first effect must not wait for the scripts, and this reads all it needs of them.
         if let Err(error)=client.trailer_class(crate::landmark::MARK_CLASS) {log::warn!("scripts dos efeitos: {error}");}
+        slices::breathe().await;
         let abnormal=crate::abnormal_host::AbnormalStates::prepared(&mut client);
+        slices::breathe().await;
         Ok(Self { layout,mobile:Default::default(),joystick:Default::default(),joystick_sent:None,surface_size:size,client,audio,audio_frame:None,audio_time:0.0,world,ui,orbit,ground,trace,tables,cache:{let mut cache=CharacterCache::default();cache.set_sound_config(sound_config);cache},items:Default::default(),fences:Default::default(),sound_bank:Default::default(),interface_sounds:Default::default(),shakes:Default::default(),fade:Default::default(),fade_shown:false,effects:Default::default(),flying_classes:Default::default(),abnormal,shared,walk_warned:Default::default(),walk_state:Default::default(),marks:Default::default(),level,zones,neighbours,moving_trace:Default::default(),options,video:None,labels:Vec::new(),lights,display,
-            bank:TextureBank::new(),radar_toggle:false,binds,modern,context:egui::Context::default(),painter:egui_wgpu::Renderer::new(renderer.device(),format,Default::default()),chat:Vec::new(),crest_inbox:Default::default(),scale,tile:killer_assets::tiles::tile_name(anchor.x,anchor.y),online:spawn.is_some(),spectating:false,show_interface:false,camera_rest:0.0,camera_turn:0.0,camera_check:0.0,director:None,disconnect_accepted:false,leave_requested:false,exit_requested:false,keyboard_moving:false,walk_keys:Default::default(),keyboard_sent:None,turn_keys:0.0,cursor:None,hovered:None,loading_profile:[setup_ms,ground_ms-setup_ms,trace_ms-ground_ms,started.elapsed().as_secs_f64()*1000.0-trace_ms],profile:[0.0;4],profile_frames:0,load_worst:0.0,load_total:0.0,loads:0,inflight:Default::default(),item_queue:Default::default(),texture_queue:Default::default(),grass_queue:Default::default(),banks_age:0.0,zone_music:Default::default(),music_zone:None,music_times,fishing_host:Default::default(),fishing_target:None,appendix:Default::default(),windows_age:0.0,unseen_age:0.0,windows_saved:None,console_mark:Default::default() })
+            bank:TextureBank::new(),radar_toggle:false,binds,modern,context:egui::Context::default(),painter:egui_wgpu::Renderer::new(&device,format,Default::default()),chat:Vec::new(),crest_inbox:Default::default(),scale,tile:killer_assets::tiles::tile_name(anchor.x,anchor.y),online:spawn.is_some(),spectating:false,show_interface:false,camera_rest:0.0,camera_turn:0.0,camera_check:0.0,director:None,disconnect_accepted:false,leave_requested:false,exit_requested:false,keyboard_moving:false,walk_keys:Default::default(),keyboard_sent:None,turn_keys:0.0,cursor:None,hovered:None,loading_profile:[setup_ms,ui_ms-setup_ms,started.elapsed().as_secs_f64()*1000.0-ui_ms],profile:[0.0;4],profile_frames:0,load_worst:0.0,load_total:0.0,loads:0,inflight:Default::default(),item_queue:Default::default(),texture_queue:Default::default(),grass_queue:Default::default(),tile_work:Default::default(),banks_age:0.0,zone_music:Default::default(),music_zone:None,music_times,fishing_host:Default::default(),fishing_target:None,appendix:Default::default(),windows_age:0.0,unseen_age:0.0,windows_saved:None,console_mark:Default::default() })
     }
 
     pub fn ground_diagnostic(&self) -> Option<serde_json::Value> {
@@ -350,6 +375,7 @@ impl Runtime {
                 self.level=Arc::new(loaded.level);
                 if let Err(error)=self.shared.collision.tile(&mut self.client,&tile,&self.level) {log::warn!("colisão do tile {tile}: {error}");}
                 self.zones=scene.zones.len();
+                self.tile_work.cancel();
                 self.neighbours=crate::tiles::NeighbourSet::new(killer_assets::tiles::TileId::of(position.x,position.y),self.level.clone());
                 self.options=options;
                 self.moving_trace=Default::default();
@@ -749,7 +775,7 @@ impl Runtime {
         renderer.set_pawn_shadow(self.options.pawn_shadow,self.options.keep_min_frame_rate);
         self.cache.set_keep_min_frame_rate(self.options.keep_min_frame_rate);
         self.windows_age+=dt;
-        if self.windows_age>=5.0 {
+        if self.windows_age>=WINDOWS_SAVE_SECONDS {
             self.windows_age=0.0;
             self.save_windows_info();
         }
@@ -1098,41 +1124,115 @@ impl Runtime {
     }
 
     fn advance_neighbours(&mut self,renderer: &mut Renderer) {
-        use crate::tiles::Job;
         let Some(position)=self.world.me.as_ref().map(|me|me.position) else {return;};
         for name in self.neighbours.follow(position) {renderer.remove_tile(&name);}
-        if let Some(job)=self.neighbours.jobs.pop_front() {
-            let root=std::path::Path::new("/client");
-            match job {
-                Job::Load(tile)=>{
-                    let seam=self.neighbours.seam_levels(tile);
-                    match crate::tiles::load_neighbour_uploaded(root,tile,&self.options,seam,renderer) {
-                        Ok(loaded)=>{
-                            if let Err(error)=self.shared.collision.tile(&mut self.client,&loaded.name,&loaded.level) {log::warn!("colisão do vizinho {}: {error}",loaded.name);}
-                            for name in self.neighbours.attach(loaded,position) {renderer.remove_tile(&name);}
-                        }
-                        Err(error)=>{self.neighbours.fail(tile);log::error!("vizinho: {error}");}
+        if self.tile_work.enabled {self.advance_tile_work(position,renderer);}
+        else if let Some(job)=self.neighbours.jobs.pop_front() {self.build_tile(job,position,renderer);}
+        let drawn=self.neighbours.drawn(position,self.options.clipping.actor);
+        for name in self.neighbours.tiles.keys().chain(std::iter::once(&self.tile)) {
+            renderer.set_tile_visible(if name==&self.tile {""}else{name},drawn.contains(name));
+        }
+    }
+
+    /// Builds a tile at once, for a page without a worker for it.
+    fn build_tile(&mut self,job: crate::tiles::Job,position: Vec3,renderer: &mut Renderer) {
+        use crate::tiles::Job;
+        let root=std::path::Path::new("/client");
+        match job {
+            Job::Load(tile)=>{
+                let seam=self.neighbours.seam_levels(tile);
+                match crate::tiles::load_neighbour_uploaded(root,tile,&self.options,seam,renderer) {
+                    Ok(loaded)=>{
+                        if let Err(error)=self.shared.collision.tile(&mut self.client,&loaded.name,&loaded.level) {log::warn!("colisão do vizinho {}: {error}",loaded.name);}
+                        for name in self.neighbours.attach(loaded,position) {renderer.remove_tile(&name);}
                     }
+                    Err(error)=>{self.neighbours.fail(tile);log::error!("vizinho: {error}");}
                 }
-                Job::Reseam(name)=>{
-                    if let Some(id)=killer_assets::tiles::TileId::parse(&name)
-                        && let Some(level)=self.neighbours.level_of(id) {
-                        match crate::tiles::reseam(root,&name,level,self.neighbours.seam_levels(id)) {
-                            Ok(mut seamed)=>{
-                                self.neighbours.reseam_ground(&name,&seamed.draws,&mut self.ground);
-                                let tile=if name==self.tile {""} else {&name};
-                                renderer.replace_draws(tile,killer_assets::scene::DrawKind::Terrain,&seamed.draws,&mut BankSource {bank:&mut seamed.bank,catalog:self.client.catalog()});
-                                self.client.catalog().release_files();
-                            }
-                            Err(error)=>log::error!("costura: {error}"),
+            }
+            Job::Reseam(name)=>{
+                if let Some(id)=killer_assets::tiles::TileId::parse(&name)
+                    && let Some(level)=self.neighbours.level_of(id) {
+                    match crate::tiles::reseam(root,&name,level,self.neighbours.seam_levels(id)) {
+                        Ok(mut seamed)=>{
+                            self.neighbours.reseam_ground(&name,&seamed.draws,&mut self.ground);
+                            let tile=if name==self.tile {""} else {&name};
+                            renderer.replace_draws(tile,killer_assets::scene::DrawKind::Terrain,&seamed.draws,&mut BankSource {bank:&mut seamed.bank,catalog:self.client.catalog()});
+                            self.client.catalog().release_files();
                         }
+                        Err(error)=>log::error!("costura: {error}"),
                     }
                 }
             }
         }
-        let drawn=self.neighbours.drawn(position,self.options.clipping.actor);
-        for name in self.neighbours.tiles.keys().chain(std::iter::once(&self.tile)) {
-            renderer.set_tile_visible(if name==&self.tile {""}else{name},drawn.contains(name));
+    }
+
+    /// Goes on with the tile that is being loaded, and starts the next one.
+    fn advance_tile_work(&mut self,position: Vec3,renderer: &mut Renderer) {
+        use crate::tile_work::Done;
+        if self.neighbours.running.is_none() && let Some(job)=self.neighbours.jobs.pop_front() {
+            self.tile_work.start(&job,&self.neighbours);
+            self.neighbours.running=Some(job);
+        }
+        match self.tile_work.advance(renderer) {
+            Poll::Pending=>return,
+            Poll::Ready(Ok(Done::Loaded(loaded,collision)))=>{
+                if !renderer.show_tile(&loaded.name) {self.tile_failed(crate::scene_install::GONE,position,renderer);return;}
+                match collision {
+                    Some(collision)=>self.shared.collision.install(&loaded.level,collision),
+                    None=>if let Err(error)=self.shared.collision.tile(&mut self.client,&loaded.name,&loaded.level) {log::warn!("colisão do vizinho {}: {error}",loaded.name);}
+                }
+                for name in self.neighbours.attach(*loaded,position) {renderer.remove_tile(&name);}
+            }
+            Poll::Ready(Ok(Done::Ground(name,draws)))=>{
+                let shown=if name==self.tile {""}else{&name};
+                if !renderer.exchange_draws(shown,killer_assets::scene::DrawKind::Terrain) {self.tile_failed(crate::scene_install::GONE,position,renderer);return;}
+                self.neighbours.reseam_ground(&name,&draws,&mut self.ground);
+            }
+            Poll::Ready(Err(reason))=>{self.tile_failed(&reason,position,renderer);return;}
+        }
+        self.neighbours.running=None;
+    }
+
+    /// Whatever went wrong with preparing the tile, building it here may still work.
+    fn tile_failed(&mut self,reason: &str,position: Vec3,renderer: &mut Renderer) {
+        renderer.abandon_exchange();
+        let Some(job)=self.neighbours.running.take() else {return;};
+        // Its place was given to others meanwhile.
+        if let crate::tiles::Job::Reseam(name)=&job && crate::tile_work::level_of(&self.neighbours,name).is_none() {return;}
+        log::warn!("the worker for map tiles: {reason}");
+        self.build_tile(job,position,renderer);
+    }
+
+    /// What the page's worker is to prepare next.
+    pub fn take_tile_order(&mut self) -> Option<String> {self.tile_work.take_order()}
+
+    /// Whether that is still wanted. A teleport or a new option makes it useless.
+    pub fn tile_wanted(&self) -> bool {self.tile_work.waiting()}
+
+    /// The answer to an order: the scene and the data for moving in it, or what went wrong.
+    pub fn tile_prepared(&mut self,id: u32,prepared: Result<(web_sys::Blob,web_sys::Blob),String>,renderer: &mut Renderer) {
+        use crate::tiles::Job;
+        if !self.tile_work.accept(id) {return;}
+        let work=match (&self.neighbours.running,prepared) {
+            (Some(Job::Load(tile)),Ok((scene,movement)))=>crate::tile_work::load(tile.name(),self.options.clone(),scene,movement),
+            (Some(Job::Reseam(name)),Ok((scene,_)))=>crate::tile_work::ground(name.clone(),if *name==self.tile {String::new()}else{name.clone()},scene),
+            (None,_)=>return,
+            (_,Err(reason))=>{
+                let position=self.world.me.as_ref().map_or(Vec3::ZERO,|me|me.position);
+                self.tile_failed(&reason,position,renderer);
+                return;
+            }
+        };
+        self.tile_work.install(work);
+    }
+
+    /// Starts the tile that is being loaded again, because what it was to look like has changed.
+    pub(crate) fn restart_tile(&mut self,renderer: &mut Renderer) {
+        self.tile_work.cancel();
+        renderer.abandon_exchange();
+        if let Some(job)=self.neighbours.running.take() {
+            if let crate::tiles::Job::Load(tile)=&job {renderer.remove_tile(&tile.name());}
+            self.neighbours.jobs.push_front(job);
         }
     }
 

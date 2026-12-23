@@ -16,6 +16,8 @@ const MARGIN: f32 = 1.0;
 #[derive(Default)]
 pub(super) struct Draws {
     list: Vec<GpuDraw>,
+    /// What is still being made. No frame looks at it, and the index stays as it is.
+    coming: Vec<GpuDraw>,
     index: Option<Index>,
 }
 
@@ -46,13 +48,13 @@ impl Draws {
     }
 
     /// For changes that may move a piece or put it on another tile.
-    pub fn iter_mut(&mut self) -> std::slice::IterMut<'_, GpuDraw> {
+    pub fn iter_mut(&mut self) -> impl Iterator<Item = &mut GpuDraw> {
         self.index = None;
-        self.list.iter_mut()
+        self.list.iter_mut().chain(&mut self.coming)
     }
 
     pub fn materials_mut(&mut self) -> impl Iterator<Item = &mut GpuMaterial> {
-        self.list.iter_mut().map(|draw| &mut draw.material)
+        self.list.iter_mut().chain(&mut self.coming).map(|draw| &mut draw.material)
     }
 
     pub fn push(&mut self, draw: GpuDraw) {
@@ -61,11 +63,34 @@ impl Draws {
     }
 
     pub fn remove(&mut self, mut leaves: impl FnMut(&GpuDraw) -> bool) -> Vec<GpuDraw> {
+        let mut removed = self.remove_shown(&mut leaves);
+        removed.extend(self.coming.extract_if(.., |draw| leaves(draw)));
+        removed
+    }
+
+    /// Leaves what is still being made alone.
+    pub fn remove_shown(&mut self, mut leaves: impl FnMut(&GpuDraw) -> bool) -> Vec<GpuDraw> {
         let removed: Vec<_> = self.list.extract_if(.., |draw| leaves(draw)).collect();
         if !removed.is_empty() {
             self.index = None;
         }
         removed
+    }
+
+    /// Adds a piece that is drawn only after `show`.
+    pub fn prepare(&mut self, draw: GpuDraw) {
+        self.coming.push(draw);
+    }
+
+    pub fn show(&mut self) {
+        if !self.coming.is_empty() {
+            self.index = None;
+            self.list.append(&mut self.coming);
+        }
+    }
+
+    pub fn abandon(&mut self) -> Vec<GpuDraw> {
+        std::mem::take(&mut self.coming)
     }
 
     pub fn get(&self, draw: u32) -> &GpuDraw {

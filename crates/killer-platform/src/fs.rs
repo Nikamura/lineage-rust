@@ -40,6 +40,22 @@ thread_local! {
     static BROKEN: RefCell<HashMap<Piece, String>> = RefCell::new(HashMap::new());
     static LINE: RefCell<Line> = const { RefCell::new(Line::new()) };
     static MISSING: RefCell<Vec<Piece>> = const { RefCell::new(Vec::new()) };
+    static TROUBLE: RefCell<line::Trouble> = RefCell::default();
+    /// How long a read that holds up everything else waits for a lost connection. `None` means until it is back.
+    static PATIENCE: Cell<Option<Duration>> = const { Cell::new(Some(DRAWING_PATIENCE)) };
+}
+
+/// While the engine waits it draws nothing and notices nothing, so at some point it has to give up.
+const DRAWING_PATIENCE: Duration = Duration::from_secs(20);
+
+/// Whether a read was given up that may work another time. What was made of the files is then incomplete.
+pub fn gave_up() -> bool {
+    TROUBLE.with(|trouble| trouble.borrow().ever())
+}
+
+/// For a worker of its own, which holds up nobody while it waits for the network.
+pub fn wait_for_network() {
+    PATIENCE.set(None);
 }
 
 pub use crate::chunks::Ticket;
@@ -335,7 +351,7 @@ fn remote(value: &wasm_bindgen::JsValue) -> Result<Remote, wasm_bindgen::JsValue
 
 fn fetch_span(remote: &Remote, start: u64, end: u64) -> io::Result<Vec<u8>> {
     let started = js_sys::Date::now();
-    let result = fetch_range(remote, start, end);
+    let result = fetch_patiently(remote, start, end);
     let elapsed = js_sys::Date::now() - started;
     STATS.with(|stats| {
         let (requests, bytes, ms) = stats.get();
@@ -344,24 +360,78 @@ fn fetch_span(remote: &Remote, start: u64, end: u64) -> io::Result<Vec<u8>> {
     result
 }
 
-fn fetch_range(remote: &Remote, start: u64, end: u64) -> io::Result<Vec<u8>> {
-    let request = web_sys::XmlHttpRequest::new().map_err(js_error)?;
-    request.open_with_async("GET", &remote.url, false).map_err(js_error)?;
+/// Why a read that holds up the worker got nothing, like `Failure`.
+enum Refusal {
+    Passing,
+    Short,
+    Status,
+    Final(io::Error),
+}
+
+/// Asks until the server has answered, like `download`, but holds up the whole worker meanwhile.
+fn fetch_patiently(remote: &Remote, start: u64, end: u64) -> io::Result<Vec<u8>> {
+    let started = Instant::now();
+    let mut pause = line::FIRST_PAUSE;
+    let mut answers = line::Answers::default();
+    loop {
+        let enough = match fetch_range(remote, start, end) {
+            Ok(bytes) => {
+                TROUBLE.with(|trouble| trouble.borrow_mut().answered());
+                return Ok(bytes);
+            }
+            Err(Refusal::Final(reason)) => return Err(reason),
+            Err(Refusal::Passing) => PATIENCE.get().is_some() && TROUBLE.with(|trouble| trouble.borrow().lasts()),
+            Err(Refusal::Short) => answers.short(),
+            Err(Refusal::Status) => answers.failed() || TROUBLE.with(|trouble| trouble.borrow().lasts()),
+        };
+        // `l2-catalog` reads the package again later.
+        if enough || PATIENCE.get().is_some_and(|patience| started.elapsed() + pause > patience) {
+            TROUBLE.with(|trouble| trouble.borrow_mut().gave_up());
+            return Err(io::ErrorKind::ConnectionAborted.into());
+        }
+        block(pause);
+        pause = line::longer(pause);
+    }
+}
+
+/// Stops the worker for a while.
+fn block(time: Duration) {
+    // Only shared memory can be waited on. This is how to get some without the page being isolated from other sites.
+    let sleep = || {
+        let size = js_sys::Object::new();
+        for (key, value) in [("initial", 1.into()), ("maximum", 1.into()), ("shared", true.into())] {
+            js_sys::Reflect::set(&size, &key.into(), &value)?;
+        }
+        let memory = js_sys::WebAssembly::Memory::new(&size)?;
+        js_sys::Atomics::wait_with_timeout(&js_sys::Int32Array::new(&memory.buffer()), 0, 0, time.as_millis() as f64)
+    };
+    let started = Instant::now();
+    if sleep().is_err() {
+        while started.elapsed() < time {
+            std::hint::spin_loop();
+        }
+    }
+}
+
+fn fetch_range(remote: &Remote, start: u64, end: u64) -> Result<Vec<u8>, Refusal> {
+    let refused = |value| Refusal::Final(js_error(value));
+    let request = web_sys::XmlHttpRequest::new().map_err(refused)?;
+    request.open_with_async("GET", &remote.url, false).map_err(refused)?;
     request.set_response_type(web_sys::XmlHttpRequestResponseType::Arraybuffer);
-    request.set_request_header("Range", &format!("bytes={start}-{end}")).map_err(js_error)?;
-    request.send().map_err(|_| io::ErrorKind::ConnectionAborted)?;
-    let status = request.status().map_err(js_error)?;
-    let body = request.response().map_err(js_error)?;
+    request.set_request_header("Range", &format!("bytes={start}-{end}")).map_err(refused)?;
+    request.send().map_err(|_| Refusal::Passing)?;
+    let status = request.status().map_err(refused)?;
+    if status == 0 { return Err(Refusal::Passing); }
+    let body = request.response().map_err(refused)?;
     let bytes = js_sys::Uint8Array::new(&body).to_vec();
     let expected = (end - start + 1) as usize;
     match status {
         206 if bytes.len() == expected => Ok(bytes),
         200 if bytes.len() as u64 == remote.size => Ok(bytes[start as usize..=end as usize].to_vec()),
-        404 | 403 => Err(io::ErrorKind::NotFound.into()),
-        // Cut short, or a server in trouble: `l2-catalog` reads the package again later.
-        200 | 206 => Err(io::ErrorKind::ConnectionAborted.into()),
-        _ if line::may_pass(status) => Err(io::ErrorKind::ConnectionAborted.into()),
-        _ => Err(io::Error::other(format!("failed to download {} (HTTP {status}, {} bytes)", remote.url, bytes.len()))),
+        404 | 403 => Err(Refusal::Final(io::ErrorKind::NotFound.into())),
+        200 | 206 => Err(Refusal::Short),
+        _ if line::may_pass(status) => Err(Refusal::Status),
+        _ => Err(Refusal::Final(io::Error::other(format!("failed to download {} (HTTP {status}, {} bytes)", remote.url, bytes.len())))),
     }
 }
 

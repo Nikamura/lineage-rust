@@ -1,5 +1,6 @@
 use super::{Node, TraceMesh};
 use glam::Vec3;
+use killer_platform::slices;
 use std::io::{self, Read, Write};
 
 const MAGIC: &[u8; 8] = b"KLRTRC01";
@@ -32,7 +33,13 @@ impl TraceMesh {
         Ok(())
     }
 
-    pub fn read_cache(mut input: impl Read, size: u64) -> io::Result<Self> {
+    pub fn read_cache(input: impl Read, size: u64) -> io::Result<Self> {
+        slices::finish(Self::read_in_slices(input, size))
+    }
+
+    pub async fn read_in_slices(mut input: impl Read, size: u64) -> io::Result<Self> {
+        /// How many of the small parts are read between two looks at the time.
+        const STEP: usize = 4096;
         let mut magic = [0; 8];
         input.read_exact(&mut magic)?;
         if &magic != MAGIC { return Err(invalid()); }
@@ -46,19 +53,25 @@ impl TraceMesh {
         mesh.indices.try_reserve_exact(indices).map_err(io::Error::other)?;
         mesh.terrain.try_reserve_exact(indices / 3).map_err(io::Error::other)?;
         mesh.nodes.try_reserve_exact(nodes).map_err(io::Error::other)?;
-        for _ in 0..positions { mesh.positions.push(vector(&mut input)?); }
-        for _ in 0..indices {
+        for count in 0..positions {
+            if count % STEP == 0 { slices::breathe().await; }
+            mesh.positions.push(vector(&mut input)?);
+        }
+        for count in 0..indices {
+            if count % STEP == 0 { slices::breathe().await; }
             let index = u32_read(&mut input)?;
             if index as usize >= positions { return Err(invalid()); }
             mesh.indices.push(index);
         }
-        for _ in 0..indices / 3 {
+        for count in 0..indices / 3 {
+            if count % STEP == 0 { slices::breathe().await; }
             let mut flag = [0];
             input.read_exact(&mut flag)?;
             if flag[0] > 1 { return Err(invalid()); }
             mesh.terrain.push(flag[0] != 0);
         }
         for index in 0..nodes {
+            if index % STEP == 0 { slices::breathe().await; }
             let min = Vec3::from(vector(&mut input)?);
             let max = Vec3::from(vector(&mut input)?);
             let first = u32_read(&mut input)?;
@@ -69,6 +82,11 @@ impl TraceMesh {
             mesh.nodes.push(Node { min, max, first, count, right });
         }
         Ok(mesh)
+    }
+
+    /// The bytes that `write_cache` writes.
+    pub fn cache_size(&self) -> u64 {
+        20 + self.positions.len() as u64 * 12 + self.indices.len() as u64 * 4 + self.terrain.len() as u64 + self.nodes.len() as u64 * 36
     }
 }
 
@@ -121,6 +139,7 @@ mod tests {
         original.build();
         let mut bytes = Vec::new();
         original.write_cache(&mut bytes).unwrap();
+        assert_eq!(bytes.len() as u64, original.cache_size());
         let loaded = TraceMesh::read_cache(bytes.as_slice(), bytes.len() as u64).unwrap();
         assert_eq!(original.positions, loaded.positions);
         assert_eq!(original.indices, loaded.indices);

@@ -41,6 +41,33 @@ impl Answers {
     }
 }
 
+/// What one read after the other learns about a server, for a worker that waits for each of them.
+#[derive(Default)]
+pub struct Trouble {
+    now: bool,
+    ever: bool,
+}
+
+impl Trouble {
+    pub fn answered(&mut self) {
+        self.now = false;
+    }
+
+    /// Whether to give up too after an answer that `may_pass`, because the read before this one did.
+    pub fn lasts(&self) -> bool {
+        self.now
+    }
+
+    pub fn gave_up(&mut self) {
+        *self = Self { now: true, ever: true };
+    }
+
+    /// Whether something is missing from what was read, although the server may have it.
+    pub fn ever(&self) -> bool {
+        self.ever
+    }
+}
+
 /// The connection that all downloads share. While it is down only one of them asks at a time, after a growing pause, and
 /// the others wait. A game that lacks a hundred pieces then doesn't ask for a hundred again and again.
 pub struct Line {
@@ -142,6 +169,16 @@ mod tests {
         let mut answers = Answers::default();
         assert!((1..SHORT_ANSWERS).all(|_| !answers.short()));
         assert!(answers.short());
+    }
+
+    #[test]
+    fn after_one_read_gave_up_the_next_ones_do_until_the_server_answers() {
+        let mut trouble = Trouble::default();
+        assert!(!trouble.lasts() && !trouble.ever());
+        trouble.gave_up();
+        assert!(trouble.lasts() && trouble.ever());
+        trouble.answered();
+        assert!(!trouble.lasts() && trouble.ever());
     }
 
     #[test]

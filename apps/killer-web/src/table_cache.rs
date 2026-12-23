@@ -2,7 +2,7 @@ use killer_assets::client::{AssetError, Client, DatTables};
 use killer_assets::language::ClientLanguage;
 use std::sync::Arc;
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct SessionTables {
     entry: Option<(ClientLanguage, Arc<DatTables>)>,
 }
@@ -15,6 +15,19 @@ impl SessionTables {
     pub fn load(&mut self, client: &mut Client) -> Result<Arc<DatTables>, AssetError> {
         let language = client.client_language();
         self.load_with(language, |language| client.tables_for_language(language))
+    }
+
+    /// Like `load`, for tables that are kept by `keep` once they are here.
+    pub async fn load_in_slices(&self, client: &mut Client) -> Result<Arc<DatTables>, AssetError> {
+        let language = client.client_language();
+        match &self.entry {
+            Some((cached, tables)) if *cached == language => Ok(tables.clone()),
+            _ => Ok(Arc::new(client.tables_in_slices(&language).await?)),
+        }
+    }
+
+    pub fn keep(&mut self, client: &mut Client, tables: Arc<DatTables>) {
+        self.entry = Some((client.client_language(), tables));
     }
 
     fn load_with<E>(&mut self, language: ClientLanguage, load: impl FnOnce(&ClientLanguage) -> Result<DatTables, E>) -> Result<Arc<DatTables>, E> {

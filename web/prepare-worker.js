@@ -39,7 +39,7 @@ async function writer(directory,name) {
     };
 }
 
-async function prepare({files,settings,tile,trusted,module},exclusive=false) {
+async function prepare({files,settings,tile,trusted,module,fresh},exclusive=false) {
     const started=performance.now();
     if (!navigator.storage?.getDirectory) throw new Error('Local OPFS cache unavailable');
     const storage=await navigator.storage.getDirectory();
@@ -52,8 +52,10 @@ async function prepare({files,settings,tile,trusted,module},exclusive=false) {
     const build=stable?config.build:await digest(bytes);
     await discardUnpublished(root,exclusive,build).catch(()=>{});
     const key=await cacheKey(files,settings,tile,build);
+    if (fresh) await root.removeEntry(key,{recursive:true}).catch(()=>{});
     const directory=await root.getDirectoryHandle(key,{create:true});
-    try {
+    // A damaged entry may still be there if it couldn't be removed.
+    if (!fresh) try {
         status('Checking the map cache…');
         const metadata=JSON.parse(await (await read(directory,'metadata.json')).text());
         const scene=await read(directory,'scene');
@@ -100,7 +102,19 @@ async function prepare({files,settings,tile,trusted,module},exclusive=false) {
     }
 }
 
+// A tile beside the one the player is on. It goes straight to the engine: keeping them all would fill the browser's storage.
+async function prepareNeighbour({files,settings,tile,module,neighbour:{seam,ground}}) {
+    const {prepare_neighbour}=await engine(module);
+    const scene=[],trace=[];
+    const paths=prepare_neighbour(files,settings,tile,seam,ground,bytes=>scene.push(bytes),bytes=>trace.push(bytes));
+    return {type:'prepared',scene:new Blob(scene),trace:new Blob(trace),paths:JSON.parse(paths)};
+}
+
 onmessage=({data})=>{
+    if (data.neighbour) {
+        prepareNeighbour(data).then(result=>postMessage(result)).catch(error=>postMessage({type:'error',text:String(error?.message || error)}));
+        return;
+    }
     const run=navigator.locks?navigator.locks.request('killer-world-preparation',()=>prepare(data,true)):prepare(data);
     run.then(result=>postMessage(result)).catch(error=>postMessage({type:'error',text:String(error?.message || error)}));
 };
