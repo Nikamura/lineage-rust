@@ -160,7 +160,8 @@ impl LoginFlow {
         {
             return Ok(LoginStep::CardCheck { card_id, position, retry: true });
         }
-        if self.phase != LoginPhase::Init {
+        // A blocked address gets its refusal in place of the Init.
+        if self.phase != LoginPhase::Init || opcode == OP_LOGIN_FAIL {
             match opcode {
                 OP_LOGIN_FAIL | OP_SERVER_FAIL | OP_PLAY_FAIL | OP_ACCOUNT_KICKED_REASON => {
                     let code = body.get(1).copied().unwrap_or(0);
@@ -404,6 +405,16 @@ mod tests {
         flow.step(&init).unwrap();
         let Err(err) = flow.step(&[1, 7]) else { panic!() };
         assert!(matches!(err, LoginError::Refused { code: 7, .. }));
+    }
+
+    #[test]
+    fn a_short_new_password_and_a_blocked_address_are_explained() {
+        let mut flow = LoginFlow::new("conta", "senha").unwrap();
+        flow.step(&[0u8; 9]).unwrap();
+        let text = flow.step(&[1, crate::login::packets::NEW_PASSWORD_REFUSED]).err().unwrap().to_string();
+        assert!(text.contains("a new account needs a password of 6 to 16 characters"), "{text}");
+        let err = LoginFlow::new("conta", "senha").unwrap().step(&[1, 6]).err().unwrap();
+        assert!(matches!(err, LoginError::Refused { code: 6, .. }));
     }
 
     #[test]

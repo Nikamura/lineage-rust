@@ -4,6 +4,7 @@ pub const OP_INIT: u8 = 0x00;
 pub const OP_LOGIN_FAIL: u8 = 0x01;
 /// Login fail code our server sends when a first login would create an account with a short password.
 /// The original client words it as "Please login after changing your temporary password."
+/// `killer_ui::lobby_login::refusal_ids` leaves it out, so every lobby shows the text from `describe_refusal`.
 pub const NEW_PASSWORD_REFUSED: u8 = 0x11;
 pub const OP_ACCOUNT_KICKED: u8 = 0x02;
 pub const OP_LOGIN_OK: u8 = 0x03;
@@ -228,11 +229,12 @@ pub fn describe_refusal(opcode: u8, code: u8) -> (&'static str, String) {
         (OP_LOGIN_FAIL, 0x03) => ("credentials", "incorrect account or password"),
         (OP_LOGIN_FAIL, 0x04) => ("credentials", "access denied"),
         (OP_LOGIN_FAIL, 0x05) => ("credentials", "account information incorrect, contact support"),
+        (OP_LOGIN_FAIL, 0x06) => ("credentials", "access failed, try again later"),
         (OP_LOGIN_FAIL, 0x07) => ("credentials", "account already in use"),
         (OP_LOGIN_FAIL, 0x0c) => ("credentials", "under 18 years old"),
         (OP_LOGIN_FAIL, 0x0f) => ("credentials", "server overloaded"),
         (OP_LOGIN_FAIL, 0x10) => ("credentials", "server under maintenance"),
-        (OP_LOGIN_FAIL, NEW_PASSWORD_REFUSED) => ("credentials", "temporary password expired"),
+        (OP_LOGIN_FAIL, NEW_PASSWORD_REFUSED) => ("credentials", "a new account needs a password of 6 to 16 characters"),
         (OP_LOGIN_FAIL, 0x12) => ("credentials", "game time expired"),
         (OP_LOGIN_FAIL, 0x14) => ("credentials", "system error"),
         (OP_LOGIN_FAIL, 0x15) => ("credentials", "access failure"),

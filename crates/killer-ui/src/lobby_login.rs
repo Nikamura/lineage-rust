@@ -68,7 +68,8 @@ pub fn refusal_ids(reason: u8) -> &'static [u32] {
         12 => &[456],
         15 => &[1650],
         16 => &[457],
-        17 => &[396],
+        // 17 is 396 in the original, "Please login after changing your temporary password." Our server
+        // sends it for a new account's short password, and the login error explains that better.
         18 => &[458, 459, 460],
         19 => &[398],
         20 => &[399],
@@ -669,11 +670,11 @@ mod tests {
         assert_eq!(refusal_text(18, lookup).as_deref(), Some("m458 m459 m460"));
         assert_eq!(refusal_text(31, lookup).as_deref(), Some("m1243"));
         assert_eq!(refusal_text(35, lookup).as_deref(), Some("m1407"));
-        for silent in [0u8, 23, 24, 25, 26, 27, 28, 29, 34, 36, 200] {
+        for silent in [0u8, 17, 23, 24, 25, 26, 27, 28, 29, 34, 36, 200] {
             assert_eq!(refusal_text(silent, lookup), None, "{silent}");
         }
         assert_eq!(refusal_text(2, |id| (id == 449).then(|| "x".to_string())), None);
-        let table_reasons = [1u8, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 30, 31, 32, 33, 35];
+        let table_reasons = [1u8, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 18, 19, 20, 21, 22, 30, 31, 32, 33, 35];
         assert!(table_reasons.iter().all(|reason| !refusal_ids(*reason).is_empty()));
     }
 
