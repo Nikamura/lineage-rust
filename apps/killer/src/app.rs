@@ -308,6 +308,7 @@ pub struct App {
     cache: CharacterCache,
     items: crate::items::Items,
     fences: crate::server_objects::Fences,
+    ferries: crate::ferries::Ferries,
     sound_bank: crate::world_sound::SoundBank,
     pick_ticket: u64,
     pending_pick: Option<PendingPick>,
@@ -415,6 +416,13 @@ fn coords(v: Vec3) -> [i32; 3] {
     [v.x.round() as i32, v.y.round() as i32, v.z.round() as i32]
 }
 
+/// What the server put into the world for somebody to bump into or stand on.
+fn solid_objects(fences: &crate::server_objects::Fences, ferries: &crate::ferries::Ferries, world: &World) -> Vec<killer_assets::collision::world::Spawned> {
+    let mut solid = fences.colliders(world);
+    solid.extend(ferries.colliders(world));
+    solid
+}
+
 impl App {
     pub fn new(
         client: Option<PathBuf>,
@@ -485,6 +493,7 @@ impl App {
             cache: CharacterCache::default(),
             items: crate::items::Items::default(),
             fences: crate::server_objects::Fences::default(),
+            ferries: crate::ferries::Ferries::default(),
             sound_bank: Default::default(),
             pick_ticket: 0,
             pending_pick: None,
@@ -756,7 +765,8 @@ impl App {
         self.back_to_login(String::new());
     }
 
-    fn send(&self, command: NetCommand) {
+    fn send(&mut self, command: NetCommand) {
+        self.ferries.heed(&command);
         if let Some(net) = &self.net {
             let _ = net.commands.send(command);
         }
@@ -780,6 +790,7 @@ impl App {
         self.world = World { rotation_rates: std::mem::take(&mut self.world.rotation_rates), enter_events: std::mem::take(&mut self.world.enter_events), walk_anim_frames: std::mem::take(&mut self.world.walk_anim_frames), ..World::default() };
         self.items.clear();
         self.fences.clear();
+        self.ferries.clear();
         self.pending_pick = None;
         self.pick_ticket = self.pick_ticket.wrapping_add(1);
         self.hover_pending = false;
@@ -1483,7 +1494,7 @@ impl App {
             views:crate::items::views(view,self.stage.as_ref().map(|stage| &stage.renderer),origin),
             query:input::pick_query(origin,dir,self.game_ui.as_ref().is_some_and(|ui| ui.keys.shift)),
             targets:input::move_click_targets(self.items.targets(&self.world), me, swimming),
-            spawned:self.fences.colliders(&self.world),
+            spawned:solid_objects(&self.fences,&self.ferries,&self.world),
         };
         if loader.requests.send(LoadRequest::Pick { ticket:self.pick_ticket,request }).is_ok() {
             self.pending_pick = Some(pending);
@@ -1503,7 +1514,7 @@ impl App {
             views:crate::items::views(view,self.stage.as_ref().map(|stage| &stage.renderer),origin),
             query:input::pick_query(origin,dir,self.game_ui.as_ref().is_some_and(|ui| ui.keys.shift)),
             targets:pieces.iter().map(|(target,_)| *target).collect(),
-            spawned:self.fences.colliders(&self.world),
+            spawned:solid_objects(&self.fences,&self.ferries,&self.world),
         };
         if loader.requests.send(LoadRequest::Hover { ticket:self.hover_ticket,request }).is_ok() {
             self.hover_pending = true;
@@ -1567,9 +1578,12 @@ impl App {
         let Some(me) = self.world.me.as_ref() else { return };
         let target = coords(hit.hit.position);
         let command = NetCommand::MoveTo { target, origin: coords(me.position) };
+        let command = self.around_ships(command, false);
         self.world.walk_ahead(Vec3::new(target[0] as f32, target[1] as f32, target[2] as f32));
         log::debug!("andar para {} {} {}", target[0], target[1], target[2]);
-        self.send(command);
+        if let Some(command) = command {
+            self.send(command);
+        }
         if let Some(command) = self.game_ui.as_mut().and_then(|ui| ui.tutorial.fire(killer_ui::tutorial::EVENT_MOVE)) {
             self.send(command);
         }
@@ -1586,11 +1600,21 @@ impl App {
     fn drive_joystick(&mut self) {
         let Some(view) = &self.world_view else { return };
         if view.use_free || self.pending.is_some() { return; }
-        if let Some(command) = self.joystick.drive(&mut self.world, &view.current(), &mut self.joystick_sent, |p| {
+        let command = self.joystick.drive(&mut self.world, &view.current(), &mut self.joystick_sent, |p| {
             view.ground_for(p).ground_at(p.x, p.y, p.z + 200., p.z - 400.)
-        }) {
+        });
+        if let Some(command) = command.and_then(|command| self.around_ships(command, true)) {
             self.send(command);
         }
+    }
+
+    fn around_ships(&mut self, command: NetCommand, keys: bool) -> Option<NetCommand> {
+        if self.world.vehicles.is_empty() { return Some(command); }
+        let Some(view) = &self.world_view else { return Some(command) };
+        let origin = self.world.me.as_ref().map_or(Vec3::ZERO, |me| me.position);
+        let views = crate::items::views(view, self.stage.as_ref().map(|stage| &stage.renderer), origin);
+        let spawned = solid_objects(&self.fences, &self.ferries, &self.world);
+        self.ferries.move_command(&self.world, command, keys, |from, to| self.walk.floor(&views, &spawned, from, to))
     }
 
     fn landmark_life(&mut self, class: &'static str) -> f32 {
@@ -2243,6 +2267,8 @@ impl App {
             self.items.request(tables,view,&stage.renderer,&loader.requests);
             self.fences.sync(&self.world,&mut stage.renderer);
             self.fences.request_with(&self.world,view,&stage.renderer,view.options.clipping,|request| loader.requests.send(request).is_ok());
+            self.ferries.sync(&self.world,&mut stage.renderer);
+            self.ferries.request_with(&self.world,view,&stage.renderer,view.options.clipping,|request| loader.requests.send(request).is_ok());
         }
         let max_loads = self
             .world_view
@@ -2278,6 +2304,7 @@ impl App {
                         self.loader = None;
                         self.items.retry_pending();
                         self.fences.retry_pending();
+                        self.ferries.retry_pending();
                         self.pending_pick = None;
                         let retried = self.cache.retry_pending();
                         log::error!("carga de personagens terminou sem resposta; repetindo {retried:?}");
@@ -2313,6 +2340,12 @@ impl App {
                 match open_uploader(&mut self.uploader,&self.client_root) {
                     Ok(client) => self.fences.install(batch,&mut stage.renderer,client),
                     Err(error) => { log::error!("cliente para a cerca do coliseu: {error}"); self.fences.retry_pending(); }
+                }
+            }
+            LoadResult::Ship { vehicle_id,built } => {
+                match open_uploader(&mut self.uploader,&self.client_root) {
+                    Ok(client) => self.ferries.install(vehicle_id,built,&mut stage.renderer,client),
+                    Err(error) => { log::error!("cliente para o navio {vehicle_id}: {error}"); self.ferries.retry_pending(); }
                 }
             }
             LoadResult::Failed { key, reason } => {
@@ -3659,6 +3692,11 @@ impl App {
                 host.stop_all_voice(killer_ui::lobby_select::VOICE_FADE, false);
             }
         }
+        let on_deck = self.world.me.as_ref().map(|me| me.position);
+        self.world.tick_vehicles(now);
+        if let (Some(from), Some(me), Some(view)) = (on_deck, &self.world.me, &mut self.world_view) {
+            view.camera.carry(from, me.position);
+        }
         let before = self.walk.snapshot(&self.world);
         let me_before = self.world.me.as_ref().map(|me| me.position);
         if let Some(view) = self.world_view.as_ref() {
@@ -3674,16 +3712,20 @@ impl App {
         if let (Some(view), Some(stage), true) = (self.world_view.as_ref(), self.stage.as_ref(), me_tile_ready) {
             let origin = self.world.me.as_ref().map_or(Vec3::ZERO, |me| me.position);
             let views = crate::items::views(view, Some(&stage.renderer), origin);
-            let spawned = self.fences.colliders(&self.world);
+            let spawned = solid_objects(&self.fences,&self.ferries,&self.world);
             self.walk.apply(&mut self.world, &before, &views, &spawned, dt, &view.options);
             self.music_zone = self.walk.music_zone(&views, origin);
             let calls = self.walk.take_calls();
             self.apply_controller_calls(calls);
+            for command in self.ferries.step(&mut self.world, dt, &crate::walk_world::decks(&views, &spawned), |from, to| self.walk.floor(&views, &spawned, from, to)) {
+                self.send(command);
+            }
             self.cache.set_foot_volumes(self.walk.foot_volumes());
             self.cache.set_swim_ticks(self.walk.swim_ticks());
         }
         self.profile.lap("física", Instant::now());
         if let Some(stage) = self.stage.as_mut() {
+            self.ferries.sync(&self.world, &mut stage.renderer);
             stage.renderer.set_movers_auto_tick(false);
             stage.renderer.tick_movers(dt);
             if let Some(view) = self.world_view.as_mut() { view.moving_trace.sync(&stage.renderer); }
@@ -3704,7 +3746,7 @@ impl App {
         if self.validate.poll(dt, walking)
             && let Some(me) = &self.world.me
         {
-            self.send(NetCommand::Validate { position: coords(me.position), heading: me.heading });
+            self.send(crate::ferries::validate_command(&self.world, coords(me.position), me.heading));
         }
         if let Some(view) = self.world_view.as_mut() {
             if view.use_free {
@@ -3721,7 +3763,7 @@ impl App {
                 let origin = self.world.me.as_ref().map_or(Vec3::ZERO, |me| me.position);
                 let views = self.stage.as_ref().map(|stage| crate::items::views(&*view, Some(&stage.renderer), origin)).unwrap_or_default();
                 let extent = if view.camera.settings.hit_check && !view.camera.settings.volume_camera { 0.1 } else { 0.0 };
-                let spawned = self.fences.colliders(&self.world);
+                let spawned = solid_objects(&self.fences,&self.ferries,&self.world);
                 let walk = std::cell::RefCell::new(&mut self.walk);
                 view.camera.collide(|from, to| walk.borrow_mut().camera_hit(&views, &spawned, from, to, extent).flatten());
             }
@@ -5306,7 +5348,7 @@ mod tests {
         app.world = characters::demo_world(Vec3::ZERO,0,0);
         app.world.inventory.items = vec![l2_net::game::InventoryItem { object_id:97001,item_id:57,count:5,..Default::default() }];
         let dialog = || PendingPick::Drop(killer_world::Dialog::DropItem { object_id:97001,name:"Adena".into(),message_id:ui2d::DROP_COUNT_SYSMSG,count:Some(5),position:[0;3],kind:killer_world::ItemDropKind::Drop });
-        let hit = Selection { hit:TraceHit { position:Vec3::new(10.0,20.0,-30.0),normal:Vec3::Z,time:0.5,non_level_actor:false },target:None,surface:None,immediately_stop:false,pushable_mass:None,server_id:None };
+        let hit = Selection { hit:TraceHit { position:Vec3::new(10.0,20.0,-30.0),normal:Vec3::Z,time:0.5,non_level_actor:false },target:None,surface:None,immediately_stop:false,pushable_mass:None,server_id:None,vehicle:None };
         app.pick_ticket = 2;
         app.pending_pick = Some(dialog());
         app.finish_pick(1,Ok(Some(hit)));
@@ -5346,7 +5388,7 @@ mod tests {
         assert!(PendingPick::Drop(killer_world::Dialog::DropItem { object_id:1,name:String::new(),message_id:0,count:None,position:[0;3],kind:killer_world::ItemDropKind::Drop }).holds());
         let mut app = app_in_world();
         app.world = characters::demo_world(Vec3::ZERO,0,0);
-        let ground = |x: f32| Selection { hit:TraceHit { position:Vec3::new(x,0.0,0.0),normal:Vec3::Z,time:0.5,non_level_actor:false },target:None,surface:None,immediately_stop:false,pushable_mass:None,server_id:None };
+        let ground = |x: f32| Selection { hit:TraceHit { position:Vec3::new(x,0.0,0.0),normal:Vec3::Z,time:0.5,non_level_actor:false },target:None,surface:None,immediately_stop:false,pushable_mass:None,server_id:None,vehicle:None };
         app.pick_ticket = 2;
         app.pending_pick = Some(PendingPick::Move { ctrl:false,shift:false });
         app.finish_pick(1,Ok(Some(ground(100.0))));
@@ -6822,7 +6864,7 @@ mod tests {
             NetCommand::CannotMoveAnymore { position: [10, -21, 30], heading: 1234 },
             NetCommand::Validate { position: [10, -21, 30], heading: 1234 },
         ]);
-        world.vehicles.insert(50, killer_world::state::Vehicle { x: 1000, y: 0, z: 0, heading: 16384, dest: None, move_speed: 0, rotation_speed: 0, state: 0 });
+        world.vehicles.insert(50, killer_world::state::Vehicle { position: Vec3::new(1000.0, 0.0, 0.0), heading: 0.0, dest: None, move_speed: 0, rotation_speed: 0, state: 0, sailed: Instant::now() });
         world.me.as_mut().unwrap().vehicle = Some(50);
         let ship = Vec3::new(1000.0, 100.0, 10.0);
         let calls = [

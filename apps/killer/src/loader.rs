@@ -26,6 +26,7 @@ pub enum LoadRequest {
     Item { item_id: u32, data: l2_dat::armorgrp::ItemDrop, sound: String },
     PlaceItem { ticket: u64, request: killer_assets::pickup::placement::Request },
     Fence { request: crate::server_objects::Request },
+    Ship { request: crate::ferries::Request },
     Character { key: AppearanceKey, appearance: Appearance, draw_scale: f32 },
 }
 
@@ -58,6 +59,7 @@ pub enum LoadResult {
     Item { item_id: u32, asset: Result<Box<killer_assets::pickup::assets::Asset>,String> },
     PlaceItem { ticket: u64, pieces: Result<Vec<(usize,killer_assets::pickup::drop::Plan)>,String> },
     Fence { batch: crate::server_objects::Batch },
+    Ship { vehicle_id: i32, built: Result<crate::ferries::Built,String> },
     Character {
         key: AppearanceKey,
         render_defaults: Option<ClassRenderDefaults>,
@@ -117,6 +119,7 @@ fn serve(root: &Path, inbox: &Receiver<LoadRequest>, outbox: &SyncSender<LoadRes
                     LoadRequest::PlaceItem { ticket, .. } => LoadResult::PlaceItem { ticket, pieces:Err(format!("client: {e}")) },
                     LoadRequest::Fence { request } => LoadResult::Fence { batch: crate::server_objects::Batch {
                         pieces: request.pieces.iter().map(|piece| (piece.key, Err(format!("client: {e}")))).collect(), bank: TextureBank::new() } },
+                    LoadRequest::Ship { request } => LoadResult::Ship { vehicle_id: request.vehicle_id, built:Err(format!("client: {e}")) },
                     LoadRequest::Character { key, .. } => LoadResult::Failed { key, reason: format!("client: {e}") },
                 },
             },
@@ -143,6 +146,7 @@ pub(crate) fn handle(client: &mut Client, shared: &mut Shared, request: LoadRequ
         LoadRequest::Hover { ticket,request } => LoadResult::Hover { ticket,selection:killer_assets::collision::world::trace_targets(client,&mut shared.collision,&request.views,request.query,&request.targets,&request.spawned) },
         LoadRequest::Item { item_id,data,sound } => LoadResult::Item { item_id,asset:Ok(load_item(client,shared,&data,&sound)) },
         LoadRequest::Fence { request } => LoadResult::Fence { batch: crate::server_objects::build(client,&mut shared.collision,&request) },
+        LoadRequest::Ship { request } => LoadResult::Ship { vehicle_id: request.vehicle_id, built: crate::ferries::build(client,&mut shared.collision,&request) },
         LoadRequest::PlaceItem { ticket,request } => LoadResult::PlaceItem { ticket,pieces:killer_assets::pickup::placement::place(client,&mut shared.collision,&request) },
         LoadRequest::Character { key, appearance, draw_scale } => {
             load_character(client, shared, key, &appearance, draw_scale)

@@ -1103,21 +1103,9 @@ pub fn event_trigger(trigger: &EventTrigger) -> (i32, i32) {
 pub const CLIENT_ACTION_RADIUS: f32 = 200.0;
 pub const VEHICLE_REPOSITION_HEIGHT: f32 = 100.0;
 pub const VEHICLE_SNAP_DISTANCE: f32 = 15.0;
+/// How far I may have walked while the server answered that I boarded or left a ship.
+pub const ANSWER_DISTANCE: f32 = 100.0;
 
-fn vehicle_angle(vehicle: &Vehicle) -> f32 {
-    (vehicle.heading & 0xffff) as f32 * std::f32::consts::TAU / 65536.0
-}
-
-pub fn vehicle_world(vehicle: &Vehicle, local: Vec3) -> Vec3 {
-    let (sin, cos) = vehicle_angle(vehicle).sin_cos();
-    Vec3::new(local.x * cos - local.y * sin, local.x * sin + local.y * cos, local.z) + Vec3::new(vehicle.x as f32, vehicle.y as f32, vehicle.z as f32)
-}
-
-pub fn vehicle_local(vehicle: &Vehicle, world: Vec3) -> Vec3 {
-    let offset = world - Vec3::new(vehicle.x as f32, vehicle.y as f32, vehicle.z as f32);
-    let (sin, cos) = (-vehicle_angle(vehicle)).sin_cos();
-    Vec3::new(offset.x * cos - offset.y * sin, offset.x * sin + offset.y * cos, offset.z)
-}
 pub const CLIENT_ACTION_NEAREST_PAWN: i32 = 4;
 pub const CLIENT_ACTION_NEAREST_ITEM: i32 = 5;
 pub const CLIENT_ACTION_TARGET: i32 = 6;
@@ -1279,6 +1267,9 @@ impl World {
         if me.dead || self.cast_over.is_some_and(|over| Instant::now() < over) {
             return;
         }
+        if me.vehicle.is_some_and(|id| !self.vehicles.contains_key(&id)) {
+            return;
+        }
         me.dest = Some(target);
         self.walk_unanswered = true;
     }
@@ -1297,6 +1288,8 @@ impl World {
             WorldEvent::MoveToLocation(m) if m.object_id == id => self.walk_unanswered = false,
             WorldEvent::MoveToPawn(m) if m.object_id == id => self.walk_unanswered = false,
             WorldEvent::StopMove(s) if s.object_id == id => self.walk_unanswered = false,
+            WorldEvent::MoveToLocationInVehicle(m) if m.object_id == id => self.walk_unanswered = false,
+            WorldEvent::StopMoveInVehicle(s) if s.object_id == id => self.walk_unanswered = false,
             WorldEvent::TeleportToLocation(t) if t.target_id == id => self.walk_unanswered = false,
             _ => {}
         }
@@ -1366,6 +1359,10 @@ impl World {
                 let dest = Vec3::new(m.to_x as f32, m.to_y as f32, m.to_z as f32);
                 let me = self.is_me(m.object_id) && !self.spectating;
                 self.update(m.object_id, |e| {
+                    // the server goes on with a walk ashore after somebody has boarded
+                    if e.vehicle.is_some() {
+                        return;
+                    }
                     if !me {
                         movement::adjust_pawn_location(e, origin);
                     }
@@ -1381,7 +1378,8 @@ impl World {
                     if me && still && !e.dead {
                         // Without ground they didn't walk there themselves.
                         movement::settle(e, position);
-                    } else if !me && !e.dead {
+                    } else if !me && !e.dead && e.vehicle.is_none() {
+                        // aboard, the coordinates are the ship's own
                         movement::adjust_pawn_location(e, position);
                         movement::rest_at(e, position);
                     }
@@ -1391,7 +1389,9 @@ impl World {
             }
             WorldEvent::ValidateLocation(v) => {
                 let position = Vec3::new(v.x as f32, v.y as f32, v.z as f32);
-                if self.is_me(v.object_id) && !self.spectating {
+                if self.entity(v.object_id).is_some_and(|e| e.vehicle.is_some()) {
+                    // the ship's own coordinates, as above
+                } else if self.is_me(v.object_id) && !self.spectating {
                     if let Some(me) = self.me.as_mut()
                         && let Some(delta) = movement::validate_me(me, position, v.heading)
                     {
@@ -1412,11 +1412,13 @@ impl World {
                 if mine {
                     self.teleport_start(t.target_id);
                     self.entities.clear();
+                    self.vehicles.clear();
                     self.unplaced_passengers.clear();
                     self.target = None;
                 }
                 self.unplaced_passengers.remove(&t.target_id);
                 self.update(t.target_id, |e| {
+                    e.vehicle = None;
                     e.position = Vec3::new(t.x as f32, t.y as f32, t.z as f32);
                     e.rest = None;
                     e.dest = None;
@@ -1432,6 +1434,14 @@ impl World {
             WorldEvent::DeleteObject(d) => {
                 self.server_objects.delete_object(d.object_id);
                 self.entities.remove(&d.object_id);
+                if let Some(gone) = self.vehicles.remove(&d.object_id) {
+                    // the ship may be announced again before its passengers are
+                    for e in self.me.iter_mut().chain(self.entities.values_mut()).filter(|e| e.vehicle == Some(d.object_id)) {
+                        // without a deck there is nowhere to walk
+                        movement::stop(e);
+                        self.unplaced_passengers.insert(e.object_id, gone.local(e.position));
+                    }
+                }
                 self.unplaced_passengers.remove(&d.object_id);
                 self.appendix.forget(d.object_id);
                 self.stores.sell_messages.remove(&d.object_id);
@@ -1470,7 +1480,8 @@ impl World {
                 self.update(c.object_id, |e| {
                     if !me && c.sitting {
                         movement::settle(e, position);
-                    } else if !me {
+                    } else if !me && e.vehicle.is_none() {
+                        // aboard, the coordinates are the ship's own
                         movement::adjust_pawn_location(e, position);
                         movement::rest_at(e, position);
                     }
@@ -1729,29 +1740,44 @@ impl World {
             WorldEvent::VehicleInfo(v) => {
                 let vehicle = Vehicle::from_info(v);
                 let old = self.vehicles.insert(v.object_id, vehicle);
+                if let Some(old) = old {
+                    self.carry(v.object_id, &old, &vehicle);
+                }
                 for e in self.me.iter_mut().chain(self.entities.values_mut()).filter(|e| e.vehicle == Some(v.object_id)) {
-                    // whoever was seen before the vehicle is only placed now, the others come along with it
-                    let local = self.unplaced_passengers.remove(&e.object_id).or_else(|| Some(vehicle_local(&old?, e.position)));
-                    if let Some(local) = local {
-                        e.dest = e.dest.zip(old).map(|(dest, old)| vehicle_world(&vehicle, vehicle_local(&old, dest)));
-                        e.position = vehicle_world(&vehicle, local);
+                    // whoever was seen before the vehicle is only placed now
+                    if let Some(local) = self.unplaced_passengers.remove(&e.object_id) {
+                        e.dest = None;
+                        e.position = vehicle.world(local);
                     }
                 }
             }
             WorldEvent::VehicleDeparture(v) => {
+                // the new course counts from now
+                self.sail(v.object_id, Instant::now());
                 if let Some(vehicle) = self.vehicles.get_mut(&v.object_id) {
                     vehicle.depart(v);
                 }
             }
             WorldEvent::VehicleStart(v) => {
+                self.sail(v.object_id, Instant::now());
                 if let Some(vehicle) = self.vehicles.get_mut(&v.object_id) {
                     vehicle.state = v.state;
+                    if v.state == 0 {
+                        vehicle.dest = None;
+                    }
                 }
             }
             WorldEvent::GetOnVehicle(b) => {
                 let place = self.place_aboard(b.object_id, b.vehicle_id, Vec3::new(b.x as f32, b.y as f32, b.z as f32));
+                // she may have left since I asked, and then I am no longer where I stood on her
+                let at_rest = self.vehicles.get(&b.vehicle_id).is_some_and(|vehicle| vehicle.dest.is_none());
+                let mine = self.is_me(b.object_id);
                 self.update(b.object_id, |e| {
                     e.vehicle = Some(b.vehicle_id);
+                    // I have walked on since I asked
+                    if mine && at_rest && place.is_some_and(|place| place.distance(e.position) < ANSWER_DISTANCE) {
+                        return;
+                    }
                     e.dest = None;
                     if let Some(place) = place {
                         e.position = place;
@@ -1763,7 +1789,7 @@ impl World {
             }
             WorldEvent::MoveToLocationInVehicle(m) => {
                 let dest = self.place_aboard(m.object_id, m.vehicle_id, Vec3::new(m.to_x as f32, m.to_y as f32, m.to_z as f32));
-                let origin = self.vehicles.get(&m.vehicle_id).map(|v| vehicle_world(v, Vec3::new(m.x as f32, m.y as f32, m.z as f32)));
+                let origin = self.vehicles.get(&m.vehicle_id).map(|v| v.world(Vec3::new(m.x as f32, m.y as f32, m.z as f32)));
                 self.update(m.object_id, |e| {
                     e.vehicle = Some(m.vehicle_id);
                     if let Some((origin, dest)) = origin.zip(dest) {
@@ -2059,7 +2085,7 @@ impl World {
                 let [object_id, vehicle_id, x, y, z, yaw] = v.values;
                 if let Some(vehicle) = self.vehicles.get(&vehicle_id).copied() {
                 let local = Vec3::new(x as f32, y as f32, z as f32);
-                let world = vehicle_world(&vehicle, local);
+                let world = vehicle.world(local);
                 let mine = self.is_me(object_id);
                 self.update(object_id, |e| {
                     if e.dead {
@@ -2072,7 +2098,7 @@ impl World {
                         e.set_heading(yaw);
                         return;
                     }
-                    let current = vehicle_local(&vehicle, e.position);
+                    let current = vehicle.local(e.position);
                     if (current.z - local.z).abs() > VEHICLE_REPOSITION_HEIGHT {
                         e.position = world;
                         e.dest = None;
@@ -2393,6 +2419,43 @@ impl World {
         std::mem::take(&mut self.requests)
     }
 
+    /// Ships on their way, and everybody aboard. Before the walk of the same frame, which starts from where the ship took them.
+    /// By the clock and not by the engine's step, which is cut short after a long pause: the server's ship sails on meanwhile.
+    pub fn tick_vehicles(&mut self, now: Instant) {
+        let ids: Vec<i32> = self.vehicles.keys().copied().collect();
+        for id in ids {
+            self.sail(id, now);
+        }
+    }
+
+    fn sail(&mut self, vehicle_id: i32, now: Instant) {
+        let Some(vehicle) = self.vehicles.get_mut(&vehicle_id) else { return };
+        let old = *vehicle;
+        vehicle.sail_until(now);
+        let new = *vehicle;
+        if old.dest.is_some() {
+            self.carry(vehicle_id, &old, &new);
+        }
+    }
+
+    fn carry(&mut self, vehicle_id: i32, old: &Vehicle, new: &Vehicle) {
+        let turn = (new.heading - old.heading).rem_euclid(65536.0);
+        // rounded against the ship's own heading, or a slow turn would never add up
+        let turned = new.heading.round() as i32 - old.heading.round() as i32;
+        for e in self.me.iter_mut().chain(self.entities.values_mut()).filter(|e| e.vehicle == Some(vehicle_id)) {
+            if self.unplaced_passengers.contains_key(&e.object_id) {
+                continue;
+            }
+            e.position = new.carried(old, e.position);
+            e.dest = e.dest.map(|dest| new.carried(old, dest));
+            if turn != 0.0 {
+                e.heading = (e.heading + turned) & movement::YAW_MASK;
+                e.desired_heading = (e.desired_heading + turned) & movement::YAW_MASK;
+                e.stop_heading = e.stop_heading.map(|heading| (heading + turned) & movement::YAW_MASK);
+            }
+        }
+    }
+
     pub fn tick(&mut self, dt: f32) {
         self.speech.tick(dt);
         self.server_objects.tick(dt);
@@ -2449,11 +2512,13 @@ impl World {
         let Some(location) = self.observer.fade_done() else { return false };
         let Some(id) = self.me.as_ref().map(|me| me.object_id) else { return false };
         self.entities.clear();
+        self.vehicles.clear();
         self.unplaced_passengers.clear();
         self.target = None;
         self.update(id, |entity| {
             entity.position = Vec3::new(location[0], location[1], location[2]);
             entity.dest = None;
+            entity.vehicle = None;
         });
         self.teleport_arrival(id);
         true
@@ -2658,7 +2723,7 @@ impl World {
 
     /// Where a place inside a vehicle is in the world. Until the vehicle is known, the place is kept for its `VehicleInfo`.
     fn place_aboard(&mut self, object_id: i32, vehicle_id: i32, local: Vec3) -> Option<Vec3> {
-        let place = self.vehicles.get(&vehicle_id).map(|vehicle| vehicle_world(vehicle, local));
+        let place = self.vehicles.get(&vehicle_id).map(|vehicle| vehicle.world(local));
         match place {
             Some(_) => self.unplaced_passengers.remove(&object_id),
             None => self.unplaced_passengers.insert(object_id, local),
@@ -2668,9 +2733,13 @@ impl World {
 
     fn go_ashore(&mut self, object_id: i32, place: Vec3) {
         self.unplaced_passengers.remove(&object_id);
+        let mine = self.is_me(object_id);
         self.update(object_id, |e| {
             e.vehicle = None;
             e.dest = None;
+            if mine && place.distance(e.position) < ANSWER_DISTANCE {
+                return;
+            }
             e.position = place;
         });
     }
@@ -3928,10 +3997,10 @@ mod tests {
         }
     }
 
-    /// Where `CharInfo` puts a passenger 100 units ahead of the middle of a boat that lies turned by a quarter.
+    /// Where `CharInfo` puts a passenger 100 units along the X of a boat heading along X: its mesh lies a quarter turn further.
     #[test]
     fn a_passenger_who_boarded_before_we_came_is_drawn_on_the_boat() {
-        let boat = |x: i32| WorldEvent::VehicleInfo(VehicleInfo { object_id: 500, x, y: 2000, z: -3600, heading: 16384 });
+        let boat = |x: i32| WorldEvent::VehicleInfo(VehicleInfo { object_id: 500, x, y: 2000, z: -3600, heading: 0 });
         let mut passenger = char_info(2);
         (passenger.x, passenger.y, passenger.z, passenger.vehicle_id, passenger.sitting) = (100, 0, 20, Some(500), false);
         let passenger = WorldEvent::CharInfo(Box::new(passenger));
@@ -3959,12 +4028,204 @@ mod tests {
         on_deck(&world, 1000.0);
     }
 
+    fn ferry(x: i32, y: i32, heading: i32) -> WorldEvent {
+        WorldEvent::VehicleInfo(VehicleInfo { object_id: 500, x, y, z: -3610, heading })
+    }
+
+    fn departure(to_x: i32, to_y: i32) -> WorldEvent {
+        WorldEvent::VehicleDeparture(VehicleDeparture { object_id: 500, move_speed: 150, rotation_speed: 800, to_x, to_y, to_z: -3610 })
+    }
+
+    /// Me at the bow, somebody walking on the deck, and somebody on the pier.
+    fn a_ferry_with_passengers(heading: i32) -> World {
+        let mut world = World::default();
+        world.apply(&SessionEvent::UserInfo(Box::new(head())));
+        world.apply_world(&ferry(-96622, 261660, heading));
+        let me = world.me.as_ref().unwrap().object_id;
+        for object_id in [me, 2] {
+            world.apply_world(&WorldEvent::CharInfo(Box::new(char_info(2))));
+            world.apply_world(&WorldEvent::GetOnVehicle(VehicleBoarding { object_id, vehicle_id: 500, x: 0, y: -400, z: 50 }));
+        }
+        world.apply_world(&WorldEvent::CharInfo(Box::new(char_info(3))));
+        world.entities.get_mut(&2).unwrap().dest = Some(world.vehicles[&500].world(Vec3::new(100.0, -400.0, 50.0)));
+        world
+    }
+
+    fn sail_for(world: &mut World, seconds: f32) {
+        let sailed = world.vehicles.values().map(|vehicle| vehicle.sailed).max().unwrap_or_else(Instant::now);
+        world.tick_vehicles(sailed + std::time::Duration::from_secs_f32(seconds));
+    }
+
+    #[test]
+    fn a_long_pause_leaves_no_ship_behind() {
+        let mut world = a_ferry_with_passengers(32768);
+        let bow = world.me.as_ref().unwrap().position;
+        world.apply_world(&departure(-121385, 261660));
+        sail_for(&mut world, 5.0);
+        assert!((world.vehicles[&500].position.x - (-96622.0 - 750.0)).abs() < 0.1, "{}", world.vehicles[&500].position);
+        assert!((world.me.as_ref().unwrap().position.x - (bow.x - 750.0)).abs() < 0.1);
+        // a course that has just come does not count the pause before it
+        let late = Instant::now() - std::time::Duration::from_secs(5);
+        world.vehicles.get_mut(&500).unwrap().dest = None;
+        world.vehicles.get_mut(&500).unwrap().sailed = late;
+        let place = world.vehicles[&500].position;
+        world.apply_world(&departure(-121385, 261660));
+        world.tick_vehicles(Instant::now());
+        assert!(world.vehicles[&500].position.distance(place) < 15.0, "{}", world.vehicles[&500].position);
+    }
+
+    #[test]
+    fn passengers_stand_still_while_their_ship_is_unknown() {
+        let mut world = a_ferry_with_passengers(0);
+        let place = world.vehicles[&500].local(world.entities[&2].position);
+        world.me.as_mut().unwrap().dest = Some(Vec3::ZERO);
+        world.apply_world(&WorldEvent::DeleteObject(DeleteObject { object_id: 500 }));
+        let (me, other) = (world.me.as_ref().unwrap().position, world.entities[&2].position);
+        for _ in 0..30 {
+            world.walk_ahead(Vec3::ZERO);
+            world.tick(0.1);
+        }
+        assert_eq!((world.me.as_ref().unwrap().position, world.entities[&2].position), (me, other));
+        world.apply_world(&ferry(-96622 + 3000, 261660, 0));
+        let back = world.vehicles[&500].local(world.entities[&2].position);
+        assert!(back.distance(place) < 0.1, "{back} is not {place}");
+    }
+
+    #[test]
+    fn whoever_stands_up_on_a_ship_stays_where_they_are() {
+        let mut world = a_ferry_with_passengers(32768);
+        let place = world.entities[&2].position;
+        let [x, y, z] = world.vehicles[&500].position.to_array().map(|v| v as i32);
+        assert!(movement::planar_distance(place, world.vehicles[&500].position) > 200.0);
+        for (kind, sitting) in [(0, true), (1, false)] {
+            world.apply_world(&WorldEvent::ChangeWaitType(ChangeWaitType { object_id: 2, kind, sitting, x, y, z }));
+            assert_eq!(world.entities[&2].position, place);
+            assert!(world.entities[&2].rest.is_none());
+        }
+    }
+
+    /// The server only ends a walk ashore after somebody has boarded, and has passengers at the ship's own place.
+    #[test]
+    fn nothing_about_a_walk_ashore_moves_a_passenger() {
+        let mut world = a_ferry_with_passengers(32768);
+        let me = world.me.as_ref().unwrap().object_id;
+        for object_id in [me, 2] {
+            let walk = world.entity(object_id).unwrap().position + Vec3::Y * 90.0;
+            let state = |world: &World| world.entity(object_id).map(|e| (e.position, e.dest, e.rest.is_some())).unwrap();
+            if object_id == me {
+                world.me.as_mut().unwrap().dest = Some(walk);
+            } else {
+                world.entities.get_mut(&object_id).unwrap().dest = Some(walk);
+            }
+            let before = state(&world);
+            let [x, y, z] = [-96622, 261660, -3610];
+            world.apply_world(&WorldEvent::MoveToLocation(MoveToLocation { object_id, to_x: -96762, to_y: 261380, to_z: -3620, x, y, z }));
+            world.apply_world(&WorldEvent::ValidateLocation(ValidateLocation { object_id, x, y, z, heading: 0 }));
+            assert_eq!(state(&world), before);
+            world.apply_world(&WorldEvent::StopMove(StopMove { object_id, x, y, z, heading: 0 }));
+            assert_eq!(state(&world), (before.0, None, false));
+        }
+    }
+
+    #[test]
+    fn a_late_answer_still_puts_me_on_the_deck_of_a_ship_that_has_left() {
+        let mut world = a_ferry_with_passengers(32768);
+        world.me.as_mut().unwrap().vehicle = None;
+        world.apply_world(&departure(-121385, 261660));
+        sail_for(&mut world, 0.4);
+        let object_id = world.me.as_ref().unwrap().object_id;
+        world.apply_world(&WorldEvent::GetOnVehicle(VehicleBoarding { object_id, vehicle_id: 500, x: 0, y: -400, z: 50 }));
+        let me = world.me.as_ref().unwrap();
+        assert_eq!(me.vehicle, Some(500));
+        assert!(me.position.distance(world.vehicles[&500].world(Vec3::new(0.0, -400.0, 50.0))) < 0.1, "{}", me.position);
+    }
+
+    #[test]
+    fn a_ship_sails_between_two_messages_and_takes_its_passengers_along() {
+        let mut world = a_ferry_with_passengers(32768);
+        let bow = world.me.as_ref().unwrap().position;
+        assert!(bow.distance(Vec3::new(-97022.0, 261660.0, -3560.0)) < 0.1, "the bow is ahead: {bow}");
+        let (walker, dest, ashore) = (world.entities[&2].position, world.entities[&2].dest.unwrap(), world.entities[&3].position);
+        world.apply_world(&departure(-121385, 261660));
+        for _ in 0..60 * 100 {
+            sail_for(&mut world, 1.0 / 60.0);
+        }
+        let along = Vec3::X * -15000.0;
+        let near = |place: Vec3, expected: Vec3| assert!(place.distance(expected) < 2.0, "{place} is not {expected}");
+        near(world.vehicles[&500].position, Vec3::new(-96622.0, 261660.0, -3610.0) + along);
+        let sailed = world.vehicles[&500].position - Vec3::new(-96622.0, 261660.0, -3610.0);
+        assert!(world.me.as_ref().unwrap().position.distance(bow + sailed) < 0.05, "nobody slides on the deck");
+        assert!(world.entities[&2].position.distance(walker + sailed) < 0.05);
+        assert!(world.entities[&2].dest.unwrap().distance(dest + sailed) < 0.05);
+        assert_eq!(world.entities[&3].position, ashore);
+        // it waits at the end of its course for the server's word
+        for _ in 0..100 {
+            sail_for(&mut world, 1.0);
+        }
+        assert_eq!((world.vehicles[&500].position, world.vehicles[&500].dest), (Vec3::new(-121385.0, 261660.0, -3610.0), None));
+        near(world.me.as_ref().unwrap().position, Vec3::new(-121785.0, 261660.0, -3560.0));
+    }
+
+    #[test]
+    fn passengers_turn_with_the_ship() {
+        let mut world = a_ferry_with_passengers(0);
+        world.me.as_mut().unwrap().set_heading(1000);
+        world.entities.get_mut(&2).unwrap().stop_heading = Some(65000);
+        let place = world.vehicles[&500].local(world.me.as_ref().unwrap().position);
+        // a quarter turn takes 16384 / 800 seconds, the short way round
+        world.apply_world(&departure(-96622, 361660));
+        for _ in 0..60 * 10 {
+            sail_for(&mut world, 1.0 / 60.0);
+        }
+        assert!((world.vehicles[&500].heading - 8000.0).abs() < 5.0, "{}", world.vehicles[&500].heading);
+        for _ in 0..60 * 11 {
+            sail_for(&mut world, 1.0 / 60.0);
+        }
+        let ship = world.vehicles[&500];
+        // the engine counts 65535 units to a turn when it takes a heading from a direction
+        assert_eq!((ship.heading, ship.yaw()), (16383.75, 32768));
+        let me = world.me.as_ref().unwrap();
+        assert!(ship.local(me.position).distance(place) < 2.0, "{} is not {place}", ship.local(me.position));
+        assert_eq!((me.heading, me.desired_heading), (17384, 17384));
+        assert_eq!(world.entities[&2].stop_heading, Some((65000 + 16384) & 0xffff));
+    }
+
+    #[test]
+    fn a_ship_that_goes_leaves_nobody_moving_behind() {
+        let mut world = a_ferry_with_passengers(0);
+        let me = world.me.as_ref().unwrap().object_id;
+        let aboard = world.me.as_ref().unwrap().position;
+        world.apply_world(&WorldEvent::DeleteObject(DeleteObject { object_id: 500 }));
+        assert!(world.vehicles.is_empty());
+        // seen again elsewhere, with those who are still aboard
+        world.apply_world(&ferry(-96622 + 3000, 261660, 0));
+        assert!(world.me.as_ref().unwrap().position.distance(aboard + Vec3::X * 3000.0) < 0.1);
+        // whoever is taken away by a teleport is no longer aboard
+        world.apply_world(&WorldEvent::TeleportToLocation(TeleportToLocation { target_id: me, x: 5, y: 6, z: 7, instant: 0 }));
+        assert!(world.vehicles.is_empty());
+        world.apply_world(&ferry(0, 0, 0));
+        world.apply_world(&departure(9000, 0));
+        sail_for(&mut world, 1.0);
+        assert_eq!((world.me.as_ref().unwrap().position, world.me.as_ref().unwrap().vehicle), (Vec3::new(5.0, 6.0, 7.0), None));
+    }
+
+    #[test]
+    fn a_ship_told_to_stop_stays_there() {
+        let mut world = a_ferry_with_passengers(0);
+        world.apply_world(&departure(0, 261660));
+        sail_for(&mut world, 1.0);
+        let place = world.vehicles[&500].position;
+        world.apply_world(&WorldEvent::VehicleStart(VehicleStart { object_id: 500, state: 0 }));
+        sail_for(&mut world, 1.0);
+        assert_eq!(world.vehicles[&500].position, place);
+    }
+
     #[test]
     fn someone_who_boards_unseen_is_put_on_the_boat_by_the_next_announcement() {
         let mut world = World::default();
         let mut c = char_info(2);
         world.apply_world(&WorldEvent::CharInfo(Box::new(c.clone())));
-        world.apply_world(&WorldEvent::VehicleInfo(VehicleInfo { object_id: 500, x: 1000, y: 2000, z: 0, heading: 0 }));
+        world.apply_world(&WorldEvent::VehicleInfo(VehicleInfo { object_id: 500, x: 1000, y: 2000, z: 0, heading: -16384 }));
         (c.x, c.y, c.z, c.vehicle_id) = (10, 0, 5, Some(500));
         world.apply_world(&WorldEvent::CharInfo(Box::new(c)));
         assert_eq!((world.entities[&2].position, world.entities[&2].vehicle), (Vec3::new(1010.0, 2000.0, 5.0), Some(500)));
@@ -3975,7 +4236,7 @@ mod tests {
         let mut world = World::default();
         let mut c = char_info(2);
         (c.x, c.y, c.z, c.vehicle_id) = (10, 0, 5, Some(500));
-        world.apply_world(&WorldEvent::VehicleInfo(VehicleInfo { object_id: 500, x: 1000, y: 2000, z: 0, heading: 0 }));
+        world.apply_world(&WorldEvent::VehicleInfo(VehicleInfo { object_id: 500, x: 1000, y: 2000, z: 0, heading: -16384 }));
         world.apply_world(&WorldEvent::CharInfo(Box::new(c.clone())));
         assert_eq!(world.entities[&2].vehicle, Some(500));
         (c.x, c.y, c.z, c.vehicle_id) = (1300, 2000, -40, Some(0));
@@ -5376,15 +5637,17 @@ mod frente_p_tests {
 
     #[test]
     fn vehicles_board_move_and_unboard_relative_to_the_boat() {
+        // the ship sails while the test runs
+        let near = |place: Vec3, expected: Vec3| assert!(place.distance(expected) < 5.0, "{place} is not {expected}");
         let mut world = world_with(&[1]);
         world.apply_world(&WorldEvent::VehicleInfo(VehicleInfo {
             object_id: 500,
             x: 1000,
             y: 2000,
             z: -30,
-            heading: 0,
+            heading: -16384,
         }));
-        assert_eq!(world.vehicles[&500].x, 1000);
+        assert_eq!(world.vehicles[&500].position, Vec3::new(1000.0, 2000.0, -30.0));
         world.apply_world(&WorldEvent::VehicleDeparture(VehicleDeparture {
             object_id: 500,
             move_speed: 300,
@@ -5393,7 +5656,7 @@ mod frente_p_tests {
             to_y: 6,
             to_z: 7,
         }));
-        assert_eq!(world.vehicles[&500].dest, Some([5, 6, 7]));
+        assert_eq!(world.vehicles[&500].dest, Some(Vec3::new(5.0, 6.0, 7.0)));
         assert_eq!(world.vehicles[&500].move_speed, 300);
         world.apply_world(&WorldEvent::VehicleStart(VehicleStart { object_id: 500, state: 1 }));
         assert_eq!(world.vehicles[&500].state, 1);
@@ -5405,7 +5668,7 @@ mod frente_p_tests {
             z: 5,
         }));
         assert_eq!(world.entities[&1].vehicle, Some(500));
-        assert_eq!(world.entities[&1].position, Vec3::new(1010.0, 2000.0, -25.0));
+        near(world.entities[&1].position, Vec3::new(1010.0, 2000.0, -25.0));
         world.apply_world(&WorldEvent::MoveToLocationInVehicle(MoveToLocationInVehicle {
             object_id: 1,
             vehicle_id: 500,
@@ -5416,7 +5679,7 @@ mod frente_p_tests {
             y: 0,
             z: 5,
         }));
-        assert_eq!(world.entities[&1].dest, Some(Vec3::new(1020.0, 2000.0, -25.0)));
+        near(world.entities[&1].dest.unwrap(), Vec3::new(1020.0, 2000.0, -25.0));
         world.apply_world(&WorldEvent::StopMoveInVehicle(StopMoveInVehicle {
             object_id: 1,
             vehicle_id: 500,
@@ -5425,7 +5688,7 @@ mod frente_p_tests {
             z: 5,
             heading: 9,
         }));
-        assert_eq!(world.entities[&1].dest, Some(Vec3::new(1020.0, 2000.0, -25.0)));
+        near(world.entities[&1].dest.unwrap(), Vec3::new(1020.0, 2000.0, -25.0));
         assert_eq!(world.entities[&1].stop_heading, Some(9));
         world.apply_world(&WorldEvent::GetOffVehicle(VehicleBoarding {
             object_id: 1,
@@ -5435,7 +5698,7 @@ mod frente_p_tests {
             z: 9,
         }));
         assert_eq!(world.entities[&1].vehicle, None);
-        assert_eq!(world.entities[&1].position, Vec3::new(7.0, 8.0, 9.0));
+        near(world.entities[&1].position, Vec3::new(7.0, 8.0, 9.0));
         world.apply_world(&WorldEvent::VehicleDeparture(VehicleDeparture {
             object_id: 501,
             move_speed: 0,
@@ -5650,7 +5913,7 @@ mod frente_p_tests {
     #[test]
     fn validate_location_in_vehicle_104766d0_teleports_me_and_moves_others() {
         let mut world = World::default();
-        world.vehicles.insert(50, Vehicle { x: 1000, y: 0, z: 0, heading: 16384, dest: None, move_speed: 0, rotation_speed: 0, state: 0 });
+        world.vehicles.insert(50, Vehicle { position: Vec3::new(1000.0, 0.0, 0.0), heading: 0.0, dest: None, move_speed: 0, rotation_speed: 0, state: 0, sailed: Instant::now() });
         world.apply_world(&WorldEvent::NpcInfo(npc(7)));
         world.apply_world(&WorldEvent::NpcInfo(npc(8)));
         world.me = world.entities.remove(&7);

@@ -1051,14 +1051,13 @@ impl WebClient {
                 weather.state.update(hour);
                 self.environment=Environment::from_weather(weather,hour);
             }
-            let me_before=runtime.world.me.as_ref().map(|me|me.position);
             self.camera = runtime.tick(&mut self.renderer,dt,&self.environment);
             let commands=runtime.commands(&mut self.renderer,&self.adapter,&self.camera);
             if runtime.online && runtime.world.me.is_some() {
                 for command in commands {self.network.command(command).map_err(error)?;}
             }
-            if runtime.online && !runtime.world.still && let Some(me)=&runtime.world.me && self.validate.poll(dt,crate::pace::moved(me_before,Some(me.position))) {
-                self.network.command(killer_world::NetCommand::Validate {position:me.position.to_array().map(|v|v as i32),heading:me.heading}).map_err(error)?;
+            if runtime.online && !runtime.world.still && let Some(me)=&runtime.world.me && self.validate.poll(dt,crate::pace::moved(runtime.carried_to,Some(me.position))) {
+                self.network.command(crate::ferries::validate_command(&runtime.world,me.position.to_array().map(|v|v as i32),me.heading)).map_err(error)?;
             }
         }
         if let Some(lobby)=&mut self.lobby {

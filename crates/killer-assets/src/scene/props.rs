@@ -148,7 +148,11 @@ pub struct SpawnedMesh {
     pub mesh: String,
     pub placement: ue2_level::Placement,
     pub actor_id: u32,
+    /// None for what moves: the lamps it was built among stay behind.
+    pub max_lights: u8,
 }
+
+pub const SPAWNED_MAX_LIGHTS: u8 = 4;
 
 pub fn spawnable_static_mesh_actor(mesh: &str, placement: ue2_level::Placement) -> ue2_level::Actor {
     ue2_level::Actor {
@@ -166,7 +170,7 @@ pub fn spawnable_static_mesh_actor(mesh: &str, placement: ue2_level::Placement) 
         unlit: false,
         sun_affect: false,
         special_lit: false,
-        max_lights: 4,
+        max_lights: SPAWNED_MAX_LIGHTS.into(),
         ambient_glow: 0,
         owner: None,
         use_owner_ambient: false,
@@ -190,7 +194,7 @@ pub fn build_spawned(client: &mut Client, level: &Level, clipping: &ClippingRang
         .iter()
         .map(|piece| {
             builder.next_actor = piece.actor_id;
-            let actor = spawnable_static_mesh_actor(&piece.mesh, piece.placement);
+            let actor = ue2_level::Actor { max_lights: piece.max_lights.into(), ..spawnable_static_mesh_actor(&piece.mesh, piece.placement) };
             builder.build(client, level, clipping, std::iter::once(&actor))
         })
         .collect()

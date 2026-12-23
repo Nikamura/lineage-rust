@@ -345,6 +345,16 @@ impl OrbitCamera {
         ((self.yaw - PI) / TAU * UE_UNITS_PER_TURN).round().rem_euclid(UE_UNITS_PER_TURN) as i32
     }
 
+    /// A ship took the pawn from `from` to `to`. The view goes with it, and auto tracking only sees the steps on the deck.
+    pub fn carry(&mut self, from: Vec3, to: Vec3) {
+        // the same sums as in `follow`, so that whoever stands still has not moved
+        let lift = Vec3::Z * (self.settings.view_height_adjust + self.lift);
+        if from != to && self.target == from + lift {
+            self.target = to + lift;
+            self.volume.old_eye += to - from;
+        }
+    }
+
     pub fn follow(&mut self, position: Vec3) {
         let target = position + Vec3::Z * (self.settings.view_height_adjust + self.lift);
         let manual = std::mem::take(&mut self.manual_yaw);
@@ -1234,6 +1244,29 @@ mod tests {
         assert!(wall(Vec3::ZERO, eye).is_none_or(|hit| hit.distance >= camera.view_distance() * 0.8));
         // A cupboard has no better angle.
         assert_eq!(camera.clearer_turn(|_, _| Some(Hit { distance: 50.0, terrain: false })), None);
+    }
+
+    #[test]
+    fn a_ship_takes_the_view_along_without_turning_it() {
+        let settings = CameraSettings { auto_tracking: true, auto_tracking_speed: 1.0, ..ini_settings() };
+        let mut camera = OrbitCamera::behind(Vec3::ZERO, 0, settings);
+        let mut at = Vec3::new(-96622.3, 261660.7, -3610.0);
+        camera.follow(at);
+        camera.collide(|_, _| None);
+        camera.manual_yaw = true;
+        camera.follow(at);
+        let yaw = camera.yaw;
+        for _ in 0..200 {
+            let next = at + Vec3::new(-2.5, 1.3, 0.0);
+            camera.carry(at, next);
+            camera.follow(next);
+            camera.collide(|_, _| None);
+            at = next;
+        }
+        assert_eq!(camera.yaw, yaw);
+        // walking on the deck still turns the view
+        camera.follow(at + Vec3::new(0.0, 300.0, 0.0));
+        assert_ne!(camera.yaw, yaw);
     }
 
     #[test]
