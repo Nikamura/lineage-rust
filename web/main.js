@@ -278,7 +278,9 @@ worker.addEventListener('message', ({ data }) => {
                 worker.postMessage({type:'crestFile',kind:data.kind,bytes},[bytes.buffer]);
             } catch (error) {warn(`Crest: ${error.message || error}`);}
         };
-        crestInput.click();
+        // The browser opens the chooser only shortly after a click.
+        if (navigator.userActivation?.isActive===false) warn('The click was too long ago to choose a file. Please try once more.');
+        else crestInput.click();
     } else if (data.type === 'audio') {
         for (const [command,encoded] of data.commands) audio.command(command,encoded);
     } else if (spectator && ['preferences','settings','login'].includes(data.type)) {
