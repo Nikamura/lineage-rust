@@ -54,7 +54,8 @@ async function prepare({files,settings,tile,trusted,module,fresh},exclusive=fals
     const key=await cacheKey(files,settings,tile,build);
     if (fresh) await root.removeEntry(key,{recursive:true}).catch(()=>{});
     const directory=await root.getDirectoryHandle(key,{create:true});
-    try {
+    // A damaged entry may still be there if it couldn't be removed.
+    if (!fresh) try {
         status('Checking the map cache…');
         const metadata=JSON.parse(await (await read(directory,'metadata.json')).text());
         const scene=await read(directory,'scene');

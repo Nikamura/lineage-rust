@@ -99,7 +99,7 @@ async fn run(stage: Stage, order: Order) -> Result<World, String> {
         mark("scene");
         (client, scene) = install_tile(&stage, client, &main, opened, draws, |_| ()).await?;
         mark("upload");
-        movement = Movement::read(movement_file).await?;
+        movement = Movement::read(movement_file, &level).await?;
         mark("movement");
     } else {
         mark("scene");

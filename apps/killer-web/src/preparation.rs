@@ -35,7 +35,14 @@ pub struct Movement {
 }
 
 impl Movement {
-    pub fn write(&self, out: &mut impl Write) -> io::Result<()> {
+    /// Writes it with the sums of `checked` and gives back what it was written to.
+    pub fn write<W: Write>(&self, out: W) -> io::Result<W> {
+        let mut writer = BufWriter::with_capacity(1 << 20, lz4_flex::frame::FrameEncoder::with_frame_info(checked(), out));
+        self.encode(&mut writer)?;
+        writer.into_inner().map_err(io::IntoInnerError::into_error)?.finish().map_err(io::Error::other)
+    }
+
+    fn encode(&self, out: &mut impl Write) -> io::Result<()> {
         out.write_all(&self.trace.cache_size().to_le_bytes())?;
         self.ground.write_cache(out)?;
         out.write_all(&[u8::from(self.collision.is_some())])?;
@@ -43,15 +50,20 @@ impl Movement {
         self.trace.write_cache(out)
     }
 
-    pub async fn read(file: web_sys::Blob) -> Result<Self, String> {
-        let mut input = BufReader::with_capacity(1 << 20, killer_platform::fs::File::from_blob(file));
+    pub async fn read(file: web_sys::Blob, level: &Level) -> Result<Self, String> {
+        Self::decode(BufReader::with_capacity(1 << 20, killer_platform::fs::File::from_blob(file)), level.actors.len(), level.terrains.len()).await
+    }
+
+    /// `actors` and `terrains` are how many of them the level has.
+    async fn decode(file: impl Read, actors: usize, terrains: usize) -> Result<Self, String> {
+        let mut input = BufReader::with_capacity(1 << 16, lz4_flex::frame::FrameDecoder::new(file));
         let mut size = [0; 8];
         input.read_exact(&mut size).map_err(|e| e.to_string())?;
         let ground = GroundGrid::read_cache(&mut input).map_err(|e| e.to_string())?;
         slices::breathe().await;
         let mut present = [0];
         input.read_exact(&mut present).map_err(|e| e.to_string())?;
-        let collision = if present[0] == 0 { None } else { Some(read_collision(&mut input).map_err(|e| format!("collision cache: {e:?}"))?) };
+        let collision = if present[0] == 0 { None } else { Some(read_collision(&mut input, actors, terrains).map_err(|e| format!("collision cache: {e:?}"))?) };
         slices::breathe().await;
         let trace = TraceMesh::read_in_slices(input, u64::from_le_bytes(size)).await.map_err(|e| e.to_string())?;
         Ok(Self { ground, collision, trace })
@@ -118,10 +130,9 @@ pub fn prepare_world(files: &js_sys::Array, settings: &str, tile: &str, scene_si
     phase("trace")?;
     let movement = trace.map(TraceBuilder::build).zip(ground).map(|(trace, ground)| Movement { ground, collision, trace });
     phase("trace_write")?;
-    let mut writer = BufWriter::with_capacity(1 << 20, Sink::new(trace_sink));
-    if let Some(movement) = &movement { movement.write(&mut writer).map_err(error)?; }
-    writer.flush().map_err(error)?;
-    let trace_hash = format!("{:016x}", writer.get_ref().hash);
+    let mut sink = Sink::new(trace_sink);
+    if let Some(movement) = &movement { sink = movement.write(sink).map_err(error)?; }
+    let trace_hash = format!("{:016x}", sink.hash);
     drop(movement);
     complete()?;
     phase("done")?;
@@ -150,8 +161,7 @@ pub fn prepare_neighbour(files: &js_sys::Array, settings: &str, tile: &str, seam
     drop((client, level, beside));
     let mut trace = TraceBuilder::new(&scene);
     write_scene(scene_sink, scene, &TextureBank::new(), |draw| trace.push(draw))?;
-    let mut writer = BufWriter::with_capacity(1 << 20, Sink::new(trace_sink));
-    Movement { ground, collision, trace: trace.build() }.write(&mut writer).and_then(|()| writer.flush()).map_err(error)?;
+    Movement { ground, collision, trace: trace.build() }.write(Sink::new(trace_sink)).map_err(error)?;
     complete()?;
     serde_json::to_string(&killer_platform::fs::opened_paths()).map_err(error)
 }
@@ -202,5 +212,24 @@ mod tests {
         let mut damaged = good.clone();
         damaged[good.len() / 2] ^= 1;
         assert!(unpack(&damaged).is_err());
+    }
+
+    #[test]
+    fn a_damaged_byte_in_the_movement_data_is_noticed_and_so_is_an_actor_the_level_lacks() {
+        use killer_assets::collision::resources::{Actor, Primitive, Tile};
+        let actor = Actor { index: 5, trace_flags: 0x80, primitive: Primitive::Mesh("a.B".into()), pre_pivot: [0.0; 3], static_mesh_actor: true, immediately_stop: false, pushable_mass: None, placed: Default::default() };
+        let tile = Tile { actors: vec![actor], volumes: Vec::new(), default_volume: None, music_volumes: Vec::new(), terrains: Vec::new() };
+        let scene = Scene::default();
+        let movement = Movement { ground: GroundGrid::build(&scene), collision: Some(PreparedTile { tile, bounds: Vec::new() }), trace: TraceBuilder::new(&scene).build() };
+        let good = movement.write(Vec::new()).unwrap();
+        let read = |file: &[u8], actors| slices::finish(Movement::decode(file, actors, 0));
+        assert_eq!(read(&good, 6).unwrap().collision.unwrap().tile.actors[0].index, 5);
+        assert!(read(&good, 5).is_err());
+        // The last four bytes only say that nothing follows.
+        for at in 0..good.len() - 4 {
+            let mut damaged = good.clone();
+            damaged[at] ^= 1;
+            assert!(read(&damaged, usize::MAX).is_err(), "byte {at} of {}", good.len());
+        }
     }
 }

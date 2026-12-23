@@ -103,7 +103,7 @@ pub fn load(tile: String, options: ClientOptions, scene: web_sys::Blob, movement
         let (mut scene, draws) = Draws::open(scene)?;
         scene.emitters = emitters::build_in_slices(&mut client, &level, &options).await;
         let lighting = LightMap::new_in_slices(&level, &scene.lights).await;
-        let Movement { ground, collision, trace } = Movement::read(movement).await?;
+        let Movement { ground, collision, trace } = Movement::read(movement, &level).await?;
         let zones = scene.zones.len();
         let mut totals = Totals::default();
         drop(scene_install::install_tile(&stage, client, &tile, scene, draws, |draw| totals.count(draw)).await?);

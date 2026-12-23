@@ -78,7 +78,8 @@ pub fn write_collision(out: impl Write, prepared: &PreparedTile) -> io::Result<(
     w.error.map_or(Ok(()), Err)
 }
 
-pub fn read_collision(input: impl Read) -> R<PreparedTile> {
+/// `actor_count` and `terrain_count` are how many of them the level has. What belongs to none of them is refused.
+pub fn read_collision(input: impl Read, actor_count: usize, terrain_count: usize) -> R<PreparedTile> {
     let mut r = Reader { input };
     let bounds = r.vec(|r| {
         let path = r.str()?;
@@ -111,6 +112,10 @@ pub fn read_collision(input: impl Read) -> R<PreparedTile> {
         }
         Ok(Vertices { size, points })
     })?;
+    let mut indices = actors.iter().map(|a| a.index).chain(volumes.iter().map(|v| v.index)).chain(music_volumes.iter().map(|v| v.index));
+    if indices.any(|index| index >= actor_count) || terrains.len() != terrain_count {
+        return Err(CacheError::Invalid("level"));
+    }
     Ok(PreparedTile { tile: Tile { actors, volumes, default_volume, music_volumes, terrains }, bounds })
 }
 
@@ -135,13 +140,15 @@ mod tests {
         let prepared = PreparedTile { tile, bounds: vec![("a.B".into(), Bounds { bounds: [[-1.0; 3], [1.0; 3]], model: Some("m.n".into()) }), ("c".into(), Bounds { bounds: [[0.0; 3]; 2], model: None })] };
         let mut bytes = Vec::new();
         write_collision(&mut bytes, &prepared).unwrap();
-        let back = read_collision(bytes.as_slice()).unwrap();
+        let back = read_collision(bytes.as_slice(), 10, 1).unwrap();
         let mut again = Vec::new();
         write_collision(&mut again, &back).unwrap();
         assert_eq!(bytes, again);
         assert_eq!(back.tile.volumes[0].props, props(true));
         assert_eq!(back.tile.terrains[0].points, prepared.tile.terrains[0].points);
         assert!(matches!(&back.tile.actors[1].primitive, Primitive::Model(path) if path == "22_22.Model7"));
-        assert!(read_collision(&bytes[..bytes.len() - 1]).is_err());
+        assert!(read_collision(&bytes[..bytes.len() - 1], 10, 1).is_err());
+        assert!(read_collision(bytes.as_slice(), 9, 1).is_err(), "the level has no actor 9");
+        assert!(read_collision(bytes.as_slice(), 10, 2).is_err(), "the level has another terrain");
     }
 }
