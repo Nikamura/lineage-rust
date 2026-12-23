@@ -2197,6 +2197,7 @@ impl App {
                 }
             }
             Ok(NeighbourResult::Reseamed(mut seamed)) => {
+                view.neighbours.reseam_ground(&seamed.name, &seamed.draws, &mut view.ground);
                 if let (Some(stage), Ok(client)) = (self.stage.as_mut(), open_uploader(&mut self.uploader, &self.client_root)) {
                     let mut source = BankSource { bank: &mut seamed.bank, catalog: client.catalog() };
                     let tile = if seamed.name == view.neighbours.window.main.name() { String::new() } else { seamed.name.clone() };

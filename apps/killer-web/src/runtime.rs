@@ -232,6 +232,9 @@ impl Runtime {
                     if self.walk_state.is_swimming(object_id) { ground.unbury(entity,carried); } else { ground.settle(entity,carried); }
                 } else { ground.place(entity); }
             }
+            if self.spectating && let killer_world::WorldEvent::ValidateLocation(at)=event {
+                self.recover_height(at.object_id,Vec3::new(at.x as f32,at.y as f32,at.z as f32),renderer);
+            }
             let resolved=ui2d::channel_say_text(Some(&self.tables),event);
             self.ui.html_tables=Some(self.tables.clone());
             self.ui.world_event(resolved.as_ref().unwrap_or(event),&self.world);
@@ -362,6 +365,20 @@ impl Runtime {
             else {self.orbit.follow(position);}
         }
         Ok(())
+    }
+
+    /// A watched character has nobody to report its place to the server, so nothing else would bring it back up after
+    /// falling through a gap.
+    fn recover_height(&mut self,object_id: i32,server: Vec3,renderer: &Renderer) {
+        if self.walk_state.is_swimming(object_id) {return;}
+        let Some((position,height))=self.world.entity(object_id).map(|entity|(entity.position,entity.collision_height)) else {return;};
+        let view=crate::items::GeometryView {neighbours:&self.neighbours,lighting:&self.lights,bsp_tree:&self.level.bsp_tree,zones:self.zones};
+        let views=crate::items::views(&view,Some(renderer),position);
+        let floor=|from,to|crate::walk_world::camera_hit(&mut self.client,&mut self.shared.collision,&views,&[],from,to,CARRY_TRACE_EXTENT).ok().flatten().map(|hit|from.z-hit.distance);
+        let Some(z)=crate::walk_world::recovered_height(position,height,server,floor) else {return;};
+        log::warn!("personagem assistido longe do servidor: z {} -> {z}, servidor {}",position.z,server.z);
+        if let Some(entity)=self.world.entity_mut(object_id) {entity.position.z=z;}
+        self.walk_state.forget(object_id);
     }
 
     pub fn teleported(&mut self) {
@@ -1089,6 +1106,7 @@ impl Runtime {
                         && let Some(level)=self.neighbours.level_of(id) {
                         match crate::tiles::reseam(root,&name,level,self.neighbours.seam_levels(id)) {
                             Ok(mut seamed)=>{
+                                self.neighbours.reseam_ground(&name,&seamed.draws,&mut self.ground);
                                 let tile=if name==self.tile {""} else {&name};
                                 renderer.replace_draws(tile,killer_assets::scene::DrawKind::Terrain,&seamed.draws,&mut BankSource {bank:&mut seamed.bank,catalog:self.client.catalog()});
                                 self.client.catalog().release_files();

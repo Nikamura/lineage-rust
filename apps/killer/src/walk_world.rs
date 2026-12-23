@@ -81,6 +81,22 @@ pub fn camera_hit(client: &mut Client, resources: &mut Resources, views: &[View]
     }))
 }
 
+/// Server and client floors differ by less than this, except where the client lost the floor.
+pub const LOST_HEIGHT: f32 = 150.0;
+const RECOVER_ABOVE: f32 = 60.0;
+
+/// The height at which a pawn far above or below the server's `server` stands again, or `None` when it is close enough
+/// or there is no solid floor near that height to stand on. `floor` gives the first floor between two points.
+pub fn recovered_height(position: Vec3, collision_height: f32, server: Vec3, floor: impl FnOnce(Vec3, Vec3) -> Option<f32>) -> Option<f32> {
+    // The pawn may be behind the server, further down or up the same slope.
+    let allowed = LOST_HEIGHT + killer_world::movement::planar_distance(position, server);
+    if (position.z - server.z).abs() <= allowed {
+        return None;
+    }
+    let stands = floor(position.with_z(server.z + RECOVER_ABOVE), position.with_z(server.z - allowed))? + collision_height + crate::ground::FLOOR_HOVER;
+    ((stands - server.z).abs() < (position.z - server.z).abs()).then_some(stands)
+}
+
 fn packet_coords(v: Vec3) -> [i32; 3] {
     [v.x.round() as i32, v.y.round() as i32, v.z.round() as i32]
 }
@@ -581,6 +597,73 @@ pub fn walk_entities(client: &mut Client, resources: &mut Resources, state: &mut
 
 #[cfg(test)]
 mod tests {
+    /// Between a tile's last height sample and the next tile the ground was drawn but not solid: whoever stood there or
+    /// crossed it fell to whatever lay below.
+    #[test]
+    #[ignore]
+    fn the_ground_is_solid_across_the_edge_between_two_tiles() {
+        let root = std::path::PathBuf::from(std::env::var_os("KILLER_CLIENT_DIR").expect("KILLER_CLIENT_DIR"));
+        let mut client = Client::open(&root).unwrap();
+        let options = killer_assets::options::ClientOptions::load(&mut client).unwrap();
+        let mut load = |name: &str| {
+            let level = client.load_level(name).unwrap().level;
+            let ground = crate::ground::GroundGrid::build(&killer_assets::scene::build_scene_with(&mut client, &level, &options, Default::default()));
+            (View { name: name.into(), level: Arc::new(level), poses: Default::default() }, ground)
+        };
+        let ((north, mut north_ground), (south, south_ground)) = (load("22_18"), load("22_19"));
+        let zones = killer_assets::scene::zone_lighting(&north.level);
+        let stitched = killer_assets::scene::Neighbours { top: Some(&south.level), ..Default::default() };
+        north_ground.reseam(&killer_assets::scene::terrain_draws(&mut client, &north.level, &zones, stitched));
+        let edge = 32768.0;
+        let mut resources = Resources::default();
+        let mut crossed = 0;
+        // Oren's northern fields. `alone`: the tile to the south has not arrived yet.
+        for (alone, x) in [false, true].into_iter().flat_map(|alone| (0..40).map(move |i| (alone, 82000.0 + i as f32 * 100.0))) {
+            let mut views = vec![View { name: north.name.clone(), level: north.level.clone(), poses: Default::default() }];
+            if !alone {
+                views.push(View { name: south.name.clone(), level: south.level.clone(), poses: Default::default() });
+            }
+            let start = Vec3::new(x, edge - 500.0, -3200.0);
+            let mut me = crate::characters::demo_entity(1, killer_world::EntityKind::Npc { npc_id: 1, rhand: 0, chest: 0, lhand: 0, attackable: false }, start, 0, 22.8);
+            me.collision_radius = 7.5;
+            assert!(north_ground.place(&mut me));
+            me.dest = Some(start.with_y(if alone { edge - 20.0 } else { edge + 300.0 }));
+            let mut world = killer_world::World { spectating: true, me: Some(me), ..Default::default() };
+            let mut state = WalkState::default();
+            for _ in 0..300 {
+                let before = state.snapshot(&world);
+                world.tick(1.0 / 30.0);
+                let at = world.me.as_ref().unwrap().position;
+                if let Some(current) = views.iter().position(|view| view.name == killer_assets::tiles::tile_name(at.x, at.y)) {
+                    views.swap(0, current);
+                }
+                let (_, error) = walk_entities(&mut client, &mut resources, &mut state, &mut world, Frame { before: &before, views: &views, spawned: &[], dt: 1.0 / 30.0, options: &options });
+                assert_eq!(error, None);
+                let at = world.me.as_ref().unwrap().position;
+                let ground = if at.y < edge { &north_ground } else { &south_ground };
+                let floor = ground.ground_at(at.x, at.y, at.z + 2000.0, at.z - 100.0);
+                // Without the next tile the drawn strip is the stitched one and the solid one is not, so allow a slope there.
+                let allowed = if alone { 90.0 } else { 45.0 };
+                assert!(floor.is_none_or(|floor| at.z - 22.8 > floor - allowed), "under the ground at {at:?}, drawn at {floor:?}, alone {alone}");
+            }
+            crossed += usize::from(world.me.unwrap().position.y > edge);
+        }
+        assert!(crossed >= 30, "{crossed} of 40 crossed the edge");
+    }
+
+    #[test]
+    fn a_pawn_far_from_the_server_height_returns_to_the_floor_there() {
+        let server = Vec3::new(0.0, 0.0, -3248.0);
+        let floor = |_: Vec3, _: Vec3| Some(-3272.0);
+        let at = |x: f32, z: f32| Vec3::new(x, 0.0, z);
+        let stands = -3272.0 + 23.0 + crate::ground::FLOOR_HOVER;
+        assert_eq!(recovered_height(at(0.0, -3781.0), 23.0, server, floor), Some(stands), "fell through");
+        assert_eq!(recovered_height(at(0.0, -2500.0), 23.0, server, floor), Some(stands), "lifted onto the ground above");
+        assert_eq!(recovered_height(at(0.0, -3340.0), 23.0, server, floor), None, "stairs and slopes differ a little");
+        assert_eq!(recovered_height(at(190.0, -3580.0), 23.0, server, floor), None, "behind the server on a slope");
+        assert_eq!(recovered_height(at(0.0, -3781.0), 23.0, server, |_, _| None), None, "no floor to stand on");
+    }
+
     #[test]
     fn walk_state_forgets_the_actors_that_left_the_world() {
         let mut state = WalkState::default();

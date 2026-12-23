@@ -148,6 +148,15 @@ impl NeighbourSet {
         removed
     }
 
+    /// The ground follows what `Job::Reseam` redrew. `main` is the ground of the main tile.
+    pub fn reseam_ground(&mut self, name: &str, draws: &[MeshDraw], main: &mut GroundGrid) {
+        match self.tiles.get_mut(name) {
+            Some(tile) => tile.ground.reseam(draws),
+            None if name == self.window.main.name() => main.reseam(draws),
+            None => {}
+        }
+    }
+
     pub fn fail(&mut self, tile: TileId) {
         self.failed.insert(tile);
         self.window.cancel();

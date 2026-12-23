@@ -25,6 +25,48 @@ impl Vertices {
     }
 }
 
+/// First terrains of the tiles at `+X`, `+Y` and `(+X, +Y)`, as far as they are loaded.
+#[derive(Clone, Copy, Default)]
+pub struct Seam<'a> {
+    pub right: Option<&'a Vertices>,
+    pub top: Option<&'a Vertices>,
+    pub corner: Option<&'a Vertices>,
+}
+
+/// A tile's vertices plus the seam column and row, as `scene::terrain::Grid::seamed` draws them. Without the seam the
+/// ground between a tile's last vertex and the next tile is drawn but not solid.
+pub struct Seamed<'a> {
+    pub own: &'a Vertices,
+    pub seam: Seam<'a>,
+}
+
+impl Seamed<'_> {
+    pub fn size(&self) -> [usize;2] {
+        self.own.size.map(|size| size+1)
+    }
+
+    pub fn position(&self, x: usize, y: usize) -> [f32;3] {
+        let [w,h] = self.own.size;
+        if x < w && y < h { return self.own.position(x,y); }
+        let (edge_x,edge_y) = (x.min(w-1),y.min(h-1));
+        let edge = self.own.position(edge_x,edge_y);
+        let inner = self.own.position(edge_x.saturating_sub(x-edge_x),edge_y.saturating_sub(y-edge_y));
+        let from = |tile: Option<&Vertices>,x: usize,y: usize| tile.filter(|tile| x < tile.size[0] && y < tile.size[1]).map(|tile| tile.position(x,y)[2]);
+        let z = match (x < w,y < h) {
+            (false,true) => from(self.seam.right,0,y),
+            (true,false) => from(self.seam.top,x,0),
+            _ => from(self.seam.corner,0,0).or_else(|| from(self.seam.top,w-1,0)),
+        };
+        [2.0*edge[0]-inner[0],2.0*edge[1]-inner[1],z.unwrap_or(edge[2])]
+    }
+
+    /// The seam is always there (`scene::terrain::seamless_visibility`).
+    pub fn visible(&self, bits: &[u32], x: usize, y: usize) -> bool {
+        let [w,h] = self.own.size;
+        x+1 >= w || y+1 >= h || crate::scene::terrain::quad_visible(bits,w,x,y)
+    }
+}
+
 pub fn transform_point_by(coords: Coords, point: [f32;3]) -> [f32;3] {
     let d: [f64;3] = std::array::from_fn(|axis| f64::from(point[axis])-f64::from(coords.origin[axis]));
     let row = |axis: [f32;3]| ((d[0]*f64::from(axis[0])+d[1]*f64::from(axis[1]))+d[2]*f64::from(axis[2])) as f32;
@@ -41,7 +83,17 @@ pub struct QuadTrace {
 }
 
 impl QuadTrace {
-    pub fn visit(&self, mut check: impl FnMut(usize,usize) -> bool) -> bool {
+    pub fn visit(&self, check: impl FnMut(usize,usize) -> bool) -> bool {
+        self.visit_within([self.size[0] as f32-2.0,self.size[1] as f32-2.0],check)
+    }
+
+    /// `visit` for a grid with the seam. The engine gives up past the first vertex of the last quad, which would leave
+    /// that quad without ground up to the next tile, so here the whole of it counts.
+    pub fn visit_seamed(&self, check: impl FnMut(usize,usize) -> bool) -> bool {
+        self.visit_within([self.size[0] as f32-1.0,self.size[1] as f32-1.0],check)
+    }
+
+    fn visit_within(&self, reach: [f32;2], mut check: impl FnMut(usize,usize) -> bool) -> bool {
         if self.size[0] < 2 || self.size[1] < 2 { return false; }
         let mut start = transform(self.to_heightmap,self.start,true);
         let mut end = transform(self.to_heightmap,self.end,true);
@@ -55,7 +107,7 @@ impl QuadTrace {
         end += direction*radius;
         let bounds = [self.size[0] as i32-2,self.size[1] as i32-2];
         if (0..2).any(|axis| (start[axis] < 0.0 && end[axis] < 0.0)
-            || (start[axis] > bounds[axis] as f32 && end[axis] > bounds[axis] as f32)) { return false; }
+            || (start[axis] > reach[axis] && end[axis] > reach[axis])) { return false; }
         let cell = |value: f64,axis: usize| (value as i32).clamp(0,bounds[axis]);
         let first = [cell(start.x as f64,0),cell(start.y as f64,1)];
         let last = [cell(end.x as f64,0),cell(end.y as f64,1)];
@@ -180,4 +232,36 @@ fn line_plane(first: [f32;3], second: [f32;3], normal: [f32;3], w: f32) -> [f32;
 
 fn dot(a: Vec3,b: Vec3) -> f64 {
     a.x as f64*b.x as f64 + a.z as f64*b.z as f64 + a.y as f64*b.y as f64
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn flat(x0: f32, z: f32) -> Vertices {
+        Vertices { size:[4,4],points:(0..16).map(|i| [x0+(i%4) as f32*128.0,(i/4) as f32*128.0,z]).collect() }
+    }
+
+    #[test]
+    fn the_solid_seam_meets_the_next_tile_or_repeats_the_edge() {
+        let (own,right) = (flat(0.0,10.0),flat(512.0,50.0));
+        let alone = Seamed { own:&own,seam:Seam::default() };
+        assert_eq!(alone.size(),[5,5]);
+        assert_eq!(alone.position(3,3),own.position(3,3));
+        assert_eq!(alone.position(4,1),[512.0,128.0,10.0]);
+        assert_eq!(alone.position(1,4),[128.0,512.0,10.0]);
+        assert_eq!(alone.position(4,4),[512.0,512.0,10.0]);
+        let stitched = Seamed { own:&own,seam:Seam { right:Some(&right),..Seam::default() } };
+        assert_eq!(stitched.position(4,1),right.position(0,1));
+    }
+
+    #[test]
+    fn a_seamed_visit_reaches_the_last_quad_up_to_its_far_edge() {
+        let unit = Coords { origin:[0.0;3],x_axis:[1.0/128.0,0.0,0.0],y_axis:[0.0,1.0/128.0,0.0],z_axis:[0.0,0.0,1.0] };
+        let at = |x: f32| QuadTrace { start:[x,200.0,100.0],end:[x,200.0,-100.0],extent:[0.0;3],to_heightmap:unit,alternate:None,size:[5,5] };
+        let quad = |x: f32| { let mut seen = None; at(x).visit_seamed(|x,y| { seen = Some([x,y]); true }); seen };
+        assert_eq!(quad(500.0),Some([3,1]));
+        assert_eq!(quad(600.0),None);
+        assert!(!at(500.0).visit(|_,_| true),"the engine's own rule stops at the last quad's first vertex");
+    }
 }

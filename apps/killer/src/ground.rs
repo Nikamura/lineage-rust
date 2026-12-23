@@ -1,5 +1,5 @@
 use glam::{Mat4, Vec2, Vec3};
-use killer_assets::scene::{MeshDraw, Pass, Scene};
+use killer_assets::scene::{DrawKind, MeshDraw, Pass, Scene};
 use killer_world::Entity;
 
 pub const WALKABLE_FLOOR_Z: f32 = 0.7;
@@ -25,10 +25,18 @@ pub struct GroundGrid {
     cell_triangles: Vec<u32>,
     large_triangles: Vec<u32>,
     triangles: Vec<[Vec3; 3]>,
+    /// The last terrain column and row, which change when the tile beside this one arrives.
+    seam: Option<Box<GroundGrid>>,
 }
 
 fn bounds<'a>(points: impl IntoIterator<Item = &'a Vec3>) -> (Vec2, Vec2) {
     points.into_iter().fold((Vec2::INFINITY, Vec2::NEG_INFINITY), |(lo, hi), p| (lo.min(p.truncate()), hi.max(p.truncate())))
+}
+
+/// Walkable terrain that touches the tile's far edges, and the rest.
+fn split_seam(terrain: &[&MeshDraw]) -> (Vec<[Vec3; 3]>, Vec<[Vec3; 3]>) {
+    let far = terrain.iter().flat_map(|draw| &draw.vertices).fold(Vec2::NEG_INFINITY, |far, v| far.max(Vec2::new(v.position[0], v.position[1])));
+    walkable_triangles(terrain).into_iter().partition(|triangle| triangle.iter().any(|p| p.x > far.x - 1.0 || p.y > far.y - 1.0))
 }
 
 fn cells_spanned(lo: Vec2, hi: Vec2) -> f32 {
@@ -37,8 +45,26 @@ fn cells_spanned(lo: Vec2, hi: Vec2) -> f32 {
 
 impl GroundGrid {
     pub fn build(scene: &Scene) -> Self {
-        let draws: Vec<&MeshDraw> = scene.draws.iter().filter(|d| !matches!(d.pass, Pass::Translucent | Pass::Projector) && !scene.zone(d.zone).is_sky).collect();
-        let triangles = walkable_triangles(&draws);
+        let (terrain, rest): (Vec<&MeshDraw>, Vec<&MeshDraw>) = scene
+            .draws
+            .iter()
+            .filter(|d| !matches!(d.pass, Pass::Translucent | Pass::Projector) && !scene.zone(d.zone).is_sky)
+            .partition(|d| d.kind == DrawKind::Terrain);
+        let (seam, inside) = split_seam(&terrain);
+        let mut triangles = walkable_triangles(&rest);
+        triangles.extend(inside);
+        let seam = (!seam.is_empty()).then(|| Box::new(Self::from_triangles(seam)));
+        Self { seam, ..Self::from_triangles(triangles) }
+    }
+
+    /// Takes the terrain stitched to the neighbours in place of the edge heights the strip had without them. With those
+    /// a pawn on a slope could start under the solid ground and fall.
+    pub fn reseam(&mut self, terrain: &[MeshDraw]) {
+        let (seam, _) = split_seam(&terrain.iter().collect::<Vec<_>>());
+        self.seam = Some(Box::new(Self::from_triangles(seam)));
+    }
+
+    fn from_triangles(triangles: Vec<[Vec3; 3]>) -> Self {
         let (all_min, all_max) = bounds(triangles.iter().flatten());
         if triangles.is_empty() || !all_min.is_finite() || !all_max.is_finite() {
             return Self::default();
@@ -85,14 +111,19 @@ impl GroundGrid {
                 }
             }
         }
-        Self { origin: min, columns, rows, cell_start, cell_triangles, large_triangles: large, triangles }
+        Self { origin: min, columns, rows, cell_start, cell_triangles, large_triangles: large, triangles, seam: None }
     }
 
     pub fn triangle_count(&self) -> usize {
-        self.triangles.len()
+        self.triangles.len() + self.seam.as_ref().map_or(0, |seam| seam.triangle_count())
     }
 
     pub fn ground_at(&self, x: f32, y: f32, z_from: f32, z_to: f32) -> Option<f32> {
+        let seam = self.seam.as_ref().and_then(|seam| seam.own_ground_at(x, y, z_from, z_to));
+        self.own_ground_at(x, y, z_from, z_to).into_iter().chain(seam).max_by(f32::total_cmp)
+    }
+
+    fn own_ground_at(&self, x: f32, y: f32, z_from: f32, z_to: f32) -> Option<f32> {
         if self.triangles.is_empty() || z_to > z_from {
             return None;
         }
@@ -267,7 +298,7 @@ fn height_on(tri: &[Vec3; 3], p: Vec2) -> Option<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use killer_assets::scene::{DrawKind, MeshDraw, Vertex, ZoneLighting, texture_material};
+    use killer_assets::scene::{Vertex, ZoneLighting, texture_material};
     use killer_world::world::WHITE_NAME_COLOR;
     use killer_world::{AnimPlayer, EntityKind};
 
@@ -303,6 +334,23 @@ mod tests {
             zones: vec![ZoneLighting::default(), ZoneLighting { is_sky: true, ..Default::default() }],
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn a_stitched_strip_replaces_the_edge_heights_and_nothing_else() {
+        let quad = |x0: f32, x1: f32, z0: f32, z1: f32| {
+            let v = vec![vertex([x0, 0.0, z0]), vertex([x1, 0.0, z1]), vertex([x1, 128.0, z1]), vertex([x0, 128.0, z0])];
+            MeshDraw { kind: DrawKind::Terrain, ..draw(v, vec![0, 1, 2, 0, 2, 3], Pass::Opaque, 0) }
+        };
+        // Only sets the far edge in y.
+        let far = MeshDraw { vertices: vec![vertex([0.0, 4096.0, 0.0])], indices: Vec::new(), ..quad(0.0, 0.0, 0.0, 0.0) };
+        let mut ground = GroundGrid::build(&Scene { draws: vec![quad(0.0, 128.0, 0.0, 0.0), quad(128.0, 256.0, 0.0, 0.0), far.clone()], ..Default::default() });
+        assert_eq!(ground.triangle_count(), 4);
+        assert_eq!(ground.ground_at(224.0, 64.0, 100.0, -100.0), Some(0.0));
+        ground.reseam(&[quad(0.0, 128.0, 40.0, 40.0), quad(128.0, 256.0, 0.0, 64.0), far]);
+        assert_eq!(ground.ground_at(224.0, 64.0, 100.0, -100.0), Some(48.0));
+        assert_eq!(ground.ground_at(224.0, 64.0, 20.0, -100.0), None, "the edge height is gone");
+        assert_eq!(ground.ground_at(64.0, 64.0, 100.0, -100.0), Some(0.0), "only the strip is stitched");
     }
 
     #[test]

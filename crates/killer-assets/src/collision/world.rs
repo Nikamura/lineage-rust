@@ -1,5 +1,5 @@
-use super::{point_check::PointHit,model::{Hit,Model},resources::{ClassCollision,PhysicsProps,Placed,Primitive,Resources},static_mesh::Mesh,terrain::{Quad,QuadTrace}};
-use crate::{client::Client,pickup::{TraceHit,TraceQuery},scene::terrain::{edge_turned,quad_visible}};
+use super::{point_check::PointHit,model::{Hit,Model},resources::{ClassCollision,PhysicsProps,Placed,Primitive,Resources},static_mesh::Mesh,resources::Tile,terrain::{Quad,QuadTrace,Seam,Seamed,Vertices}};
+use crate::{client::Client,pickup::{TraceHit,TraceQuery},scene::terrain::edge_turned,tiles::TileId};
 use glam::{Mat4,Vec3};
 use rustc_hash::FxHashMap;
 use std::sync::Arc;
@@ -75,8 +75,73 @@ pub fn trace_targets(client: &mut Client, resources: &mut Resources, views: &[Vi
     line_check(client,resources,views,query,targets,spawned,Vec3::ZERO)
 }
 
+/// The terrains of one loaded tile, with the edges of the tiles they are stitched to.
+struct Ground<'a> {
+    view: &'a View,
+    tile: Arc<Tile>,
+    level_info: Option<&'a str>,
+    beside: [Option<Arc<Tile>>;3],
+}
+
+/// The main tile and every other loaded one the segment touches: a move over a border needs the ground on both sides.
+fn grounds<'a>(client: &mut Client, resources: &mut Resources, views: &'a [View], start: Vec3, end: Vec3, extent: Vec3) -> Result<Vec<Ground<'a>>,String> {
+    let mut grounds = Vec::new();
+    let (lo,hi) = ((start.min(end)-extent).truncate(),(start.max(end)+extent).truncate());
+    for (index,view) in views.iter().enumerate() {
+        let id = TileId::parse(&view.name);
+        let corner = id.map(|id| glam::Vec2::from(id.center())-HALF_TILE);
+        if index > 0 && !corner.is_some_and(|corner| hi.cmpge(corner).all() && lo.cmple(corner+2.0*HALF_TILE).all()) { continue; }
+        let mut beside = [None,None,None];
+        // Only the last quads need them, and most traces are nowhere near.
+        if let (Some(id),Some(corner)) = (id,corner) && hi.cmpge(corner+2.0*HALF_TILE-SEAM_REACH).any() {
+            for (slot,(x,y)) in beside.iter_mut().zip([(1,0),(0,1),(1,1)]) {
+                let name = id.offset(x,y).name();
+                if let Some(next) = views.iter().find(|view| view.name == name) { *slot = Some(resources.tile(client,&name,&next.level)?); }
+            }
+        }
+        let level_info = view.level.actors.iter().find(|actor| actor.class.eq_ignore_ascii_case("LevelInfo")).map(|actor| actor.name.as_str());
+        grounds.push(Ground { view,tile:resources.tile(client,&view.name,&view.level)?,level_info,beside });
+    }
+    Ok(grounds)
+}
+
+const HALF_TILE: f32 = 16384.0;
+const SEAM_REACH: f32 = 512.0;
+
+impl Ground<'_> {
+    fn zone_name(&self, zone: usize) -> Option<&str> {
+        self.view.level.zones.get(zone).and_then(|zone| zone.actor.as_deref()).or(self.level_info)
+    }
+
+    fn each_terrain(&self, mut check: impl FnMut(usize,&ue2_level::Terrain,&Vertices)) -> Result<(),String> {
+        let level = &self.view.level;
+        for zone in 0..64 {
+            let Some(info) = self.zone_name(zone).and_then(|name| level.zone_infos.get(name)).filter(|info| info.terrain_zone) else { continue; };
+            for name in &info.terrains {
+                let index = level.terrains.iter().position(|terrain| terrain.name.eq_ignore_ascii_case(name))
+                    .ok_or_else(|| format!("terrain de zona ausente: {}.{name}",self.view.name))?;
+                check(zone,&level.terrains[index],&self.tile.terrains[index]);
+            }
+        }
+        Ok(())
+    }
+
+    fn trace(&self, terrain: &ue2_level::Terrain, own: &Vertices, start: [f32;3], end: [f32;3], extent: [f32;3]) -> Result<Option<Hit>,String> {
+        let coords = terrain.native.to_heightmap.ok_or_else(|| format!("coordenadas de colisão ausentes: {}.{}",self.view.name,terrain.name))?;
+        let [right,top,corner] = self.beside.each_ref().map(|tile| tile.as_ref().and_then(|tile| tile.terrains.first()));
+        let grid = Seamed { own,seam:Seam { right,top,corner } };
+        let mut hit = None;
+        QuadTrace { start,end,extent,to_heightmap:coords,alternate:None,size:grid.size() }
+            .visit_seamed(|x,y| Quad { vertices:[grid.position(x,y),grid.position(x+1,y),grid.position(x+1,y+1),grid.position(x,y+1)],
+                turned:edge_turned(&terrain.edge_turn,own.size[0],x,y),inverted:terrain.inverted,
+                visible:grid.visible(&terrain.visible_quads,x,y),deleted:false }
+                .trace(start,end,extent,false,&mut hit));
+        Ok(hit)
+    }
+}
+
 fn line_check(client: &mut Client, resources: &mut Resources, views: &[View], query: TraceQuery, targets: &[Target], spawned: &[Spawned], level_extent: Vec3) -> Result<Option<Selection>,String> {
-    let Some(main) = views.first() else { return Ok(None); };
+    if views.is_empty() { return Ok(None); }
     let mut hits = Vec::new();
     let mut fraction = 1.0;
     let mut end = query.end;
@@ -92,34 +157,22 @@ fn line_check(client: &mut Client, resources: &mut Resources, views: &[View], qu
             hits.push(Selection { hit,target:None,surface:Some(Surface::Level),immediately_stop:false,pushable_mass:None,server_id:None });
         }
     }
-    let level = &main.level;
-    let tile = resources.tile(client,&main.name,level)?;
-    let level_info = level.actors.iter().find(|actor| actor.class.eq_ignore_ascii_case("LevelInfo")).map(|actor| actor.name.as_str());
-    let zone_name = |zone: usize| level.zones.get(zone).and_then(|zone| zone.actor.as_deref()).or(level_info);
-    for zone in 0..64 {
-        let Some(name) = zone_name(zone) else { continue; };
-        let Some(info) = level.zone_infos.get(name).filter(|info| info.terrain_zone) else { continue; };
-        for name in &info.terrains {
-            let index = level.terrains.iter().position(|terrain| terrain.name.eq_ignore_ascii_case(name))
-                .ok_or_else(|| format!("terrain de zona ausente: {}.{name}",main.name))?;
-            let terrain = &level.terrains[index];
-            let grid = &tile.terrains[index];
-            let coords = terrain.native.to_heightmap.ok_or_else(|| format!("coordenadas de colisão ausentes: {}.{name}",main.name))?;
-            let mut hit = None;
-            QuadTrace { start:query.start.to_array(),end:end.to_array(),extent:query.extent.to_array(),to_heightmap:coords,alternate:None,size:grid.size }
-                .visit(|x,y| Quad { vertices:[grid.position(x,y),grid.position(x+1,y),grid.position(x+1,y+1),grid.position(x,y+1)],
-                    turned:edge_turned(&terrain.edge_turn,grid.size[0],x,y),inverted:terrain.inverted,
-                    visible:quad_visible(&terrain.visible_quads,grid.size[0],x,y),deleted:false }
-                    .trace(query.start.to_array(),end.to_array(),query.extent.to_array(),false,&mut hit));
-            if let Some(hit) = hit {
-                let region = zone_name(level.bsp_tree.zone_at(hit.position) as usize);
-                if region != zone_name(zone) && region != level_info { continue; }
-                let hit = TraceHit { position:Vec3::from(hit.position),normal:Vec3::from(hit.normal),time:hit.time*fraction,non_level_actor:true };
-                fraction = shorten(query.start,hit,20.0);
-                end = query.start+(query.end-query.start)*fraction;
-                hits.push(Selection { hit,target:None,surface:Some(Surface::Terrain),immediately_stop:false,pushable_mass:None,server_id:None });
-            }
-        }
+    for ground in grounds(client,resources,views,query.start,end,query.extent)? {
+        let mut failed = None;
+        ground.each_terrain(|zone,terrain,own| {
+            let hit = match ground.trace(terrain,own,query.start.to_array(),end.to_array(),query.extent.to_array()) {
+                Ok(Some(hit)) => hit,
+                Ok(None) => return,
+                Err(error) => { failed.get_or_insert(error); return; }
+            };
+            let region = ground.zone_name(ground.view.level.bsp_tree.zone_at(hit.position) as usize);
+            if region != ground.zone_name(zone) && region != ground.level_info { return; }
+            let hit = TraceHit { position:Vec3::from(hit.position),normal:Vec3::from(hit.normal),time:hit.time*fraction,non_level_actor:true };
+            fraction = shorten(query.start,hit,20.0);
+            end = query.start+(query.end-query.start)*fraction;
+            hits.push(Selection { hit,target:None,surface:Some(Surface::Terrain),immediately_stop:false,pushable_mass:None,server_id:None });
+        })?;
+        if let Some(error) = failed { return Err(error); }
     }
     for view in views {
         let tile = resources.tile(client,&view.name,&view.level)?;
@@ -201,38 +254,24 @@ fn line_check(client: &mut Client, resources: &mut Resources, views: &[View], qu
 }
 
 pub fn point_check(client: &mut Client, resources: &mut Resources, views: &[View], spawned: &[Spawned], location: Vec3, extent: Vec3) -> Result<bool,String> {
-    let Some(main) = views.first() else { return Ok(false); };
+    if views.is_empty() { return Ok(false); }
     let (at,size) = (location.to_array(),extent.to_array());
     let mut hit = PointHit { location:[0.0;3],normal:[0.0;3],item:0 };
     for view in views {
         let model = Model { tree:&view.level.bsp_tree,data:&view.level.bsp_render,transform:None,unscaled:true };
         if !model.point_check(at,size,0).0 { return Ok(true); }
     }
-    let level = &main.level;
-    let tile = resources.tile(client,&main.name,level)?;
-    let level_info = level.actors.iter().find(|actor| actor.class.eq_ignore_ascii_case("LevelInfo")).map(|actor| actor.name.as_str());
-    let zone_name = |zone: usize| level.zones.get(zone).and_then(|zone| zone.actor.as_deref()).or(level_info);
     let (low,high,flat) = ([at[0],at[1],at[2]-size[2]],[at[0],at[1],at[2]+size[2]],[size[0],size[1],0.0]);
-    for zone in 0..64 {
-        let Some(name) = zone_name(zone) else { continue; };
-        let Some(info) = level.zone_infos.get(name).filter(|info| info.terrain_zone) else { continue; };
-        for name in &info.terrains {
-            let index = level.terrains.iter().position(|terrain| terrain.name.eq_ignore_ascii_case(name))
-                .ok_or_else(|| format!("terrain de zona ausente: {}.{name}",main.name))?;
-            let terrain = &level.terrains[index];
-            let grid = &tile.terrains[index];
-            let coords = terrain.native.to_heightmap.ok_or_else(|| format!("coordenadas de colisão ausentes: {}.{name}",main.name))?;
-            let mut found = None;
-            QuadTrace { start:low,end:high,extent:flat,to_heightmap:coords,alternate:None,size:grid.size }
-                .visit(|x,y| Quad { vertices:[grid.position(x,y),grid.position(x+1,y),grid.position(x+1,y+1),grid.position(x,y+1)],
-                    turned:edge_turned(&terrain.edge_turn,grid.size[0],x,y),inverted:terrain.inverted,
-                    visible:quad_visible(&terrain.visible_quads,grid.size[0],x,y),deleted:false }
-                    .trace(low,high,flat,false,&mut found));
-            if let Some(found) = found {
-                let lifted = [found.position[0],found.position[1],found.position[2]+size[2]];
-                if zone_name(level.bsp_tree.zone_at(lifted) as usize) == zone_name(zone) { return Ok(true); }
-            }
-        }
+    for ground in grounds(client,resources,views,Vec3::from(low),Vec3::from(high),Vec3::from(flat))? {
+        let mut found = Ok(false);
+        ground.each_terrain(|zone,terrain,own| {
+            if !matches!(found,Ok(false)) { return; }
+            found = ground.trace(terrain,own,low,high,flat).map(|hit| hit.is_some_and(|hit| {
+                let lifted = [hit.position[0],hit.position[1],hit.position[2]+size[2]];
+                ground.zone_name(ground.view.level.bsp_tree.zone_at(lifted) as usize) == ground.zone_name(zone)
+            }));
+        })?;
+        if found? { return Ok(true); }
     }
     for view in views {
         let tile = resources.tile(client,&view.name,&view.level)?;
