@@ -226,6 +226,33 @@ mod tests {
     }
 
     #[test]
+    fn a_ship_that_looks_like_the_map_moves_alone() {
+        use ue2_level::Placement;
+        let picture = |alike: bool| {
+            let mut headless = Headless::new(128, 128).unwrap();
+            let mut scene = wall();
+            for draw in &mut scene.draws { draw.material = texture_material("red"); }
+            headless.renderer_mut().add_tile("22_22", &scene, &mut Colours);
+            let mut ship = piece(0.0, 0.0, "red");
+            // A name that nothing reads gives it a material of its own.
+            if !alike { ship.material.color_modifier = Some("ship".into()); }
+            let place = |x: f32| Placement { location: [x, -20.0, 0.0], rotation: [0; 3] };
+            let renderer = headless.renderer_mut();
+            assert!(renderer.add_moving_spawned(7, "22_22", &[ship], place(0.0), &mut Colours));
+            let count = joined_draws(renderer);
+            renderer.place_spawned(7, place(95.0));
+            renderer.tick_movers(0.1);
+            let (ships, map): (Vec<_>, Vec<_>) = renderer.draws.iter().partition(|draw| draw.moving.is_some());
+            assert_eq!((ships.len(), map.len()), (1, 64));
+            assert!(!ships[0].joins() && map.iter().all(|draw| draw.joins() && draw.vertices != ships[0].vertices && draw.indices != ships[0].indices));
+            assert!(ships[0].center.x > 90.0 && map.iter().all(|draw| draw.center.x < 90.0));
+            assert_eq!(count, 2, "the map in one draw, and the ship");
+            headless.render(&camera(), &Environment::default()).unwrap()
+        };
+        assert!(picture(true) == picture(false));
+    }
+
+    #[test]
     fn a_piece_out_of_sight_only_splits_the_draw() {
         let mut headless = Headless::new(64, 64).unwrap();
         let renderer = headless.renderer_mut();
