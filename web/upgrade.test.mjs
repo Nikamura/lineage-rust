@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {upgrade,upgradeOrder} from './upgrade.mjs';
+import {upgrade,upgradeOrder,Gate} from './upgrade.mjs';
 
 const remote=(name,size)=>[`client/${name}`,{url:`https://cdn.test/${name}`,size,sha256:'ab12'}];
 const local=name=>[`client/${name}`,new File([new Uint8Array(1)],name)];
@@ -11,6 +11,7 @@ function memoryCache() {
         async match(key) {const stored=map.get(key);return stored?new Response(stored.slice()):undefined;},
         async put(key,response) {map.set(key,new Uint8Array(await response.arrayBuffer()));},
         async delete(key) {return map.delete(key);},
+        async keys() {return [...map.keys()].map(url=>({url}));},
     };
 }
 
@@ -39,7 +40,7 @@ test('o orçamento de bytes interrompe a subida',async()=>{
 test('falha de rede em um arquivo não impede os outros',async()=>{
     const sent=[];
     const flaky=async url=>url.includes('a.uax')?new Response('',{status:500}):fetcher(url);
-    await upgrade(files(),{cache:memoryCache(),fetcher:flaky,send:name=>sent.push(name)});
+    await upgrade(files(),{cache:memoryCache(),fetcher:flaky,pause:0,send:name=>sent.push(name)});
     assert.ok(!sent.includes('Sounds/a.uax'));
     assert.equal(sent.length,4);
 });
@@ -47,4 +48,101 @@ test('falha de rede em um arquivo não impede os outros',async()=>{
 test('the first sets go ahead of the folder priority, smallest file first',()=>{
     const first=[new Set(['other/z.bin']),new Set(['maps/22_22.unr','sounds/b.uax'])];
     assert.deepEqual(upgradeOrder(files(),first).map(([name])=>name),['client/Other/z.bin','client/Sounds/b.uax','client/Maps/22_22.unr','client/Sounds/a.uax','client/Animations/x.ukx']);
+});
+
+const settle=()=>new Promise(resolve=>setTimeout(resolve,20));
+
+test('a closed gate holds the downloads back, but not what the cache has',async()=>{
+    const cache=memoryCache();
+    await cache.put('https://cdn.test/Animations/x.ukx?v=ab12',new Response(new Uint8Array(3)));
+    const sent=[],asked=[],gate=new Gate(false);
+    const running=upgrade(files(),{cache,gate,fetcher:async url=>{asked.push(url);return fetcher(url);},send:name=>sent.push(name)});
+    await settle();
+    assert.deepEqual([sent,asked],[['Animations/x.ukx'],[]]);
+    gate.reopen();
+    const result=await running;
+    assert.equal(result.files,5);
+    assert.equal(result.bytes,11);
+    assert.equal(asked.length,4);
+    assert.equal(new Set(sent).size,5);
+});
+
+test('closing the gate stops the running downloads, which start again when it opens',async()=>{
+    const sent=[],gate=new Gate();
+    let asked=0,stopped=0,hang=true;
+    const slow=(url,{signal})=>{
+        asked++;
+        return hang?new Promise((_,reject)=>signal.addEventListener('abort',()=>{stopped++;reject(signal.reason);})):fetcher(url);
+    };
+    const running=upgrade(files(),{cache:memoryCache(),gate,fetcher:slow,send:name=>sent.push(name)});
+    await settle();
+    assert.equal(asked,3);
+    gate.close();
+    await settle();
+    assert.deepEqual([asked,stopped,sent.length],[3,3,0]);
+    hang=false;
+    gate.reopen();
+    assert.equal((await running).files,5);
+    assert.equal(asked,3+5);
+});
+
+test('a lost connection delays a file and a missing one is left out',async()=>{
+    let offline=6;
+    const asked=[];
+    const flaky=async url=>{
+        asked.push(url);
+        if (offline-->0) throw new TypeError('Failed to fetch');
+        return url.includes('z.bin')?new Response('',{status:404}):fetcher(url);
+    };
+    const result=await upgrade(files(),{cache:memoryCache(),fetcher:flaky,pause:1,send:()=>{}});
+    assert.equal(result.files,4);
+    assert.equal(asked.length,6+5);
+});
+
+test('without a network only a few requests go out, and a file is given up in the end',async()=>{
+    let asked=0;
+    const result=await upgrade(files(),{cache:memoryCache(),pause:0,fetcher:async()=>{asked++;throw new TypeError('Failed to fetch');},send:()=>{}});
+    assert.deepEqual([result.files,asked],[0,5*8]);
+});
+
+test('a connection lost in the middle of a file delays it too',async()=>{
+    const cache=memoryCache(),{put}=cache;
+    let cuts=2;
+    cache.put=async(...entry)=>{
+        if (cuts-->0) throw new DOMException('Cache.put() encountered a network error','NetworkError');
+        return put(...entry);
+    };
+    assert.equal((await upgrade(files(),{cache,fetcher,pause:1,send:()=>{}})).files,5);
+});
+
+test('the urgent files are asked for together, and the others only once they are there',async()=>{
+    const asked=[],waiting=[];
+    const running=upgrade(files(),{cache:memoryCache(),concurrency:1,urgent:new Set(['maps/22_22.unr','other/z.bin']),send:()=>{},fetcher:url=>{
+        asked.push(url.split('/').pop());
+        return asked.length>2?fetcher(url):new Promise(resolve=>waiting.push(()=>resolve(fetcher(url))));
+    }});
+    await settle();
+    assert.deepEqual(asked,['z.bin','22_22.unr']);
+    waiting[0]();
+    await settle();
+    assert.equal(asked.length,2);
+    waiting[1]();
+    assert.equal((await running).files,5);
+    assert.deepEqual(asked.slice(2),['a.uax','b.uax','x.ukx']);
+});
+
+test('a big urgent file comes in parts and is stored whole',async()=>{
+    const size=9*1048576,body=Uint8Array.from({length:size},(_,index)=>index>>>16);
+    const big=remote('SysTextures/effects.utx',size),cache=memoryCache(),asked=[];
+    let sent;
+    const parts=async(url,{headers})=>{
+        asked.push(headers.Range);
+        const [from,to]=headers.Range.slice(6).split('-').map(Number);
+        return new Response(body.slice(from,to+1),{status:206});
+    };
+    const result=await upgrade([big],{cache,urgent:new Set(['systextures/effects.utx']),fetcher:parts,send:(name,file)=>{sent=file;}});
+    assert.deepEqual(asked,['bytes=0-4194303','bytes=4194304-8388607','bytes=8388608-9437183']);
+    assert.equal(result.bytes,size);
+    assert.ok(Buffer.from(await sent.arrayBuffer()).equals(Buffer.from(body)));
+    assert.equal((await (await cache.match('https://cdn.test/SysTextures/effects.utx?v=ab12')).blob()).size,size);
 });

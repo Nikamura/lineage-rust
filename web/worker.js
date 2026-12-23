@@ -21,6 +21,8 @@ let preparationArgs=null;
 let refreshWaiter=null;
 const staleError=error=>error?.name==='NotReadableError' || /state had changed|NotReadable|could not be read/i.test(String(error?.message ?? error));
 let loading=false;
+let choosing=false;   // The character screen is open.
+let gameLoading=false;
 let loadEpoch=0;
 let pendingPackets=[];
 let pendingBytes=0;
@@ -31,6 +33,15 @@ function cancelPreparation() {
     pendingPackets=[];
     pendingBytes=0;
     preparation?.cancel();
+}
+
+// The page pauses its background download while the game loads a world or the people of the character screen.
+function reportLoading() {
+    if (failed) return;
+    const value=loading || (choosing && client.waits_for_files());
+    if (value===gameLoading) return;
+    gameLoading=value;
+    postMessage({type:'gameLoading',value});
 }
 
 let failed = false;
@@ -105,6 +116,7 @@ async function watch(name,url) {
 
 function disconnected(error) {
     cancelPreparation();
+    choosing=false;
     if (watching && !panicReason && !(error instanceof WebAssembly.RuntimeError)) {
         console.warn('Feed:',error.message || error);
         watching.retune?.();
@@ -167,7 +179,7 @@ function lobbyActions() {
         else if (action.kind==='send') send(action.bytes);
         else if (action.kind==='back' || action.kind==='exit') {
             for (const bytes of action.packets) if (socket?.readyState===WebSocket.OPEN) send(bytes);
-            const previous=socket;socket=null;gameConnected=false;
+            const previous=socket;socket=null;gameConnected=false;choosing=false;
             previous?.close();
             postMessage({type:action.kind==='exit'?'exit':'lobby'});
         }
@@ -177,8 +189,8 @@ function lobbyActions() {
 function applyResult(result) {
     for (const bytes of result.outgoing || []) send(bytes);
     if (result.servers) postMessage({type:'lobby'});
-    if (result.characters) postMessage({type:'lobby'});
-    if (result.entered) postMessage({type:'entered',name:watching?.name});
+    if (result.characters) {choosing=true;postMessage({type:'lobby'});}
+    if (result.entered) {choosing=false;postMessage({type:'entered',name:watching?.name});}
     if (result.connectGame) connect(true);
     else flush();
 }
@@ -220,6 +232,7 @@ async function shadersReady() {
 async function loadWorld(tile) {
     const epoch=++loadEpoch;
     loading=true;
+    reportLoading();
     let prepared;
     try {
         stage('begin','world-prepare');
@@ -323,6 +336,7 @@ async function start(data) {
         if (!data.streaming) {
             preparation=new Preparation(mountedFiles,...preparationArgs);
             setInterval(reportStale,1000);
+            setInterval(()=>idle(reportLoading),250);
         }
         client.enable_background_loading();
         if (data.mode==='demo') {

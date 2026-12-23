@@ -291,3 +291,15 @@ test('a world that fails to load for a spectator retunes instead of opening the 
     assert.equal(state.disconnects,0);
     assert.equal(messages.at(-1).type,'offAir');
 });
+
+test('the page hears once when a world starts to load and once when it is there',()=>{
+    const {messages,run}=worker();
+    run('loading=true;reportLoading();reportLoading();loading=false;reportLoading();reportLoading();');
+    assert.deepEqual(messages.map(({type,value})=>[type,value]),[['gameLoading',true],['gameLoading',false]]);
+});
+
+test('the character screen counts as loading while it waits for files',()=>{
+    const {messages,run}=worker();
+    run('globalThis.waits=true;client.waits_for_files=()=>waits;reportLoading();choosing=true;reportLoading();waits=false;reportLoading();waits=true;reportLoading();disconnected(new Error("gone"));reportLoading();');
+    assert.deepEqual(messages.filter(message=>message.type==='gameLoading').map(message=>message.value),[true,false,true,false]);
+});
