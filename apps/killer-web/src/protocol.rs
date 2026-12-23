@@ -203,6 +203,15 @@ mod tests {
     }
 
     #[test]
+    fn a_blocked_address_is_refused_in_place_of_the_init() {
+        let mut login=Login::new_for(l2_dat::Chronicle::Interlude,"test","secret").unwrap();
+        let sealed=LoginCipher::init().seal_init(&[1,6],0x1234_5678);
+        let text=login.receive(&l2_net::transport::frame::encode(&sealed)).err().unwrap();
+        assert_eq!(login.refusal,Some(6));
+        assert!(text.contains("try again later"),"{text}");
+    }
+
+    #[test]
     fn a_replay_is_read_in_the_clear_and_never_answered() {
         let mut game=Game::replaying(l2_dat::Chronicle::Interlude);
         let mut die=vec![0x06];
