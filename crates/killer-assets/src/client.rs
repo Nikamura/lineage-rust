@@ -657,6 +657,7 @@ impl Client {
         let mut armorgrp = by_id(armors, |a| a.id);
         armorgrp.retain(|id, _| !weapongrp.contains_key(id));
         armorgrp.values_mut().for_each(crate::pawn::name_missing_meshes);
+        crate::pawn::dress_sealed_majestic_boots(&mut armorgrp);
         let mut etcitemgrp = by_id(etc_items, |e| e.id);
         etcitemgrp.retain(|id, _| !weapongrp.contains_key(id) && !armorgrp.contains_key(id));
         let npc_rows = self.table_as("npcgrp.dat", npcgrp::read_as)?;

@@ -756,6 +756,21 @@ pub fn name_missing_meshes(armor: &mut Armor) {
     }
 }
 
+const SEALED_MAJESTIC_BOOTS: u32 = 5319;
+const MAJESTIC_BOOTS: u32 = 5786;
+const MALE_ORC_MYSTIC: usize = 12;
+
+/// Interlude's table names `MShaman.MShaman_m007_t83_b` for the Sealed Majestic Boots on the male orc mystic, a texture
+/// that isn't in the files. The unsealed pair looks the same on every other body, so the sealed one takes its row.
+pub fn dress_sealed_majestic_boots(armors: &mut HashMap<u32, Armor>) {
+    let Some(unsealed) = armors.get(&MAJESTIC_BOOTS).and_then(|armor| armor.rows.get(MALE_ORC_MYSTIC)).cloned() else { return };
+    if let Some(row) = armors.get_mut(&SEALED_MAJESTIC_BOOTS).and_then(|armor| armor.rows.get_mut(MALE_ORC_MYSTIC))
+        && row.textures.iter().any(|texture| texture.eq_ignore_ascii_case("MShaman.MShaman_m007_t83_b"))
+    {
+        *row = unsealed;
+    }
+}
+
 pub fn helm_mesh_type(mesh: Option<&str>) -> i32 {
     let Some(mesh) = mesh else { return 0 };
     mesh.find("_m00")
@@ -931,6 +946,24 @@ mod tests {
         assert_eq!(named(body_part::ONEPIECE, 9, &robe, &["FMagic.FMagic_m010_t44_u", "FMagic.FMagic_m010_t44_u"]), robe);
         assert_eq!(named(body_part::CHEST, 0, &[""], &[""]), [""], "armour for a pet");
         assert_eq!(named(body_part::HEAD, 0, &[""], &["MFighter.MFighter_m001_t02_u"]), [""]);
+    }
+
+    #[test]
+    fn the_sealed_majestic_boots_look_like_the_unsealed_pair_on_the_male_orc_mystic() {
+        let boots = |id, model: &str| {
+            let mut armor = armor(id, body_part::FEET, &[], &[]);
+            for row in &mut armor.rows {
+                row.meshes = vec![format!("Shaman.MShaman_{model}_b")];
+                row.textures = vec![format!("MShaman.MShaman_{model}_t83_b")];
+            }
+            armor
+        };
+        let mut armors = HashMap::from([(5319, boots(5319, "m007")), (5786, boots(5786, "m008")), (5320, boots(5320, "m007"))]);
+        let before = armors.clone();
+        dress_sealed_majestic_boots(&mut armors);
+        assert_eq!(armors[&5319].rows[12], before[&5786].rows[12]);
+        assert_eq!(armors[&5319].rows[..12], before[&5319].rows[..12]);
+        assert_eq!((&armors[&5786], &armors[&5320]), (&before[&5786], &before[&5320]));
     }
 
     #[test]

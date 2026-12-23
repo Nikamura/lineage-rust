@@ -135,6 +135,15 @@ pub fn adjust_pawn_location(entity: &mut Entity, position: Vec3) -> bool {
     true
 }
 
+/// Somebody who sits down or opens a shop stays there, so a client that is behind must not keep its own idea of the place:
+/// no later packet would correct it. Aboard a vehicle the coordinates are the vehicle's own, and the vehicle carries the pawn.
+pub fn settle(entity: &mut Entity, position: Vec3) {
+    if entity.vehicle.is_none() {
+        stop(entity);
+        entity.position = position;
+    }
+}
+
 pub fn validate_me(entity: &mut Entity, position: Vec3, heading: i32) -> Option<f32> {
     if entity.sitting || entity.dead {
         return None;
