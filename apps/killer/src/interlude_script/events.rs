@@ -237,6 +237,19 @@ fn radar_events(control: &game::RadarControl) -> Vec<(i32, String)> {
     out
 }
 
+pub fn raid_record_param(record: &l2_net::game::interlude::BossRecord) -> String {
+    let mut param = String::new();
+    int(&mut param, "RaidRank", record.rank);
+    int(&mut param, "SeasonPoint", record.points);
+    int(&mut param, "Count", record.bosses.len());
+    for (index, boss) in record.bosses.iter().enumerate() {
+        int(&mut param, &format!("MonsterID{index}"), boss.npc_id);
+        int(&mut param, &format!("CurrentPoint{index}"), boss.points);
+        int(&mut param, &format!("TotalPoint{index}"), boss.total);
+    }
+    param
+}
+
 pub fn bridge(event: &WorldEvent, world: &World, tables: Option<&DatTables>) -> Vec<(i32, String)> {
     let me = world.me.as_ref().map(|me| me.object_id);
     let mut out = Vec::new();

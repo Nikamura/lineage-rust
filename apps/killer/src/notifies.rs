@@ -74,6 +74,8 @@ pub fn notify_kind(notify: &Notify) -> Option<NotifyKind> {
         Some(NotifyKind::AttackShot)
     } else if is_a(notify, "AnimNotify_AttackPreShot") {
         Some(NotifyKind::AttackPreShot)
+    } else if is_a(notify, "AnimNotify_Channeling") {
+        Some(NotifyKind::Channeling)
     } else if is_a(notify, "AnimNotify_AttackItem") {
         Some(NotifyKind::AttackItem)
     } else if is_a(notify, "AnimNotify_AttackVoice") {

@@ -8,6 +8,7 @@ pub struct SeqNotify {
 pub enum NotifyKind {
     AttackShot,
     AttackPreShot,
+    Channeling,
     AttackItem,
     AttackVoice(AttackVoice),
     Sound(Box<SoundNotify>),

@@ -344,6 +344,8 @@ fn send(limiter: &mut ChatLimiter, effects: &mut Vec<LineEffect>, kind: i32, tex
             return;
         }
     }
+    // a name put in for %target and the like can take a full line past what the server accepts
+    let text = crate::chat::cut_message(text);
     effects.push(LineEffect::Chat { kind, text: text.to_string(), target: target.to_string() });
 }
 
@@ -506,6 +508,17 @@ mod tests {
         assert_eq!(run("!hi", 0, false), vec![chat(1, "hi", "")]);
         assert_eq!(run("%hi", 0, false), vec![chat(17, "hi", "")]);
         assert_eq!(run("#", 0, true), Vec::<LineEffect>::new());
+    }
+
+    #[test]
+    fn a_name_put_in_for_a_placeholder_does_not_make_the_line_too_long_for_the_server() {
+        let line = format!("%target {}", "x".repeat(crate::chat::MAX_MESSAGE - 8));
+        let context = LineContext { tab: 0, old_chat: true, builder_level: 0 };
+        let expand = |word: &str| (word == "%target").then(|| "Baium of Tower".to_string());
+        let effects = process_line(&line, &context, &mut Default::default(), &mut Default::default(), &expand);
+        let [LineEffect::Chat { text, .. }] = &effects[..] else { panic!("{effects:?}") };
+        assert!(text.starts_with("Baium of Tower"));
+        assert_eq!(text.len(), crate::chat::MAX_MESSAGE);
     }
 
     #[test]

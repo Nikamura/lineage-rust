@@ -126,7 +126,9 @@ pub enum Error {
 
 impl SkillVisualTable {
     pub fn load(client_root: &Path) -> Result<Self, Error> {
-        let path = client_root.join("animations").join("skill.usk");
+        let folder = client_root.join("animations");
+        // the client's own file is `Skill.usk`, which only some file systems find by another case
+        let path = crate::client::find_file_by_name(&folder, "skill.usk").unwrap_or_else(|| folder.join("skill.usk"));
         let raw = killer_platform::fs::read(&path)?;
         let plain = l2_crypto::decrypt_owned(raw, &path).map_err(Error::Crypto)?;
         Self::parse(&plain)
@@ -317,7 +319,7 @@ pub struct Placement {
     pub relative: Vec3,
     /// `bSizeScale`: the aim's `CollisionRadius` over 9.0 (a constant of the DLL); `None` when not above 0.0001.
     pub size: Option<f32>,
-    /// `SpawnDelay` as written in the file (INFERRED: a positive value delays the emitter's own timeline).
+    /// `SpawnDelay` as written in the file, see `timing`.
     pub delay: f32,
 }
 
@@ -376,6 +378,58 @@ fn attach_of(action: &LocateEffect) -> Attach {
         AttachOn::EAM_None | AttachOn::EAM_Trail => Attach::World,
     }
 }
+
+/// What `LocateEffect::Notify` (Engine.dll, 0x104ecd5a) makes of `SpawnDelay` in a cast of `cast_time` seconds: how
+/// long the emitter waits, and the life it is told to have. A negative delay counts back from the end of the cast. A
+/// life of zero leaves the choice to the trigger.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Timing {
+    pub delay: f32,
+    pub life: f32,
+}
+
+pub fn timing(spawn_delay: f32, cast_time: f32) -> Timing {
+    let delay = if spawn_delay < 0.0 { cast_time + spawn_delay } else { spawn_delay };
+    if delay > 0.0 {
+        Timing { delay, life: cast_time - delay }
+    } else {
+        Timing { delay: 0.0, life: if spawn_delay == 0.0 { 0.0 } else { cast_time } }
+    }
+}
+
+const CHANNEL_STYLE: i32 = 13;
+const CHANNEL_SPARE: f32 = 0.466_666_67;
+
+/// The life `TriggerCasting` hands `AdjustParticleLife`; `None` for a skill without a cast time.
+pub fn cast_life(timing: Timing, cast_time: f32, cast_style: i32) -> Option<f32> {
+    let life = match timing.life {
+        0.0 if cast_style == CHANNEL_STYLE => cast_time - CHANNEL_SPARE,
+        0.0 => cast_time + 0.2,
+        life => life,
+    };
+    // An effect that only starts after the cast would get a negative life; the engine lets the particles wrap.
+    (cast_time > 0.0 && life > 0.0).then_some(life)
+}
+
+/// `TriggerChanneling`: the same after the `intro` seconds of the first animation of the cast.
+pub fn channel_life(timing: Timing, cast_time: f32, intro: f32) -> Option<f32> {
+    let life = if timing.life == 0.0 { cast_time - intro + CHANNEL_SPARE } else { timing.life };
+    (cast_time > 0.0 && life > 0.0).then_some(life)
+}
+
+/// What `TriggerChanneling` does to an emitter that begins with a beam: the beam ends at the caster and is renewed for
+/// `life` seconds. The engine names the caster as the end; here it is the point where they stand, as nobody walks
+/// while casting.
+pub fn aim_beam(emitter: &mut ue2_level::Emitter, end: Vec3, life: f32) -> bool {
+    let Some(sprite) = emitter.sprites.first_mut() else { return false };
+    let Some(beam) = &mut sprite.beam else { return false };
+    beam.endpoint_by = BEAM_END_AT_POINT;
+    beam.endpoints = vec![ue2_level::BeamEndpoint { actor_tag: None, offset: end.to_array().map(|at| [at, at]), weight: 1.0 }];
+    sprite.max_particles = (sprite.initial_particles_per_second * life).max(0.0) as u32;
+    true
+}
+
+const BEAM_END_AT_POINT: u8 = 5;
 
 /// `TriggerCasting` (Engine.dll): one notify per casting action.
 pub fn cast(visual: &SkillVisualEffect, cast: &Cast) -> Vec<Placement> {
@@ -448,6 +502,20 @@ pub fn explosion(visual: &SkillVisualEffect, aim: &Cast, area: &[Cast]) -> Vec<(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_spawn_delay_moves_the_effect_inside_the_cast_and_a_negative_one_counts_back_from_its_end() {
+        assert_eq!(timing(0.0, 4.0), Timing { delay: 0.0, life: 0.0 });
+        assert_eq!(timing(1.0, 4.0), Timing { delay: 1.0, life: 3.0 });
+        assert_eq!(timing(-1.0, 4.0), Timing { delay: 3.0, life: 1.0 });
+        assert_eq!(timing(-5.0, 4.0), Timing { delay: 0.0, life: 4.0 });
+        assert_eq!(cast_life(timing(0.0, 4.0), 4.0, 1), Some(4.2));
+        assert_eq!(cast_life(timing(0.0, 4.0), 4.0, 13), Some(4.0 - CHANNEL_SPARE));
+        assert_eq!(cast_life(timing(1.0, 4.0), 4.0, 13), Some(3.0));
+        assert_eq!(cast_life(timing(360.0, 4.0), 4.0, 1), None);
+        assert_eq!(cast_life(timing(0.0, 0.0), 0.0, 1), None);
+        assert_eq!(channel_life(timing(0.0, 15.0), 15.0, 1.0), Some(14.0 + CHANNEL_SPARE));
+    }
 
     const BYTE: u8 = 1;
     const INT: u8 = 2;

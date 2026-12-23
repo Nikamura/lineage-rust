@@ -154,7 +154,11 @@ impl GroundGrid {
         })
     }
 
+    /// The ground below a vehicle is not what its passengers stand on, here and in the two below.
     pub fn place(&self, entity: &mut Entity) -> bool {
+        if entity.vehicle.is_some() {
+            return false;
+        }
         let feet = entity.position.z - entity.collision_height;
         match self.placement_floor(entity.position.x, entity.position.y, feet, entity.collision_height) {
             Some(floor) => {
@@ -177,11 +181,17 @@ impl GroundGrid {
     }
 
     pub fn settle(&self, entity: &mut Entity, carried: f32) -> bool {
+        if entity.vehicle.is_some() {
+            return false;
+        }
         let feet = entity.position.z - entity.collision_height;
         stand_on(entity, self.settling_floor(entity.position.x, entity.position.y, feet, entity.collision_height, carried))
     }
 
     pub fn unbury(&self, entity: &mut Entity, carried: f32) -> bool {
+        if entity.vehicle.is_some() {
+            return false;
+        }
         let feet = entity.position.z - entity.collision_height;
         let top = feet + 2.0 * entity.collision_height + carried.max(0.0);
         stand_on(entity, self.ground_at(entity.position.x, entity.position.y, top, feet))
@@ -491,6 +501,7 @@ mod tests {
             fishing: 0,
             mount: None,
             vehicle: None,
+            rest: None,
             chair: None,
             rotation: None,
         }

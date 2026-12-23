@@ -6,6 +6,7 @@ use crate::scene::transform::vector_rotation;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {
     Cast,
+    Channel,
     PreShot,
     Shot,
     Explosion,
