@@ -265,7 +265,7 @@ mod tests {
         use l2_net::game::interlude::{BossPoints, BossRecord};
         let root = std::path::PathBuf::from(std::env::var_os("KILLER_CLIENT_DIR").expect("KILLER_CLIENT_DIR"));
         let mut client = killer_assets::client::Client::open(&root).unwrap();
-        let vm = Runtime::load_packages(&root.join("system")).unwrap();
+        let vm = killer_platform::slices::finish(Runtime::load_packages(&root.join("system"))).unwrap();
         let mut runtime = Runtime::from_vm(vm, &[("GuideWnd".to_string(), "GuideWnd".to_string())]);
         runtime.host.load_data(&mut client);
         runtime.host.attach_tables(std::sync::Arc::new(client.tables().unwrap()));
