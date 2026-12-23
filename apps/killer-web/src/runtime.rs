@@ -452,7 +452,12 @@ impl Runtime {
     /// Leaves the picture as it is, because the server refuses files of the map the player is on.
     fn hold(&mut self,tile: killer_assets::tiles::TileId) {
         let tries=self.held.as_ref().filter(|held|held.tile==tile).map_or(0,|held|held.tries)+1;
-        if tries==1 {self.push_chat(ChatEntry::new(killer_ui::color::CHAT_SYSTEM,"",HELD_TEXT));}
+        if tries==1 {
+            // Of this kind, because the chat filter hides ordinary system lines.
+            let mut line=ChatEntry::new(killer_ui::color::CHAT_SYSTEM,"",HELD_TEXT);
+            line.group=killer_ui::chat::SYSTEM_GROUP_BROADCAST;
+            self.push_chat(line);
+        }
         log::warn!("the map {} waits: {}",tile.name(),lost_reads::REFUSED);
         self.held=Some(Held {tile,tries,again:Instant::now()+HELD_PAUSE*tries.min(6)});
         if self.neighbours.reaches(tile) {self.neighbours.postpone(crate::tiles::Job::Load(tile));}
