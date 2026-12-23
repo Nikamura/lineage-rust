@@ -4450,6 +4450,13 @@ impl ApplicationHandler for App {
         event_loop.set_control_flow(winit::event_loop::ControlFlow::Wait);
     }
 
+    // The event loop closes the connection to the display when it ends, and the app
+    // outlives it. A swapchain dropped after that crashes in the graphics driver on Wayland.
+    fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
+        self.splash = None;
+        self.stage = None;
+    }
+
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         #[cfg(target_os = "android")]
         {

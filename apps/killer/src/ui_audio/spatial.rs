@@ -2,7 +2,7 @@ use super::AudioError;
 use alto::{Alto, Buffer, Context, DistanceModel, Mono, Source as _, StaticSource, Stereo};
 use glam::{Mat4, Vec3};
 use rodio::{Decoder, Source as _};
-use std::{collections::HashMap, io::Cursor, sync::{Arc, Weak}};
+use std::{collections::HashMap, io::Cursor, sync::{Arc, OnceLock, Weak}};
 
 pub use super::spatial_state::{Config,coordinates,orientation};
 
@@ -16,12 +16,23 @@ pub struct Spatial {
     buffers: HashMap<String,Weak<Buffer>>,
 }
 
+/// Loaded once and never unloaded. OpenAL Soft leaves something behind that runs when a thread or the process ends, and
+/// without its library that is a jump into nowhere.
+fn library() -> Result<&'static Alto, AudioError> {
+    static LIBRARY: OnceLock<Alto> = OnceLock::new();
+    if let Some(library) = LIBRARY.get() {
+        return Ok(library);
+    }
+    let library = Alto::load_default();
+    #[cfg(target_os = "macos")]
+    let library = library.or_else(|_| Alto::load("/System/Library/Frameworks/OpenAL.framework/OpenAL"));
+    let library = library?;
+    Ok(LIBRARY.get_or_init(|| library))
+}
+
 impl Spatial {
     pub fn open(config: Config) -> Result<Self, AudioError> {
-        let library = Alto::load_default();
-        #[cfg(target_os = "macos")]
-        let library = library.or_else(|_| Alto::load("/System/Library/Frameworks/OpenAL.framework/OpenAL"));
-        let context = library?.open(None)?.new_context(None)?;
+        let context = library()?.open(None)?.new_context(None)?;
         context.set_distance_model(DistanceModel::InverseClamped);
         context.set_doppler_factor(config.doppler)?;
         Ok(Self { context,config,buffers:HashMap::new() })
