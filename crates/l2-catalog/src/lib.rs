@@ -12,6 +12,8 @@ mod wet;
 pub use wet::WetTexture;
 
 use killer_platform::fs::{self, File};
+use killer_platform::time::{Duration, Instant};
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::io::{self, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -42,8 +44,10 @@ pub struct Catalog {
     files: HashMap<String, PathBuf>,
     /// Packages of the base client, tried when an object is missing from `files` (keys carry a leading `~`).
     fallback: HashMap<String, PathBuf>,
-    /// Lower-case package name to its contents, `None` when it failed to load.
+    /// Lower-case package name to its contents, `None` when it is missing or broken.
     packages: HashMap<String, Option<Loaded>>,
+    /// When to read a package again whose connection was lost.
+    lost: HashMap<String, Instant>,
     scratch: Vec<u8>,
     /// The package and the number of the export that `scratch` holds.
     held: Option<(String, usize)>,
@@ -681,9 +685,18 @@ impl Catalog {
                 Some(bare) => self.fallback.get(bare),
                 None => self.files.get(name),
             };
+            if self.lost.get(name).is_some_and(|&again| Instant::now() < again) {
+                return None;
+            }
+            self.lost.remove(name);
+            let lost = Cell::new(false);
             let loaded = source.and_then(|path| {
-                load(path).or_else(|| if is_proprietary_container(path) { load(&standard_copy(path)?) } else { None })
+                load(path, &lost).or_else(|| if is_proprietary_container(path) { load(&standard_copy(path)?, &lost) } else { None })
             });
+            if loaded.is_none() && lost.get() {
+                self.lost.insert(name.to_owned(), Instant::now() + LOST_PAUSE);
+                return None;
+            }
             self.packages.insert(name.to_owned(), loaded);
         }
         self.packages.get(name)?.as_ref()
@@ -759,12 +772,12 @@ fn full_path(
     }
 }
 
-struct PackageFile {
-    file: File,
+struct PackageFile<'a> {
+    file: Watched<'a>,
     window: Window,
 }
 
-impl Read for PackageFile {
+impl Read for PackageFile<'_> {
     fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
         let count = self.file.read(bytes)?;
         self.window.decrypt_in_place(&mut bytes[..count]);
@@ -772,7 +785,7 @@ impl Read for PackageFile {
     }
 }
 
-impl Seek for PackageFile {
+impl Seek for PackageFile<'_> {
     fn seek(&mut self, from: SeekFrom) -> io::Result<u64> {
         let from = match from {
             SeekFrom::Start(position) => {
@@ -806,9 +819,44 @@ impl<R: Seek> Seek for Tracked<R> {
     }
 }
 
-fn read_index(path: &Path, mut file: File, window: Window) -> Option<Package> {
+/// How long a package whose connection was lost counts as missing. Every read of it stops the picture.
+const LOST_PAUSE: Duration = Duration::from_secs(4);
+
+/// A file that notes when the connection was lost while reading it.
+struct Watched<'a> {
+    file: File,
+    lost: &'a Cell<bool>,
+}
+
+impl<'a> Watched<'a> {
+    fn open(path: &Path, lost: &'a Cell<bool>) -> io::Result<Self> {
+        Ok(Self { file: File::open(path)?, lost })
+    }
+}
+
+impl Read for Watched<'_> {
+    fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+        #[cfg(test)]
+        let result = if tests::OFFLINE.get() { Err(io::ErrorKind::ConnectionAborted.into()) } else { self.file.read(bytes) };
+        #[cfg(not(test))]
+        let result = self.file.read(bytes);
+        if result.as_ref().is_err_and(|error| error.kind() == io::ErrorKind::ConnectionAborted) {
+            self.lost.set(true);
+        }
+        result
+    }
+}
+
+impl Seek for Watched<'_> {
+    fn seek(&mut self, from: SeekFrom) -> io::Result<u64> {
+        self.file.seek(from)
+    }
+}
+
+fn read_index(path: &Path, mut file: Watched, window: Window) -> Option<Package> {
+    let file_lost = file.lost;
     let header = window.file_offset(0);
-    let body = file.metadata().ok()?.len().checked_sub(header)?;
+    let body = file.file.metadata().ok()?.len().checked_sub(header)?;
     let trailer = l2_crypto::TRAILER_LEN as u64;
     if header != 0 && body >= trailer {
         let mut tracked = Tracked { input: BufReader::new(PackageFile { file, window }), position: 0, high: 0 };
@@ -822,23 +870,25 @@ fn read_index(path: &Path, mut file: File, window: Window) -> Option<Package> {
         if killer_platform::deferred_io::blocked() {
             return None;
         }
-        file = File::open(path).ok()?;
+        file = Watched::open(path, file_lost).ok()?;
     }
     let size = usize::try_from(window.payload_len(&mut file).ok()?).ok()?;
     Package::read(BufReader::new(PackageFile { file, window }), size).ok()
 }
 
-fn load(path: &Path) -> Option<Loaded> {
-    let mut file = File::open(path).ok()?;
-    killer_platform::deferred_io::want_edges(&file);
+fn load(path: &Path, lost: &Cell<bool>) -> Option<Loaded> {
+    let mut file = Watched::open(path, lost).ok()?;
+    killer_platform::deferred_io::want_edges(&file.file);
     let mut header = [0; 28];
-    let count = usize::try_from(file.metadata().ok()?.len().min(header.len() as u64)).ok()?;
+    let count = usize::try_from(file.file.metadata().ok()?.len().min(header.len() as u64)).ok()?;
     file.read_exact(&mut header[..count]).ok()?;
     let window = Window::of(&header[..count], path).ok()?;
     let (package, whole) = match window {
         Some(window) => (read_index(path, file, window)?, None),
         None => {
-            let file = l2_crypto::decrypt_owned(fs::read(path).ok()?, path).ok()?;
+            let mut bytes = Vec::new();
+            Watched::open(path, lost).ok()?.read_to_end(&mut bytes).ok()?;
+            let file = l2_crypto::decrypt_owned(bytes, path).ok()?;
             (Package::parse(&file).ok()?, Some(file))
         }
     };
@@ -858,6 +908,28 @@ fn load(path: &Path) -> Option<Loaded> {
 mod tests {
     use super::*;
     use std::io::Write;
+
+    thread_local! {
+        pub static OFFLINE: Cell<bool> = const { Cell::new(false) };
+    }
+
+    #[test]
+    fn a_package_is_read_again_after_a_lost_connection_but_not_when_it_is_broken() {
+        let (root, _) = client("offline", &[1, 2, 3]);
+        fs::write(root.join("Textures/broken.utx"), [7; 100]).unwrap();
+        let mut catalog = Catalog::open(&root);
+        OFFLINE.set(true);
+        assert!(catalog.package("alpha").is_none());
+        OFFLINE.set(false);
+        assert!(!catalog.packages.contains_key("alpha"));
+        assert!(catalog.package("alpha").is_none(), "not on every look: each read stops the picture");
+        catalog.lost.insert("alpha".into(), Instant::now());
+        assert!(catalog.package("alpha").is_some());
+        assert!(catalog.package("broken").is_none());
+        assert!(catalog.package("absent").is_none());
+        assert!(matches!((catalog.packages.get("broken"), catalog.packages.get("absent")), (Some(None), Some(None))));
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn small_export_at_one_gib_reads_only_its_own_bytes() {
@@ -982,10 +1054,10 @@ mod tests {
         fs::write(&path, bytes).unwrap();
         let window = Window::of(&bytes[..28], &path).unwrap().unwrap();
         let spans = |package: &Package| package.exports().iter().map(|export| (export.serial_offset, export.serial_size)).collect::<Vec<_>>();
-        let fast = spans(&read_index(&path, File::open(&path).unwrap(), window).unwrap());
+        let fast = spans(&read_index(&path, Watched::open(&path, &Cell::new(false)).unwrap(), window).unwrap());
         let mut file = File::open(&path).unwrap();
         let size = window.payload_len(&mut file).unwrap() as usize;
-        let exact = spans(&Package::read(BufReader::new(PackageFile { file, window }), size).unwrap());
+        let exact = spans(&Package::read(BufReader::new(PackageFile { file: Watched { file, lost: &Cell::new(false) }, window }), size).unwrap());
         fs::remove_dir_all(&root).unwrap();
         (fast, exact)
     }
@@ -1019,9 +1091,9 @@ mod tests {
             }
             let Ok(Some(window)) = Window::of(&header, path) else { continue };
             let spans = |package: &Package| package.exports().iter().map(|export| (export.serial_offset, export.serial_size)).collect::<Vec<_>>();
-            let fast = read_index(path, File::open(path).unwrap(), window).map(|package| spans(&package));
+            let fast = read_index(path, Watched::open(path, &Cell::new(false)).unwrap(), window).map(|package| spans(&package));
             let mut file = File::open(path).unwrap();
-            let exact = window.payload_len(&mut file).ok().and_then(|size| Package::read(BufReader::new(PackageFile { file, window }), size as usize).ok()).map(|package| spans(&package));
+            let exact = window.payload_len(&mut file).ok().and_then(|size| Package::read(BufReader::new(PackageFile { file: Watched { file, lost: &Cell::new(false) }, window }), size as usize).ok()).map(|package| spans(&package));
             assert_eq!(fast, exact, "{}", path.display());
             checked += 1;
         }
@@ -1198,7 +1270,7 @@ mod collision_tests {
         for path in
             catalog.source_paths().filter(|path| path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("usx")))
         {
-            let loaded = load(path).expect("pacote estático legível");
+            let loaded = load(path, &Cell::new(false)).expect("pacote estático legível");
             let mut meshes = 0;
             for export in loaded
                 .package

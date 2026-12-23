@@ -43,6 +43,7 @@ pub struct Login {
     cipher: LoginCipher,
     frames: Frames,
     first: bool,
+    let_in: bool,
     servers: Vec<GameServer>,
     pub refusal: Option<u8>,
     pub blocked: Option<(Option<u32>,Vec<String>)>,
@@ -57,7 +58,7 @@ impl Login {
     pub fn new_for(chronicle: l2_dat::Chronicle, account: &str, password: &str) -> Result<Self,String> {
         let flow=LoginFlow::for_chronicle(chronicle,account,password,true).map_err(|e|e.to_string())?;
         let cipher=if flow.is_modern() {LoginCipher::init()} else {LoginCipher::c4()};
-        Ok(Self {flow,cipher,frames:Frames::default(),first:true,servers:Vec::new(),refusal:None,blocked:None})
+        Ok(Self {flow,cipher,frames:Frames::default(),first:true,let_in:false,servers:Vec::new(),refusal:None,blocked:None})
     }
 
     pub fn receive(&mut self, bytes: &[u8]) -> Result<Vec<LoginUpdate>,String> {
@@ -82,14 +83,23 @@ impl Login {
                     updates.push(LoginUpdate::Send(l2_net::transport::frame::encode(&self.cipher.seal(&body))));
                     body.fill(0);
                 }
-                LoginStep::Notice(notice) => updates.push(LoginUpdate::Notice(notice)),
-                LoginStep::Choose(servers) => {self.servers=servers.clone();updates.push(LoginUpdate::Servers(servers));}
+                LoginStep::Notice(notice) => {self.let_in=true;updates.push(LoginUpdate::Notice(notice));}
+                LoginStep::Choose(servers) => {self.let_in=true;self.servers=servers.clone();updates.push(LoginUpdate::Servers(servers));}
                 LoginStep::CardCheck { card_id, position, retry } => updates.push(LoginUpdate::Card { card_id, position, retry }),
                 LoginStep::Done(auth) => updates.push(LoginUpdate::Authorized(auth)),
             }
         }
         Ok(updates)
     }
+
+    /// For a login that nobody asked for: back to the session with this play key.
+    pub fn returning(&mut self, lost: [u32;2]) {self.flow.returning(lost);}
+
+    /// Whether the account and password were sent and the server hasn't judged them.
+    pub fn waits_for_verdict(&self) -> bool {self.flow.waits_for_verdict() && self.refusal.is_none() && self.blocked.is_none()}
+
+    /// Whether the account and password were accepted.
+    pub fn was_let_in(&self) -> bool {self.let_in}
 
     pub fn accept_notice(&mut self) -> Result<Vec<u8>,String> {
         let body=self.flow.accept_notice().map_err(|e|e.to_string())?;

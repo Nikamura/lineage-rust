@@ -5,6 +5,7 @@ pub const USER_OFFSET: usize = 0x5e;
 pub const USER_LEN: usize = 14;
 pub const PASSWORD_OFFSET: usize = 0x6c;
 pub const PASSWORD_LEN: usize = 16;
+const RETURN_OFFSET: usize = 0x10;
 const EXPONENT: u32 = 0x10001;
 
 pub fn unscramble_modulus(n: &mut [u8; BLOCK_LEN]) {
@@ -30,6 +31,14 @@ pub fn credentials_block(user: &[u8], password: &[u8]) -> Option<[u8; BLOCK_LEN]
     block[USER_OFFSET..USER_OFFSET + user.len()].copy_from_slice(user);
     block[PASSWORD_OFFSET..PASSWORD_OFFSET + password.len()].copy_from_slice(password);
     Some(block)
+}
+
+/// Marks a login that the client makes by itself after a lost connection, with the play key of the lost session. The
+/// login server then throws nobody out but that session. The original client leaves these bytes at 0.
+pub fn mark_return(block: &mut [u8; BLOCK_LEN], lost: [u32; 2]) {
+    block[RETURN_OFFSET..RETURN_OFFSET + 4].copy_from_slice(b"BACK");
+    block[RETURN_OFFSET + 4..RETURN_OFFSET + 8].copy_from_slice(&lost[0].to_le_bytes());
+    block[RETURN_OFFSET + 8..RETURN_OFFSET + 12].copy_from_slice(&lost[1].to_le_bytes());
 }
 
 pub fn encrypt_no_padding(modulus: &[u8], block: &[u8]) -> Option<Vec<u8>> {
@@ -119,6 +128,16 @@ mod tests {
         let full = credentials_block(&[b'u'; 14], &[b'p'; 16]).unwrap();
         assert_eq!(&full[0x5e..0x6c], &[b'u'; 14]);
         assert_eq!(&full[0x6c..0x7c], &[b'p'; 16]);
+    }
+
+    #[test]
+    fn a_return_is_marked_where_the_login_server_looks() {
+        let plain = credentials_block(b"tilda", b"secret").unwrap();
+        assert!(plain[..USER_OFFSET].iter().all(|byte| *byte == 0));
+        let mut block = plain;
+        mark_return(&mut block, [0x04030201, 0x08070605]);
+        assert_eq!(&block[0x10..0x1c], b"BACK\x01\x02\x03\x04\x05\x06\x07\x08");
+        assert_eq!(block[0x1c..], plain[0x1c..]);
     }
 
     #[test]

@@ -62,8 +62,6 @@ const EDGE: u64 = 2;
 const DEFERRED_LIMIT: u64 = 64 << 20;
 /// How soon those who wait for the network notice that it is back.
 const NOTICE: Duration = Duration::from_millis(250);
-/// After so many answers that are too short the file on the server must be shorter than the list says.
-const SHORT_ANSWERS: u32 = 5;
 
 #[derive(Clone)]
 enum Origin {
@@ -219,10 +217,10 @@ async fn read_blob_async(blob: &web_sys::Blob, start: u64, end: u64) -> Result<V
 }
 
 /// Asks until the server has answered. A lost connection only delays the piece, so whoever waits for it goes on afterwards.
-/// An error is final.
+/// An error is final. So is a server that keeps answering with one.
 async fn download(remote: &Remote, start: u64, end: u64) -> Result<Vec<u8>, String> {
     let mut pause = line::FIRST_PAUSE;
-    let mut short = 0;
+    let mut answers = line::Answers::default();
     loop {
         while let Some(wait) = LINE.with(|line| line.borrow_mut().wait(Instant::now())) {
             sleep(wait.min(NOTICE)).await;
@@ -230,10 +228,8 @@ async fn download(remote: &Remote, start: u64, end: u64) -> Result<Vec<u8>, Stri
         let answer = match download_once(remote, start, end).await {
             Err(Failure::Passing) => None,
             Err(Failure::Final(reason)) => Some(Err(reason)),
-            Err(Failure::Short(reason)) => {
-                short += 1;
-                (short >= SHORT_ANSWERS).then_some(Err(reason))
-            }
+            Err(Failure::Short(reason)) => answers.short().then_some(Err(reason)),
+            Err(Failure::Status(reason)) => answers.failed().then_some(Err(reason)),
             Ok(bytes) => Some(Ok(bytes)),
         };
         if let Some(answer) = answer {
@@ -251,6 +247,8 @@ enum Failure {
     Passing,
     /// The browser can hand over the first part of an answer that was cut off as if it were all of it.
     Short(String),
+    /// An answer that may be another one next time.
+    Status(String),
     Final(String),
 }
 
@@ -265,10 +263,8 @@ async fn download_once(remote: &Remote, start: u64, end: u64) -> Result<Vec<u8>,
     let response: web_sys::Response = wasm_bindgen_futures::JsFuture::from(scope.fetch_with_str_and_init(&remote.url, &init)).await.map_err(|_| Failure::Passing)?.unchecked_into();
     let status = response.status();
     if status != 206 {
-        if line::may_pass(status) {
-            return Err(Failure::Passing);
-        }
-        return Err(Failure::Final(format!("failed to download {} (HTTP {status})", remote.url)));
+        let reason = format!("failed to download {} (HTTP {status})", remote.url);
+        return Err(if line::may_pass(status) { Failure::Status(reason) } else { Failure::Final(reason) });
     }
     let buffer = wasm_bindgen_futures::JsFuture::from(response.array_buffer().map_err(refused)?).await.map_err(|_| Failure::Passing)?;
     let bytes = whole(&buffer, start, end).map_err(Failure::Short)?;
@@ -353,7 +349,7 @@ fn fetch_range(remote: &Remote, start: u64, end: u64) -> io::Result<Vec<u8>> {
     request.open_with_async("GET", &remote.url, false).map_err(js_error)?;
     request.set_response_type(web_sys::XmlHttpRequestResponseType::Arraybuffer);
     request.set_request_header("Range", &format!("bytes={start}-{end}")).map_err(js_error)?;
-    request.send().map_err(js_error)?;
+    request.send().map_err(|_| io::ErrorKind::ConnectionAborted)?;
     let status = request.status().map_err(js_error)?;
     let body = request.response().map_err(js_error)?;
     let bytes = js_sys::Uint8Array::new(&body).to_vec();
@@ -362,6 +358,9 @@ fn fetch_range(remote: &Remote, start: u64, end: u64) -> io::Result<Vec<u8>> {
         206 if bytes.len() == expected => Ok(bytes),
         200 if bytes.len() as u64 == remote.size => Ok(bytes[start as usize..=end as usize].to_vec()),
         404 | 403 => Err(io::ErrorKind::NotFound.into()),
+        // Cut short, or a server in trouble: `l2-catalog` reads the package again later.
+        200 | 206 => Err(io::ErrorKind::ConnectionAborted.into()),
+        _ if line::may_pass(status) => Err(io::ErrorKind::ConnectionAborted.into()),
         _ => Err(io::Error::other(format!("failed to download {} (HTTP {status}, {} bytes)", remote.url, bytes.len()))),
     }
 }

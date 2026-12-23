@@ -1,4 +1,4 @@
-//! What the browser version starts with on a computer.
+//! What the browser version starts with.
 
 use crate::ui_option_config::{ConfigEdit, edit_ini};
 use killer_ui::ini::parse_ini;
@@ -33,9 +33,63 @@ pub fn for_a_computer(text: &str) -> Option<String> {
     Some(edit_ini(text, &edits))
 }
 
+/// Says in the player's option file that `with_sound` has been through it.
+const SOUND_MARK: (&str, &str) = ("Audio", "StartsWithSound");
+const SHIPPED_VOLUMES: [(&str, f32); 4] = [("SoundVolume", 0.0), ("MusicVolume", 0.005), ("WavVoiceVolume", 0.0), ("OggVoiceVolume", 0.0)];
+
+/// The option file with the sound on, effects at half and music at 30%, or nothing if that has been done before.
+///
+/// The game folder it came from was muted, with the `SHIPPED_VOLUMES`, and every copy a browser saved has inherited that.
+/// Whoever has any other value has made a choice, which stays.
+pub fn with_sound(text: &str) -> Option<String> {
+    let ini = parse_ini(text);
+    if ini.get(SOUND_MARK.0, SOUND_MARK.1).is_some() {
+        return None;
+    }
+    let shipped = |(key, shipped)| ini.get("Audio", key).and_then(|volume| volume.trim().parse::<f32>().ok()) == Some(shipped);
+    let mut edits = vec![ConfigEdit::boolean(SOUND_MARK.0, SOUND_MARK.1, 1)];
+    if ini.bool("Audio", "AudioMuteOn") == Some(true) && SHIPPED_VOLUMES.into_iter().all(shipped) {
+        edits.push(ConfigEdit::boolean("Audio", "AudioMuteOn", 0));
+        edits.push(ConfigEdit::new("Audio", "SoundVolume", "0.500000"));
+        edits.push(ConfigEdit::new("Audio", "MusicVolume", "0.300000"));
+    }
+    Some(edit_ini(text, &edits))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const MUTED: &str = "[Audio]\r\nSoundVolume=0.000000\r\nMusicVolume=0.005000\r\nWavVoiceVolume=0.000000\r\nOggVoiceVolume=0.000000\r\nAudioMuteOn=True\r\n\r\n[Video]\r\nGamma=1.0\r\n";
+
+    fn audio(text: &str) -> (Option<bool>, Option<String>, Option<String>) {
+        let ini = parse_ini(text);
+        (ini.bool("Audio", "AudioMuteOn"), ini.get("Audio", "SoundVolume").map(str::to_owned), ini.get("Audio", "MusicVolume").map(str::to_owned))
+    }
+
+    #[test]
+    fn everybody_starts_with_sound_once() {
+        let on = with_sound(MUTED).unwrap();
+        assert_eq!(audio(&on), (Some(false), Some("0.500000".into()), Some("0.300000".into())));
+        assert_eq!(parse_ini(&on).get("Video", "Gamma"), Some("1.0"));
+        assert_eq!(with_sound(&on), None);
+        let muted_again = edit_ini(&on, &[ConfigEdit::boolean("Audio", "AudioMuteOn", 1), ConfigEdit::new("Audio", "SoundVolume", "0.000000"), ConfigEdit::new("Audio", "MusicVolume", "0.000000")]);
+        assert_eq!(with_sound(&muted_again), None, "a later choice stays");
+    }
+
+    #[test]
+    fn volumes_a_player_has_set_stay() {
+        for (from, to) in [("AudioMuteOn=True", "AudioMuteOn=False"), ("SoundVolume=0.000000", "SoundVolume=0.200000"), ("SoundVolume=0.000000", "SoundVolume=0.010000"), ("MusicVolume=0.005000", "MusicVolume=0.800000"), ("MusicVolume=0.005000", "MusicVolume=0.000000"), ("MusicVolume=0.005000", "MusicVolume=0.010000"), ("OggVoiceVolume=0.000000", "OggVoiceVolume=0.400000")] {
+            let own = MUTED.replace(from, to);
+            assert_eq!(audio(&with_sound(&own).unwrap()), audio(&own), "{to}");
+        }
+    }
+
+    #[test]
+    fn sharp_textures_and_sound_leave_each_other_alone() {
+        let both = with_sound(&for_a_computer(SHIPPED).unwrap()).unwrap();
+        assert_eq!((for_a_computer(&both), with_sound(&both)), (None, None));
+    }
 
     const SHIPPED: &str = "[Video]\r\nTextureDetail=0\r\nRenderDeco=True\r\nPawnShadow=True\r\nIsKeepMinFrameRate=True\r\n\r\n[Game]\r\nMyName=True\r\n\r\n[ClippingRange]\r\nTerrain=4.000000\r\nPawn=1.000000\r\n";
 
