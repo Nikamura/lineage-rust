@@ -264,6 +264,23 @@ pub enum NetCommand {
     CardAnswer(i32),
 }
 
+impl NetCommand {
+    /// Whether it moves the player, or tells the server where they are: nothing to send while there is no ground.
+    pub fn tells_place(&self) -> bool {
+        matches!(
+            self,
+            Self::MoveTo { .. }
+                | Self::Validate { .. }
+                | Self::CannotMoveAnymore { .. }
+                | Self::GetOnVehicle { .. }
+                | Self::GetOffVehicle { .. }
+                | Self::MoveToInVehicle { .. }
+                | Self::ValidateInVehicle { .. }
+                | Self::CannotMoveAnymoreInVehicle { .. }
+        )
+    }
+}
+
 pub fn encode_for(chronicle: l2_dat::Chronicle, command: &NetCommand) -> Option<Vec<u8>> {
     if chronicle == l2_dat::Chronicle::Interlude
         && let NetCommand::MoveTo { target, origin } = command
@@ -1126,6 +1143,21 @@ mod tests {
             assert_eq!(encode_for(HighFive, &command), None);
             assert_eq!(encode(&command), None);
         }
+    }
+
+    #[test]
+    fn what_boards_or_moves_tells_the_place_but_the_answer_to_a_teleport_does_not() {
+        for command in [
+            NetCommand::MoveTo { target: [0; 3], origin: [0; 3] },
+            NetCommand::Validate { position: [0; 3], heading: 0 },
+            NetCommand::GetOnVehicle { vehicle_id: 1, position: [0; 3] },
+            NetCommand::GetOffVehicle { vehicle_id: 1, position: [0; 3] },
+            NetCommand::MoveToInVehicle { vehicle_id: 1, local_target: [0; 3], local_origin: [0; 3] },
+            NetCommand::ValidateInVehicle { vehicle_id: 1, position: [0; 3], heading: 0 },
+        ] {
+            assert!(command.tells_place(), "{command:?}");
+        }
+        assert!(!NetCommand::Appearing.tells_place());
     }
 
     #[test]

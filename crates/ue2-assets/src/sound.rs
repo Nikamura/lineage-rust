@@ -31,12 +31,12 @@ mod tests {
     use super::*;
 
     #[test]
-    #[ignore = "on Linux, needs a client with file names in C4's upper and lower case (Nikamura/l2c6-cn#88)"]
+    #[ignore]
     fn usound_10503b50_reads_every_sound_in_both_interface_packages() {
         let root = std::path::PathBuf::from(std::env::var("KILLER_CLIENT_DIR").unwrap());
         let mut total = 0;
         for name in ["ItemSound", "InterfaceSound"] {
-            let path = root.join("sounds").join(format!("{name}.uax"));
+            let path = killer_platform::client_path(&root, &format!("sounds/{name}.uax"));
             let bytes = l2_crypto::decrypt_owned(std::fs::read(&path).unwrap(), &path).unwrap();
             let package = Package::parse(&bytes).unwrap();
             let mut count = 0;

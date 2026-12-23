@@ -1,5 +1,6 @@
 use crate::chunks::{Chunks, Piece};
 use crate::line::{self, Line};
+use crate::lost_reads;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::{self, Read, Seek, SeekFrom};
@@ -37,12 +38,57 @@ thread_local! {
     static WANTED: RefCell<Vec<(Origin, u64)>> = const { RefCell::new(Vec::new()) };
     static PENDING: RefCell<HashSet<Piece>> = RefCell::new(HashSet::new());
     /// The pieces that asking again won't bring, and why.
-    static BROKEN: RefCell<HashMap<Piece, String>> = RefCell::new(HashMap::new());
+    static BROKEN: RefCell<HashMap<Piece, Broken>> = RefCell::new(HashMap::new());
+    /// Files that a read which holds up everything else has given up. The next such read of them asks only once.
+    static REFUSED: RefCell<HashSet<Rc<str>>> = RefCell::new(HashSet::new());
+    /// Downloads that the server keeps refusing at this moment, and who hears when that begins and ends.
+    static REFUSING: Cell<u32> = const { Cell::new(0) };
+    static REFUSAL_REPORT: RefCell<Option<js_sys::Function>> = const { RefCell::new(None) };
     static LINE: RefCell<Line> = const { RefCell::new(Line::new()) };
     static MISSING: RefCell<Vec<Piece>> = const { RefCell::new(Vec::new()) };
     static TROUBLE: RefCell<line::Trouble> = RefCell::default();
     /// How long a read that holds up everything else waits for a lost connection. `None` means until it is back.
     static PATIENCE: Cell<Option<Duration>> = const { Cell::new(Some(DRAWING_PATIENCE)) };
+}
+
+/// How long a piece counts as refused before somebody may ask for it again.
+const REFUSED_PAUSE: Duration = Duration::from_secs(10);
+
+#[derive(Clone)]
+enum Broken {
+    Final(String),
+    /// The server has it but won't send it. Somebody may ask again from then on.
+    Refused(Instant),
+}
+
+/// From now on `report` is called with `true` when the server keeps refusing a file, and with `false` once it no longer does.
+pub fn report_refusals(report: js_sys::Function) {
+    REFUSAL_REPORT.set(Some(report));
+}
+
+fn tell_refusal(on: bool) {
+    let report = REFUSAL_REPORT.with_borrow(Clone::clone);
+    if let Some(report) = report {
+        let _ = report.call1(&wasm_bindgen::JsValue::NULL, &on.into());
+    }
+}
+
+/// Lives as long as a download is being refused.
+struct Refusing;
+
+impl Refusing {
+    fn new() -> Self {
+        REFUSING.set(REFUSING.get() + 1);
+        if REFUSING.get() == 1 { tell_refusal(true); }
+        Self
+    }
+}
+
+impl Drop for Refusing {
+    fn drop(&mut self) {
+        REFUSING.set(REFUSING.get() - 1);
+        if REFUSING.get() == 0 { tell_refusal(false); }
+    }
 }
 
 /// While the engine waits it draws nothing and notices nothing, so at some point it has to give up.
@@ -120,8 +166,14 @@ fn read_cached(origin: &Origin, position: u64, buffer: &mut [u8]) -> io::Result<
     let mut missing = false;
     for index in first..=last {
         let key = (id.clone(), index);
-        if let Some(reason) = BROKEN.with(|broken| broken.borrow().get(&key).cloned()) {
-            return Err(io::Error::other(reason));
+        match BROKEN.with(|broken| broken.borrow().get(&key).cloned()) {
+            Some(Broken::Final(reason)) => return Err(io::Error::other(reason)),
+            Some(Broken::Refused(again)) if Instant::now() < again => {
+                lost_reads::note();
+                return Err(io::ErrorKind::ConnectionAborted.into());
+            }
+            Some(Broken::Refused(_)) => { BROKEN.with(|broken| broken.borrow_mut().remove(&key)); }
+            None => {}
         }
         if CHUNKS.with(|chunks| chunks.borrow().contains(&key)) {
             continue;
@@ -197,7 +249,7 @@ pub fn dispatch() {
             let start = first * CHUNK;
             let end = ((last + 1) * CHUNK).min(origin.size());
             let result = match &origin {
-                Origin::Blob(blob, _) => read_blob_async(blob, start, end).await,
+                Origin::Blob(blob, _) => read_blob_async(blob, start, end).await.map_err(Broken::Final),
                 Origin::Remote(remote) => download(remote, start, end).await,
             };
             let id = origin.id();
@@ -211,7 +263,7 @@ pub fn dispatch() {
                         if from < to {
                             CHUNKS.with(|chunks| chunks.borrow_mut().insert(key, Rc::new(bytes[from..to].to_vec())));
                         } else {
-                            BROKEN.with(|broken| broken.borrow_mut().insert(key, "read past the end of the file".into()));
+                            BROKEN.with(|broken| broken.borrow_mut().insert(key, Broken::Final("read past the end of the file".into())));
                         }
                     }
                     Err(reason) => {
@@ -233,8 +285,9 @@ async fn read_blob_async(blob: &web_sys::Blob, start: u64, end: u64) -> Result<V
 }
 
 /// Asks until the server has answered. A lost connection only delays the piece, so whoever waits for it goes on afterwards.
-/// An error is final. So is a server that keeps answering with one.
-async fn download(remote: &Remote, start: u64, end: u64) -> Result<Vec<u8>, String> {
+/// An error is final. A server that keeps answering with one that may pass is asked again only after a while.
+async fn download(remote: &Remote, start: u64, end: u64) -> Result<Vec<u8>, Broken> {
+    let mut refusing = None;
     let mut pause = line::FIRST_PAUSE;
     let mut answers = line::Answers::default();
     loop {
@@ -243,9 +296,13 @@ async fn download(remote: &Remote, start: u64, end: u64) -> Result<Vec<u8>, Stri
         }
         let answer = match download_once(remote, start, end).await {
             Err(Failure::Passing) => None,
-            Err(Failure::Final(reason)) => Some(Err(reason)),
-            Err(Failure::Short(reason)) => answers.short().then_some(Err(reason)),
-            Err(Failure::Status(reason)) => answers.failed().then_some(Err(reason)),
+            Err(Failure::Final(reason)) => Some(Err(Broken::Final(reason))),
+            Err(Failure::Short(reason)) => answers.short().then_some(Err(Broken::Final(reason))),
+            Err(Failure::Status) => {
+                let enough = answers.failed();
+                if answers.refused() { refusing.get_or_insert_with(Refusing::new); }
+                enough.then(|| Err(Broken::Refused(Instant::now() + REFUSED_PAUSE)))
+            }
             Ok(bytes) => Some(Ok(bytes)),
         };
         if let Some(answer) = answer {
@@ -264,7 +321,7 @@ enum Failure {
     /// The browser can hand over the first part of an answer that was cut off as if it were all of it.
     Short(String),
     /// An answer that may be another one next time.
-    Status(String),
+    Status,
     Final(String),
 }
 
@@ -279,8 +336,7 @@ async fn download_once(remote: &Remote, start: u64, end: u64) -> Result<Vec<u8>,
     let response: web_sys::Response = wasm_bindgen_futures::JsFuture::from(scope.fetch_with_str_and_init(&remote.url, &init)).await.map_err(|_| Failure::Passing)?.unchecked_into();
     let status = response.status();
     if status != 206 {
-        let reason = format!("failed to download {} (HTTP {status})", remote.url);
-        return Err(if line::may_pass(status) { Failure::Status(reason) } else { Failure::Final(reason) });
+        return Err(if line::may_pass(status) { Failure::Status } else { Failure::Final(format!("failed to download {} (HTTP {status})", remote.url)) });
     }
     let buffer = wasm_bindgen_futures::JsFuture::from(response.array_buffer().map_err(refused)?).await.map_err(|_| Failure::Passing)?;
     let bytes = whole(&buffer, start, end).map_err(Failure::Short)?;
@@ -373,20 +429,34 @@ fn fetch_patiently(remote: &Remote, start: u64, end: u64) -> io::Result<Vec<u8>>
     let started = Instant::now();
     let mut pause = line::FIRST_PAUSE;
     let mut answers = line::Answers::default();
+    let mut refusing = None;
     loop {
         let enough = match fetch_range(remote, start, end) {
             Ok(bytes) => {
                 TROUBLE.with(|trouble| trouble.borrow_mut().answered());
+                REFUSED.with(|refused| refused.borrow_mut().remove(&remote.url));
                 return Ok(bytes);
             }
             Err(Refusal::Final(reason)) => return Err(reason),
             Err(Refusal::Passing) => PATIENCE.get().is_some() && TROUBLE.with(|trouble| trouble.borrow().lasts()),
-            Err(Refusal::Short) => answers.short(),
-            Err(Refusal::Status) => answers.failed() || TROUBLE.with(|trouble| trouble.borrow().lasts()),
+            Err(Refusal::Short) => {
+                if answers.short() {
+                    TROUBLE.with(|trouble| trouble.borrow_mut().cut_short());
+                    return Err(io::ErrorKind::UnexpectedEof.into());
+                }
+                false
+            }
+            Err(Refusal::Status) => {
+                let enough = answers.failed();
+                if answers.refused() { refusing.get_or_insert_with(Refusing::new); }
+                enough || TROUBLE.with(|trouble| trouble.borrow().lasts()) || (PATIENCE.get().is_some() && REFUSED.with(|refused| refused.borrow().contains(&remote.url)))
+            }
         };
         // `l2-catalog` reads the package again later.
         if enough || PATIENCE.get().is_some_and(|patience| started.elapsed() + pause > patience) {
             TROUBLE.with(|trouble| trouble.borrow_mut().gave_up());
+            REFUSED.with(|refused| refused.borrow_mut().insert(remote.url.clone()));
+            lost_reads::note();
             return Err(io::ErrorKind::ConnectionAborted.into());
         }
         block(pause);

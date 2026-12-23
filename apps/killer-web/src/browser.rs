@@ -1,4 +1,5 @@
 use glam::Vec3;
+use killer_platform::lost_reads;
 use killer_assets::cache::{SourceStamp, decode};
 use killer_assets::textures::{TextureData, TextureSource};
 use killer_assets::weather::Weather;
@@ -76,6 +77,7 @@ pub struct WebClient {
     loading_stats: String,
     background_loading: bool,
     pending_world: Option<(String,Vec3,i32)>,
+    world_refused: bool,
     loading_world: Option<crate::stage::Staged<Result<crate::world_load::World,String>>>,
     tile_worker: bool,
     /// Another feed is on its way: the last picture stays until the first position in it arrives.
@@ -232,6 +234,9 @@ impl WebClient {
         self.table_cache.clear();
         Ok(())
     }
+
+    /// Why the player's map can't be shown, once.
+    pub fn map_failure(&mut self) -> Option<String> { self.runtime.as_mut().filter(|runtime| runtime.online)?.map_failure.take() }
 
     pub fn preferences(&self) -> String { killer_platform::hud_preferences() }
 
@@ -480,7 +485,8 @@ impl WebClient {
                 }
                 if teleported && !runtime.world.teleport_announce {runtime.teleported();}
                 if entering && matches!(event,killer_world::session::SessionEvent::UserInfo(_)) {
-                    if let Some(me)=&runtime.world.me {
+                    if runtime.world.still {runtime.place_owed=true;}
+                    else if let Some(me)=&runtime.world.me {
                         self.network.command(killer_world::NetCommand::Validate {position:me.position.to_array().map(|v|v as i32),heading:me.heading}).map_err(error)?;
                     }
                     self.network.command(killer_world::NetCommand::Appearing).map_err(error)?;
@@ -635,7 +641,7 @@ impl WebClient {
         Ok(Self { renderer, adapter, surface, config, depth, environment: Environment::default(),timeenv:None,
             free_camera: FreeCamera { position: Vec3::new(81000.0,146000.0,-2200.0), yaw: direction.y.atan2(direction.x), pitch: direction.z.asin() },
             movement: Movement::default(),
-            touch_input: Default::default(), runtime: None, lobby:None, lobby_ui, boot_lobby:crate::lobby::Lobby::new(Default::default()), lobby_ui_enabled:true, paste_refused:false, lobby_shift:false, lobby_actions:Vec::new(), table_cache:Default::default(), audio_enabled:false, parked_audio:None, entry_events:Default::default(), loading_stats:String::new(), background_loading:false, pending_world:None,loading_world:None,tile_worker:false, recast:false, loading_art:false, progress:None, pending_events:Vec::new(), render_ms:0.0,hud_ms:0.0,render_frames:0,scale: scale.max(0.1), click: Default::default(), ui_drag: false, right_pressed_at: None,
+            touch_input: Default::default(), runtime: None, lobby:None, lobby_ui, boot_lobby:crate::lobby::Lobby::new(Default::default()), lobby_ui_enabled:true, paste_refused:false, lobby_shift:false, lobby_actions:Vec::new(), table_cache:Default::default(), audio_enabled:false, parked_audio:None, entry_events:Default::default(), loading_stats:String::new(), background_loading:false, pending_world:None,loading_world:None,world_refused:false,tile_worker:false, recast:false, loading_art:false, progress:None, pending_events:Vec::new(), render_ms:0.0,hud_ms:0.0,render_frames:0,scale: scale.max(0.1), click: Default::default(), ui_drag: false, right_pressed_at: None,
             show_interface:false,direct:false,network: Default::default(),returning:None,login:None,unjudged:0,in_use:0,
             validate: Default::default(),
             camera: Camera { eye: Vec3::new(81000.0,146000.0,-2200.0), target: Vec3::new(83400.0,148000.0,-3400.0),
@@ -758,22 +764,30 @@ impl WebClient {
     pub fn finish_world(&mut self, scene: Option<web_sys::Blob>, trace: Option<web_sys::Blob>) -> Result<String,JsValue> {
         self.begin_world(scene,trace)?;
         let work=self.loading_world.take().ok_or_else(|| error("no pending load"))?;
-        let world=work.finish(&mut self.renderer).map_err(error)?;
-        self.arrive(world)
+        let (lost,all)=(lost_reads::count(),lost_reads::count_all());
+        let world=work.finish(&mut self.renderer);
+        if lost_reads::count()!=lost || (world.is_err() && lost_reads::count_all()!=all) {return Err(self.refuse_world());}
+        self.arrive(world.map_err(error)?)
     }
 
     /// Starts to bring the player into the world. `step_world` goes on with it.
     pub fn begin_world(&mut self, scene: Option<web_sys::Blob>, trace: Option<web_sys::Blob>) -> Result<(),JsValue> {
         let (tile,spawn,heading) = self.pending_world.clone().ok_or_else(|| error("no pending load"))?;
+        self.world_refused=false;
         let order=self.world_order(&tile,Some((spawn,heading)),scene.zip(trace));
         self.loading_world=Some(crate::world_load::load(order));
         Ok(())
     }
 
+    /// Whether the world could not be loaded only because the server refuses some of the files for now. It may be loaded again.
+    pub fn world_refused(&self) -> bool {self.world_refused}
+
     /// Goes on for about so many milliseconds. Returns what `finish_world` does once the player is there.
     pub fn step_world(&mut self, milliseconds: u32) -> Result<Option<String>,JsValue> {
         let work=self.loading_world.as_mut().ok_or_else(|| error("no pending load"))?;
-        let std::task::Poll::Ready(world)=work.advance(&mut self.renderer,killer_platform::time::Duration::from_millis(milliseconds.into())) else {return Ok(None);};
+        let step=work.advance(&mut self.renderer,killer_platform::time::Duration::from_millis(milliseconds.into()));
+        if work.lost() || (work.refused() && matches!(step,std::task::Poll::Ready(Err(_)))) {return Err(self.refuse_world());}
+        let std::task::Poll::Ready(world)=step else {return Ok(None);};
         self.loading_world=None;
         self.arrive(world.map_err(error)?).map(Some)
     }
@@ -790,7 +804,9 @@ impl WebClient {
         if let Some(runtime)=&mut self.runtime {runtime.tile_prepared(id,Ok((scene,trace)),&mut self.renderer);}
     }
 
-    pub fn tile_failed(&mut self,id: u32,reason: String) {
+    /// `refused` says that the server only refuses some of the files for now.
+    pub fn tile_failed(&mut self,id: u32,reason: String,refused: bool) {
+        let reason=if refused {lost_reads::REFUSED.into()} else {reason};
         if let Some(runtime)=&mut self.runtime {runtime.tile_prepared(id,Err(reason),&mut self.renderer);}
     }
 
@@ -822,6 +838,13 @@ impl WebClient {
             page:crate::runtime::Page {format:self.config.format,size:(self.config.width,self.config.height),scale:self.scale,spawn,crowd:self.demo_crowd,layout:self.touch_input.layout},
             report:Box::new(move |stage: &str, ms: f64| if let Some(callback) = &progress { let _ = callback.call2(&JsValue::NULL, &JsValue::from_str(&format!("world-{stage}")), &JsValue::from_f64(ms)); }),
         }
+    }
+
+    /// A world with holes isn't shown.
+    fn refuse_world(&mut self) -> JsValue {
+        self.loading_world=None;
+        self.world_refused=true;
+        error(lost_reads::REFUSED)
     }
 
     fn arrive(&mut self, world: crate::world_load::World) -> Result<String, JsValue> {
@@ -1033,7 +1056,7 @@ impl WebClient {
             if runtime.online && runtime.world.me.is_some() {
                 for command in commands {self.network.command(command).map_err(error)?;}
             }
-            if runtime.online && let Some(me)=&runtime.world.me && self.validate.poll(dt,crate::pace::moved(runtime.carried_to,Some(me.position))) {
+            if runtime.online && !runtime.world.still && let Some(me)=&runtime.world.me && self.validate.poll(dt,crate::pace::moved(runtime.carried_to,Some(me.position))) {
                 self.network.command(crate::ferries::validate_command(&runtime.world,me.position.to_array().map(|v|v as i32),me.heading)).map_err(error)?;
             }
         }

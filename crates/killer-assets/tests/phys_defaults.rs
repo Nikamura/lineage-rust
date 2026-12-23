@@ -77,10 +77,10 @@ fn ledge_names_in_script_text() {
 }
 
 #[test]
-#[ignore = "on Linux, needs a client with file names in C4's upper and lower case (Nikamura/l2c6-cn#88)"]
+#[ignore]
 fn ledge_context() {
     let root = PathBuf::from(std::env::var_os("KILLER_CLIENT_DIR").expect("KILLER_CLIENT_DIR"));
-    let path = root.join("system/engine.u");
+    let path = killer_platform::client_path(&root, "system/engine.u");
     let raw = std::fs::read(&path).unwrap();
     let file = l2_crypto::decrypt(&raw, &path).unwrap().into_owned();
     for needle in ["bCanWalkOffLedges", "bAvoidLedges", "bStopAtLedges"] {
@@ -192,7 +192,7 @@ fn find_step_sound_table() {
 }
 
 #[test]
-#[ignore = "on Linux, needs a client with file names in C4's upper and lower case (Nikamura/l2c6-cn#88)"]
+#[ignore]
 fn every_player_and_npc_pawn_ignores_and_is_ignored_in_collision() {
     use std::collections::{BTreeMap, HashMap};
     let root = PathBuf::from(std::env::var_os("KILLER_CLIENT_DIR").expect("KILLER_CLIENT_DIR"));
@@ -207,7 +207,7 @@ fn every_player_and_npc_pawn_ignores_and_is_ignored_in_collision() {
         let Ok(raw) = std::fs::read(&path) else { continue };
         let Ok(file) = l2_crypto::decrypt(&raw, &path).map(|c| c.into_owned()) else { continue };
         let Ok(package) = Package::parse(&file) else { continue };
-        let name_of_file = path.file_name().unwrap().to_string_lossy().to_string();
+        let name_of_file = path.file_name().unwrap().to_string_lossy().to_lowercase();
         for needle in wanted {
             let count = file.windows(needle.len()).filter(|w| *w == needle.as_bytes()).count();
             if count > 0 { text.insert((name_of_file.clone(), needle), count); }
@@ -256,5 +256,6 @@ fn every_player_and_npc_pawn_ignores_and_is_ignored_in_collision() {
             lineage_pawns += 1;
         }
     }
-    assert_eq!(lineage_pawns, 16 + 192 + 524 + 138 + 10);
+    // C4 has the first number, Interlude the second.
+    assert!([16 + 192 + 524 + 138 + 10, 957].contains(&lineage_pawns), "{lineage_pawns}");
 }

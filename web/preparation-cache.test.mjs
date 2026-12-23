@@ -46,14 +46,15 @@ test('replacement terminates the old worker and rejects stale completion',async(
         postMessage(data){this.data=data;}
         terminate(){this.terminated=true;}
     };
-    const statuses=[],profiles=[];
-    const preparation=new Preparation(files,'1',text=>statuses.push(text),profile=>profiles.push(profile));
+    const statuses=[],profiles=[],refusals=[];
+    const preparation=new Preparation(files,'1',text=>statuses.push(text),profile=>profiles.push(profile),false,null,on=>refusals.push(on));
     const first=preparation.run('a','{}');
     const cancelled=assert.rejects(first,{name:'AbortError'});
     const second=preparation.run('b','{}');
-    workers[0].onmessage({data:{type:'status',text:'old'}});
+    workers[0].onmessage({data:{type:'status',text:'old',refused:false}});
     workers[0].onmessage({data:{type:'profile',phase:'old'}});
     workers[1].onmessage({data:{type:'status',text:'current'}});
+    workers[1].onmessage({data:{type:'status',text:'refused',refused:true}});
     workers[1].onmessage({data:{type:'profile',phase:'scene'}});
     workers[0].onmessage({data:{type:'prepared',scene:'old'}});
     workers[1].onmessage({data:{type:'prepared',scene:'new'}});
@@ -62,7 +63,8 @@ test('replacement terminates the old worker and rejects stale completion',async(
     assert.equal(workers[0].terminated,true);
     assert.equal(workers[1].terminated,true);
     assert.equal(preparation.worker,null);
-    assert.deepEqual(statuses,['current']);
+    assert.deepEqual(statuses,['current','refused']);
+    assert.deepEqual(refusals,[true]);
     assert.deepEqual(profiles,[{type:'profile',phase:'scene'}]);
 });
 

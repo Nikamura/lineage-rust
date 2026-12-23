@@ -43,12 +43,13 @@ export async function discardUnpublished(root,exclusive,build) {
 }
 
 export class Preparation {
-    constructor(files,version,report=()=>{},profile=()=>{},trusted=false,module=null) {
+    constructor(files,version,report=()=>{},profile=()=>{},trusted=false,module=null,refused=()=>{}) {
         this.files=files;
         this.trusted=trusted;
         this.module=module;
         this.version=version;
         this.report=report;
+        this.refused=refused;
         this.profile=profile;
         this.worker=null;
         this.reject=null;
@@ -78,10 +79,10 @@ export class Preparation {
             };
             worker.onmessage=({data})=>{
                 if (this.worker!==worker) return;
-                if (data.type==='status') this.report(data.text);
+                if (data.type==='status') {this.report(data.text);if (data.refused!==undefined) this.refused(data.refused);}
                 else if (data.type==='profile') this.profile(data);
                 else if (data.type==='prepared') {for (const path of data.paths || []) this.paths.add(path);finish(null,data);}
-                else if (data.type==='error') finish(new Error(data.text));
+                else if (data.type==='error') finish(Object.assign(new Error(data.text),{refused:Boolean(data.refused)}));
             };
             worker.onerror=event=>{event.preventDefault();finish(new Error(event.message || 'Preparation worker failed'));};
             worker.postMessage({files:this.files,settings,tile,trusted:this.trusted,module:this.module,neighbour,fresh});

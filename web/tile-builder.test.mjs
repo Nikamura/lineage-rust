@@ -44,7 +44,16 @@ test('the engine hears what went wrong, so that it can build the tile itself',as
     builder.poll();
     runs[0].reject(new Error('out of memory'));
     await turn();
-    assert.deepEqual(answers,[['failed',1,'out of memory']]);
+    assert.deepEqual(answers,[['failed',1,'out of memory',false]]);
+});
+
+test('the engine hears that a tile may be tried again when the server only refuses its files for now',async()=>{
+    const {orders,answers,runs,builder}=setup();
+    orders.push(order(1,'22_21'));
+    builder.poll();
+    runs[0].reject(Object.assign(new Error('refused'),{refused:true}));
+    await turn();
+    assert.deepEqual(answers,[['failed',1,'refused',true]]);
 });
 
 test('a new order takes the place of the one before',async()=>{

@@ -1515,11 +1515,12 @@ impl Catalog {
         Some(node)
     }
 
-    fn class_defaults(&mut self, class: &str) -> std::sync::Arc<Vec<ClassDefault>> {
+    pub(crate) fn class_defaults(&mut self, class: &str) -> std::sync::Arc<Vec<ClassDefault>> {
         let key = class.to_ascii_lowercase();
         if let Some(cached) = self.class_defaults.get(&key) {
             return cached.clone();
         }
+        let lost = killer_platform::lost_reads::count_all();
         let mut chain: Vec<ClassDefault> = Vec::new();
         let mut next = Some(class.to_owned());
         let mut hops = 0;
@@ -1554,6 +1555,10 @@ impl Catalog {
             };
         }
         let chain = std::sync::Arc::new(chain);
+        // Not for keeps when the server refused some of it.
+        if killer_platform::lost_reads::count_all() != lost {
+            return chain;
+        }
         if let Some(attempt) = &mut self.attempt {
             attempt.class_defaults.push(key.clone());
         }
@@ -1775,11 +1780,11 @@ mod tests {
     use super::*;
 
     #[test]
-    #[ignore = "on Linux, needs a client with file names in C4's upper and lower case (Nikamura/l2c6-cn#88)"]
+    #[ignore]
     fn class_defaults_of_the_engine_modifiers_are_read_from_engine_u() {
         let root = std::path::PathBuf::from(std::env::var_os("KILLER_CLIENT_DIR").expect("KILLER_CLIENT_DIR"));
         let mut catalog = Catalog::open(&root);
-        catalog.register_package("Engine", &root.join("system").join("engine.u"));
+        catalog.register_package("Engine", &killer_platform::client_path(&root, "system/engine.u"));
         let value =
             |defaults: &[ClassDefault], name: &str| defaults.iter().find(|d| d.name == name).and_then(|d| d.float);
         let oscillator = catalog.class_defaults("TexOscillator");
@@ -1799,11 +1804,11 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "on Linux, needs a client with file names in C4's upper and lower case (Nikamura/l2c6-cn#88)"]
+    #[ignore]
     fn the_triggered_oscillator_of_flameset_a_keeps_its_class_defaults_and_overrides() {
         let root = std::path::PathBuf::from(std::env::var_os("KILLER_CLIENT_DIR").expect("KILLER_CLIENT_DIR"));
         let mut catalog = Catalog::open(&root);
-        catalog.register_package("Engine", &root.join("system").join("engine.u"));
+        catalog.register_package("Engine", &killer_platform::client_path(&root, "system/engine.u"));
         let node = catalog.node("fx_e_t.Flameset_a.FX_E_under_pan03").unwrap();
         assert_eq!(node.class, "texoscillatortriggered");
         assert_eq!(node.trigger, Trigger { stop_after: 0.05, triggered_time: 0.0, reverse: false });

@@ -10,7 +10,7 @@ const source = readFileSync(new URL('./worker.js', import.meta.url), 'utf8').rep
 function worker() {
     const messages = [];
     const state = {disconnects:0,closed:0,inputs:0};
-    const context = vm.createContext({postMessage:message=>messages.push(message),console:{error(){},warn(){}},WebAssembly,state,performance:{now:()=>0},FramePacer,TileBuilder,enterWorld,requestAnimationFrame:callback=>{state.nextFrame=callback;}});
+    const context = vm.createContext({clearTimeout(){},postMessage:message=>messages.push(message),console:{error(){},warn(){}},WebAssembly,state,performance:{now:()=>0},FramePacer,TileBuilder,enterWorld,requestAnimationFrame:callback=>{state.nextFrame=callback;}});
     vm.runInContext(source+`\nclient={lobby_error(text){state.lobbyError=text;},disconnect(){state.disconnects++;},pointer(){state.inputs++;},compiling(){return false;},can_return(){return false;}};socket={close(){state.closed++;}};`,context);
     return {messages,state,run:code=>vm.runInContext(code,context)};
 }
@@ -125,6 +125,125 @@ test('cache failure keeps the original load path available',async()=>{
     assert.equal(state.original,true);
     assert.equal(messages.some(message=>message.type==='warning'),true);
     assert.equal(messages.some(message=>message.type==='entered'),true);
+});
+
+// The server refuses game files twice before it sends them.
+const refusing=`
+    state.waits=[];
+    state.now=0;Date.now=()=>state.now;state.ends=[];
+    var clearTimeout=id=>{if (id!==undefined && id===refusedEnd) refusedEnd=undefined;};
+    var setTimeout=(task,delay)=>{if (delay>60000) {state.ends.push({task,delay});return state.ends.length;}
+        state.waits.push(delay);if (state.leave) disconnected(new Error('closed'));Promise.resolve().then(task);};
+    client.settings=()=>"{}";
+    client.loading_stats=()=>"{}";
+    state.runs=0;state.steps=0;
+    const refuse=()=>Object.assign(new Error('refused'),{refused:true});
+`;
+
+test('a world whose files the server refuses to the preparation waits behind the loading screen',async()=>{
+    const {state,messages,run}=worker();
+    await run(refusing+`
+        client.begin_world=()=>{};client.step_world=()=>'{"entered":true}';
+        client.finish_world=()=>{throw new Error('the original files are refused as well');};
+        preparation={run:()=>++state.runs<3?Promise.reject(refuse()):Promise.resolve({scene:'s',trace:'t'}),cancel(){}};
+        loadWorld("23_24");
+    `);
+    assert.equal(state.runs,3);
+    assert.deepEqual(Array.from(state.waits.slice(0,2)),[5000,5000]);
+    assert.equal(messages.filter(message=>message.type==='status' && /can't send a game file/.test(message.text)).length,2);
+    assert.equal(messages.some(message=>message.type==='warning' || message.type==='disconnected'),false);
+    assert.equal(messages.some(message=>message.type==='entered'),true);
+});
+
+test('a world with holes is not entered but installed again, from the same preparation',async()=>{
+    const {state,messages,run}=worker();
+    await run(refusing+`
+        state.refused=false;
+        client.world_refused=()=>state.refused;
+        client.begin_world=()=>{state.refused=false;};
+        client.step_world=()=>{if (++state.steps<3) {state.refused=true;throw 'refused';}return '{"entered":true}';};
+        preparation={run:()=>{state.runs++;return Promise.resolve({scene:'s',trace:'t',hit:true});},cancel(){}};
+        loadWorld("23_24");
+    `);
+    assert.equal(state.steps,3);
+    assert.equal(state.runs,1);
+    assert.equal(messages.some(message=>message.type==='entered'),true);
+    assert.equal(messages.some(message=>message.type==='disconnected'),false);
+});
+
+test('waiting for a refused file ends some minutes after the first refusal, even in an attempt that never ends',async()=>{
+    const {state,messages,run}=worker();
+    await run(refusing+`
+        client.finish_world=()=>{state.original=true;};
+        preparation={run:()=>{state.runs++;state.now+=60000;return state.runs<3?Promise.reject(refuse()):new Promise((resolve,reject)=>{preparation.reject=reject;});},
+            cancel(){preparation.reject?.(new Error('cancelled'));}};
+        void loadWorld("23_24");
+    `);
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(state.runs,3);
+    assert.equal(messages.some(message=>message.type==='disconnected'),false);
+    assert.equal(state.ends.at(-1).delay,4*60000,'counted from the first refusal');
+    state.ends.at(-1).task();
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(state.runs,3);
+    assert.equal(state.original,undefined);
+    assert.equal(messages.filter(message=>message.type==='disconnected').length,1);
+    assert.equal(messages.some(message=>message.type==='warning'),false);
+    assert.match(messages.at(-1).text,/Log in again to retry/);
+    assert.match(state.lobbyError,/Log in again to retry/);
+    assert.equal(run('refusedEnd'),undefined);
+    run('pendingBytes=8*1024*1024;');
+    assert.throws(()=>run('keepForLater(new ArrayBuffer(1))'),/queue exceeded/);
+    assert.throws(()=>run('refusedSince=1;keepForLater(new ArrayBuffer(1))'),/Log in again to retry/);
+});
+
+test('the time for a refused file starts with the first refusal and stops once the file or the world is there',async()=>{
+    const {state,messages,run}=worker();
+    await run(refusing+`
+        client.begin_world=()=>{};client.step_world=()=>'{"entered":true}';
+        preparation={run:()=>new Promise(resolve=>{state.resolve=resolve;}),cancel(){}};
+        void loadWorld("23_24");
+        refused(true);state.now+=60000;refused(false);
+    `);
+    assert.equal(state.ends.length,1);
+    assert.equal(run('refusedEnd'),undefined);
+    run('refused(true)');
+    assert.equal(state.ends.at(-1).delay,4*60000);
+    state.resolve({scene:'s',trace:'t'});
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(messages.some(message=>message.type==='entered'),true);
+    assert.equal(run('refusedEnd'),undefined);
+    assert.equal(run('refusedSince'),null);
+    run('refused(true)');
+    assert.equal(state.ends.length,2,'a neighbouring tile that is refused later ends nothing');
+});
+
+test('a map that can never be shown leads back to the login screen with the reason',()=>{
+    const {state,messages,run}=worker();
+    run(`
+        client.frame=()=>{};client.settings_revision=()=>0;client.game_cursor_request=()=>'0';client.audio_commands=()=>[];
+        client.preferences=()=>'';client.saved_login=()=>'';client.frame_limit=()=>0;client.lobby_actions=()=>'[]';
+        client.map_failure=()=>{const reason=state.reason;state.reason=undefined;return reason;};
+        beginFrames('');state.nextFrame(1000);
+    `);
+    assert.equal(messages.some(message=>message.type==='disconnected'),false);
+    state.reason="This map can't be loaded: gone";
+    state.nextFrame(2000);
+    assert.equal(messages.find(message=>message.type==='disconnected').text,"This map can't be loaded: gone");
+    assert.equal(state.lobbyError,"This map can't be loaded: gone");
+    assert.equal(run('failed'),false);
+});
+
+test('waiting for a refused file ends with the connection',async()=>{
+    const {state,messages,run}=worker();
+    await run(refusing+`
+        state.leave=true;
+        preparation={run:()=>{state.runs++;return Promise.reject(refuse());},cancel(){}};
+        loadWorld("23_24");
+    `);
+    assert.equal(state.runs,1);
+    assert.equal(messages.filter(message=>message.type==='disconnected').length,1);
+    assert.equal(messages.some(message=>message.type==='entered'),false);
 });
 
 test('lobby transport sends native packets and closes only after logout is queued',()=>{

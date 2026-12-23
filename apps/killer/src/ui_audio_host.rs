@@ -267,6 +267,9 @@ mod tests {
     #[test]
     #[ignore]
     fn interface_sound_10476e70_loads_the_client_wave_and_uses_squared_sound_volume() {
+        if !crate::ui_audio::device_answers() {
+            return;
+        }
         let root = std::path::PathBuf::from(std::env::var_os("KILLER_CLIENT_DIR").unwrap());
         let mut client = killer_assets::client::Client::open(&root).unwrap();
         let option = parse_ini("[Audio]
@@ -297,6 +300,9 @@ SoundVolume=0.5
     #[test]
     #[ignore = "needs the C4 client: checks that client's rows"]
     fn every_system_message_second_sound_resolves_to_a_wave_and_plays_as_wav_voice() {
+        if !crate::ui_audio::device_answers() {
+            return;
+        }
         let root = std::path::PathBuf::from(std::env::var_os("KILLER_CLIENT_DIR").unwrap());
         let mut client = killer_assets::client::Client::open(&root).unwrap();
         let tables = client.tables().unwrap();
@@ -334,6 +340,9 @@ WavVoiceVolume=0.5
     #[test]
     #[ignore = "needs the C4 client: checks its lobby music"]
     fn client_lobby_music_plays_on_the_real_device_through_the_console_states() {
+        if !crate::ui_audio::device_answers() {
+            return;
+        }
         let root = std::path::PathBuf::from(std::env::var_os("KILLER_CLIENT_DIR").expect("KILLER_CLIENT_DIR"));
         let mut client = killer_assets::client::Client::open(&root).unwrap();
         let read = |client: &mut killer_assets::client::Client, name: &str| parse_ini(&client.read_system_text(name).unwrap());
