@@ -64,6 +64,8 @@ const inParts=(size,fetcher)=>async(url,options)=>{
 const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 const LONGEST_PAUSE=30000;
 const ATTEMPTS=8;
+// The browser can hand over a cut answer as if it were complete. After so many the file must have another size on the server.
+const WRONG_SIZES=3;
 
 // Without a connection fetch throws a TypeError. One lost halfway makes the cache throw a NetworkError. A missing file or a
 // full disk would fail again.
@@ -100,13 +102,13 @@ export async function upgrade(files,{cache,urgent=new Set(),first=[],fetcher=bac
 
     async function download([name,entry]) {
         const ask=urgent.has(relative(name)) && entry.size>PART?inParts(entry.size,fetcher):fetcher;
-        for (let failures=0;failures<ATTEMPTS;) {
+        for (let failures=0,wrongSizes=0;failures<ATTEMPTS;) {
             await gate.passed();
             const {signal}=gate;
             try {return await fetchBlob(entry,cache,(url,options)=>ask(url,{...options,signal}));}
             catch (error) {
                 if (signal.aborted) continue;
-                if (!mayPass(error)) return null;
+                if (error?.wrongSize?++wrongSizes>=WRONG_SIZES:!mayPass(error)) return null;
                 await wait(Math.min(LONGEST_PAUSE,pause*2**failures++));
             }
         }

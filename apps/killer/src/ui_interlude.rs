@@ -215,7 +215,7 @@ pub struct GenericWindow {
 }
 
 pub const EVENT_RAID_RECORD: i32 = 120;
-/// Sent until ExGetBossRecord is read; it still lets the guide window list every raid boss.
+/// Sent until the server's answer comes; it lets the guide window list every raid boss.
 pub const EMPTY_RAID_RECORD: &str = "RaidRank=0 SeasonPoint=0 Count=0";
 
 pub const DRAWER_SLIDE_SECONDS: f32 = 0.2;

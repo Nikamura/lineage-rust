@@ -2342,6 +2342,7 @@ impl GameUi {
                 }
             }
             if raid_record {
+                self.keys.send(killer_world::NetCommand::BossRecord);
                 interlude.script_event(crate::ui_interlude::EVENT_RAID_RECORD, crate::ui_interlude::EMPTY_RAID_RECORD);
             }
         }
@@ -2514,6 +2515,7 @@ impl GameUi {
                 return;
             }
             ScriptRequest::RaidRecord => {
+                self.keys.send(NetCommand::BossRecord);
                 if let Some(interlude) = self.interlude.as_mut() {
                     interlude.script_event(crate::ui_interlude::EVENT_RAID_RECORD, crate::ui_interlude::EMPTY_RAID_RECORD);
                 }
@@ -2553,6 +2555,9 @@ impl GameUi {
     pub fn world_event(&mut self, event: &killer_world::WorldEvent, world: &World) {
         self.keys.messenger.me_name = world.me.as_ref().map(|me| me.name.clone()).unwrap_or_default();
         self.keys.messenger.world_event(event, world, &mut self.desktop, &self.small);
+        if let (killer_world::WorldEvent::BossRecord(record), Some(interlude)) = (event, self.interlude.as_mut()) {
+            interlude.script_event(crate::ui_interlude::EVENT_RAID_RECORD, &crate::interlude_script::events::raid_record_param(record));
+        }
         if let killer_world::WorldEvent::ShowBoard(board) = event {
             self.show_board(board.as_ref().map(|board| (board.links.as_slice(), board.html.as_str())));
         }
@@ -4546,10 +4551,6 @@ impl GameUi {
             return;
         }
         for c in killer_ui::text_edit::pasted_chars(text.trim_end_matches(['\r', '\n'])) {
-            let line = &self.chat.input;
-            if self.chat_holds_keyboard() && line.selection().is_none() && line.text.chars().count() >= killer_ui::chat::MAX_PASTED_LINE {
-                return;
-            }
             self.key(InputKey::Char(c));
         }
     }
@@ -4631,6 +4632,16 @@ impl GameUi {
     /// A dialog still comes first: it appears over everything and has to be answered.
     fn chat_holds_keyboard(&self) -> bool {
         self.chat.focused && self.dialog.is_none()
+    }
+
+    /// The on-screen keyboard replaces a character of the chat line. `false` when the chat does not have the keyboard.
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    pub fn chat_take_back(&mut self) -> bool {
+        let chat = self.chat_holds_keyboard();
+        if chat {
+            self.chat.input.take_back();
+        }
+        chat
     }
 
     pub fn key(&mut self, key: InputKey) -> KeyAction {
@@ -6158,6 +6169,7 @@ pub(crate) mod tests {
             fishing: 0,
             mount: None,
             vehicle: None,
+            rest: None,
             chair: None,
             rotation: None,
         }
@@ -7789,7 +7801,7 @@ pub(crate) mod tests {
         ui.paste("pasted words\n");
         assert_eq!(ui.chat.input.text, "abpasted words");
         ui.paste(&"x".repeat(500));
-        assert_eq!(ui.chat.input.text.chars().count(), killer_ui::chat::MAX_PASTED_LINE);
+        assert_eq!(ui.chat.input.text.chars().count(), killer_ui::chat::MAX_MESSAGE);
         ui.chat.input.click(0, true);
         ui.paste("Sold: ");
         assert!(ui.chat.input.text.starts_with("Sold: "));

@@ -182,3 +182,16 @@ test('when one part of a big file fails, the others stop before it is asked for 
     assert.equal(sent.size,size);
     assert.equal(running.size,0);
 });
+
+test('a cut answer that looks complete is asked for again, but not without end',async()=>{
+    const asked=[],sent=[];
+    const cut=async url=>{
+        asked.push(url.split('/').pop());
+        return new Response(url.endsWith('once.utx') && asked.filter(name=>name==='once.utx').length>1?'1234':'12');
+    };
+    const cache=memoryCache();
+    await upgrade([remote('Textures/once.utx',4),remote('Textures/shorter.utx',4)],{cache,fetcher:cut,pause:1,send:name=>sent.push(name)});
+    assert.deepEqual(sent,['Textures/once.utx']);
+    assert.deepEqual(asked.sort(),['once.utx','once.utx','shorter.utx','shorter.utx','shorter.utx']);
+    assert.equal(await cache.match('https://cdn.test/Textures/shorter.utx?v=ab12'),undefined);
+});

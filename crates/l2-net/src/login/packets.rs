@@ -176,8 +176,11 @@ pub fn read_game_guard_auth(body: &[u8]) -> Result<i32> {
     r.read_d()
 }
 
-pub fn request_auth_login_modern(modulus: &[u8; 128], user: &[u8], password: &[u8], session_id: i32) -> Option<Vec<u8>> {
+pub fn request_auth_login_modern(modulus: &[u8; 128], user: &[u8], password: &[u8], session_id: i32, lost: Option<[u32; 2]>) -> Option<Vec<u8>> {
     let mut block = super::rsa::credentials_block(user, password)?;
+    if let Some(lost) = lost {
+        super::rsa::mark_return(&mut block, lost);
+    }
     let sealed = super::rsa::encrypt_no_padding(modulus, &block);
     block.fill(0);
     let mut w = Writer::new();

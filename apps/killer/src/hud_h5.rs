@@ -1695,7 +1695,13 @@ impl H5Hud {
                 let typed = self.chat.input.key(InputKey::Enter)?;
                 self.chat.focused = false;
                 let message = killer_ui::chat::chat_message(&typed, self.chat.tab)?;
-                Some(HudAction::Say { text: message.text, kind: message.kind, target: message.target })
+                // this interface sends a command as a line, too
+                let text = killer_ui::chat::cut_message(&message.text).to_owned();
+                Some(HudAction::Say { text, kind: message.kind, target: message.target })
+            }
+            InputKey::Char(c) => {
+                self.chat.input.chat_char(c, false);
+                None
             }
             other => {
                 self.chat.input.key(other);
@@ -1832,6 +1838,20 @@ mod tests {
         };
         let order: Vec<&str> = abnormal_entries(&view).iter().map(|entry| entry.icon.unwrap()).collect();
         assert_eq!(order, ["b", "d", "e", "s"]);
+    }
+
+    /// Commands are typed without a limit, and this interface sends them as chat.
+    #[test]
+    fn a_long_command_is_sent_as_far_as_the_server_takes_it() {
+        let fonts = l2_dat::xdat::FontTable { head: 0, default_name: String::new(), default_color: 0, fonts: Vec::new() };
+        let mut hud = H5Hud::new(Interface { shortcut_sets: Vec::new(), windows: Vec::new(), layouts: Vec::new(), fonts, palette: Vec::new(), trailer: [0; 5] });
+        hud.chat.focused = true;
+        for c in "/loc xx ".chars().chain(std::iter::repeat_n('\u{1f600}', 100)) {
+            hud.input(InputKey::Char(c));
+        }
+        let Some(HudAction::Say { text, .. }) = hud.input(InputKey::Enter) else { panic!() };
+        assert!(text.starts_with("/loc xx \u{1f600}"), "{text}");
+        assert_eq!(text.encode_utf16().count(), 104, "half a character is not sent");
     }
 
     fn glyph_font() -> BitmapFont {

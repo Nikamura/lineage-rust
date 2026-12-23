@@ -11,7 +11,7 @@ function worker() {
     const messages = [];
     const state = {disconnects:0,closed:0,inputs:0};
     const context = vm.createContext({postMessage:message=>messages.push(message),console:{error(){},warn(){}},WebAssembly,state,performance:{now:()=>0},FramePacer,TileBuilder,enterWorld,requestAnimationFrame:callback=>{state.nextFrame=callback;}});
-    vm.runInContext(source+`\nclient={lobby_error(text){state.lobbyError=text;},disconnect(){state.disconnects++;},pointer(){state.inputs++;},compiling(){return false;}};socket={close(){state.closed++;}};`,context);
+    vm.runInContext(source+`\nclient={lobby_error(text){state.lobbyError=text;},disconnect(){state.disconnects++;},pointer(){state.inputs++;},compiling(){return false;},can_return(){return false;}};socket={close(){state.closed++;}};`,context);
     return {messages,state,run:code=>vm.runInContext(code,context)};
 }
 
@@ -373,4 +373,197 @@ test('the character screen counts as loading while it waits for files',()=>{
     const {messages,run}=worker();
     run('globalThis.waits=true;client.waits_for_files=()=>waits;reportLoading();choosing=true;reportLoading();waits=false;reportLoading();waits=true;reportLoading();disconnected(new Error("gone"));reportLoading();');
     assert.deepEqual(messages.filter(message=>message.type==='gameLoading').map(message=>message.value),[true,false,true,false]);
+});
+
+// A player in the world whose server the test takes down. `tick()` lets the time pass until the worker's next step.
+function playing() {
+    const context=worker();
+    context.run(`
+        state.now=1e6;state.calls=[];state.timers=[];
+        Date.now=()=>state.now;state.chance=0;Math.random=()=>state.chance;
+        var setTimeout=(task,delay)=>state.timers.push({task,delay});
+        var clearTimeout=id=>{if (id) state.timers[id-1]=null;};
+        var WebSocket=class {constructor(url){this.url=url;this.readyState=1;this.bufferedAmount=0;state.calls.push('open '+url);state.socket=this;}send(){}close(){}};
+        WebSocket.OPEN=1;
+        gateway='wss://x/gw';
+        Object.assign(client,{
+            can_return:()=>state.saved,
+            overhear:bytes=>{if (bytes[0]===0x7e) state.saved=false;},
+            prepare_return:()=>{state.calls.push('prepare');},
+            return_login:()=>{state.calls.push('login');},
+            login_receive:()=>state.answer(),
+            game_receive:()=>state.answer(),
+            game_start:()=>[],outgoing:()=>'[]',
+        });
+        state.saved=true;state.packet=new ArrayBuffer(2);
+        connect(true);
+        state.calls.length=0;
+    `);
+    const {state}=context;
+    return {...context,
+        tick() {
+            const index=state.timers.findIndex(Boolean),timer=state.timers[index];
+            if (!timer) return null;
+            state.timers[index]=null;
+            state.now+=timer.delay;
+            timer.task();
+            return timer.delay/1000;
+        },
+        hear(answer) {state.answer=()=>{if (answer instanceof Error) throw answer;return JSON.stringify(answer);};state.socket.onmessage({data:state.packet});},
+        types:()=>context.messages.map(message=>message.type),
+    };
+}
+
+test('after a restart the client logs in again until the server is open, and enters',()=>{
+    const {state,messages,tick,hear,run,types}=playing();
+    hear({closing:true});
+    assert.deepEqual(messages.map(({type,announced})=>[type,announced]),[['returning',true]]);
+    const waits=[tick()];
+    state.socket.onerror();
+    waits.push(tick());
+    hear({notYet:true});
+    waits.push(tick());
+    assert.deepEqual(waits,[10,10,15]);
+    assert.deepEqual([...state.calls],['prepare','login','open wss://x/gw/login','prepare','login','open wss://x/gw/login','prepare','login','open wss://x/gw/login']);
+    hear({connectGame:true});
+    assert.equal(state.calls.at(-1),'open wss://x/gw/game');
+    hear({entered:true});
+    assert.equal(types().at(-1),'entered');
+    assert.equal(run('returning'),null);
+    assert.equal(tick(),null,'nothing is left to do');
+    assert.equal(state.disconnects,0);
+});
+
+test('a login refused on the way back is never tried again',()=>{
+    const {state,tick,hear,types}=playing();
+    state.socket.onclose();
+    tick();
+    hear(new Error('login refused (credentials): incorrect password'));
+    assert.equal(state.lobbyError,'login refused (credentials): incorrect password');
+    assert.equal(types().at(-1),'disconnected');
+    assert.equal(tick(),null);
+    assert.equal(state.calls.filter(call=>call==='login').length,1);
+});
+
+test('once sent away, a lost connection leads to the login screen',()=>{
+    const {state,tick,types}=playing();
+    state.saved=false;
+    state.socket.onclose();
+    assert.deepEqual(types(),['disconnected']);
+    assert.equal(tick(),null);
+});
+
+test('a server that stays silent is asked again, and not for longer than a quarter of an hour',()=>{
+    const {state,tick,types}=playing();
+    const start=state.now;
+    state.socket.onclose();
+    let steps=0;
+    while (tick()!==null) assert.ok(++steps<200);
+    assert.equal(types().at(-1),'disconnected');
+    const minutes=(state.now-start)/60000;
+    assert.ok(minutes>=15 && minutes<17,`${minutes}`);
+});
+
+test('a player who is thrown out right after each return is left at the login screen',()=>{
+    const {state,tick,hear,types}=playing();
+    for (let i=0;i<3;i++) {
+        state.socket.onclose();
+        assert.equal(types().at(-1),'returning');
+        tick();
+        hear({connectGame:true});
+        hear({entered:true});
+    }
+    state.socket.onclose();
+    assert.equal(types().at(-1),'disconnected');
+});
+
+test('a tab that slept past the quarter of an hour does not log in when it wakes',()=>{
+    const {state,tick,types}=playing();
+    state.socket.onclose();
+    state.now+=60*60*1000;
+    tick();
+    assert.equal(types().at(-1),'disconnected');
+    assert.equal(state.calls.includes('login'),false);
+});
+
+test('not everybody comes back in the same second',()=>{
+    const {state,tick}=playing();
+    state.chance=.9;
+    state.socket.onclose();
+    assert.equal(tick(),14.5);
+});
+
+test('a kick that waits behind the loading world counts before the way back starts',()=>{
+    for (const [opcode,type] of [[0x7e,'disconnected'],[0x26,'returning']]) {
+        const {state,run,types}=playing();
+        state.packet=new Uint8Array([opcode]).buffer;
+        run('loading=true;socket.onmessage({data:Object.setPrototypeOf(state.packet,ArrayBuffer.prototype)});');
+        state.socket.onclose();
+        assert.equal(types().at(-1),type);
+    }
+});
+
+test('the player can stop the way back and log in by hand',()=>{
+    const {state,run,tick,types}=playing();
+    state.socket.onclose();
+    run('onmessage({data:{type:"stopReturning"}});');
+    assert.equal(types().at(-1),'disconnected');
+    assert.equal(tick(),null);
+    assert.equal(state.calls.includes('login'),false);
+});
+
+test('everybody who gets the game files from us starts with sound, touch controls and viewers too',()=>{
+    const {state,run}=worker();
+    run(`
+        state.sound=[];
+        const begin=(name,data)=>{client.start_with_sound=()=>{state.sound.push(name);};startingSound(data);};
+        begin('hosted',{trusted:true});
+        begin('streaming',{trusted:true,streaming:true});
+        begin('own folder',{trusted:false});
+    `);
+    assert.deepEqual(Array.from(state.sound),['hosted','streaming']);
+});
+
+test('a connection lost while the world loads in steps drops the half of it and goes the way back',async()=>{
+    const {state,messages,run}=playing();
+    const pictures=[];
+    globalThis.requestAnimationFrame=callback=>{pictures.push(callback);};
+    try {
+        const task=run(`
+            state.saved=true;state.steps=0;
+            tiles={cancel(){state.calls.push('tile cancelled');},poll(){}};
+            client.settings=()=>'{}';
+            client.begin_world=()=>{};
+            client.step_world=()=>{state.steps++;};
+            preparation={run:()=>Promise.resolve({scene:'scene',trace:'trace',hit:true}),cancel(){}};
+            loadWorld('23_24');
+        `);
+        await new Promise(resolve=>setImmediate(resolve));
+        assert.equal(state.steps,1);
+        run('state.calls.length=0;lost(new Error("Connection closed"));');
+        assert.deepEqual(Array.from(state.calls),['tile cancelled','prepare']);
+        pictures.shift()();
+        await task;
+        assert.equal(state.steps,1);
+        assert.equal(run('loading'),false);
+        assert.equal(messages.at(-1).type,'returning');
+        assert.equal(messages.some(message=>['entered','disconnected'].includes(message.type)),false);
+    } finally {delete globalThis.requestAnimationFrame;}
+});
+
+test('a connection lost while the map is prepared ends the preparation',async()=>{
+    const {state,messages,run}=playing();
+    const task=run(`
+        state.saved=true;
+        client.settings=()=>'{}';
+        client.begin_world=()=>{state.begun=true;};
+        client.finish_world=()=>{state.begun=true;};
+        preparation={run:()=>new Promise((resolve,reject)=>{state.reject=reject;}),cancel(){state.reject?.(new Error('Preparation cancelled'));}};
+        loadWorld('23_24');
+    `);
+    run('lost(new Error("Connection closed"));');
+    await task;
+    assert.equal(state.begun,undefined);
+    assert.equal(messages.at(-1).type,'returning');
+    assert.equal(messages.some(message=>message.type==='warning'),false);
 });

@@ -96,6 +96,30 @@ pub fn chat_message(typed: &str, tab: usize) -> Option<ChatMessage> {
     }
 }
 
+/// How much of [`MAX_MESSAGE`] a typed line uses. Commands are not sent as chat and use nothing.
+pub fn message_units(line: &str, old_chat: bool) -> usize {
+    if crate::chat_line::is_command(line) {
+        return 0;
+    }
+    // the old chat sends a line for everybody with its prefix
+    let text = match chat_message(line, 0) {
+        Some(message) if !(old_chat && message.kind == 0) => message.text,
+        Some(_) => line.to_string(),
+        None => return 0,
+    };
+    text.encode_utf16().count()
+}
+
+/// The part of `text` that the server accepts as one message.
+pub fn cut_message(text: &str) -> &str {
+    let mut units = 0;
+    let end = text.char_indices().find(|(_, c)| {
+        units += c.len_utf16();
+        units > MAX_MESSAGE
+    });
+    end.map_or(text, |(at, _)| &text[..at])
+}
+
 pub const CHAT_WIDTH: i32 = 348;
 pub const CHAT_LINE: i32 = 15;
 pub const CHAT_HEADER: i32 = 18;
@@ -319,14 +343,19 @@ pub struct TextInput {
     pub text: String,
     pub cursor: usize,
     pub anchor: Option<usize>,
+    /// Whether each character typed since the last other key was taken, or refused for want of room.
+    taken: Vec<bool>,
 }
 
 impl TextInput {
     pub fn new(text: &str) -> TextInput {
-        TextInput { text: text.to_string(), cursor: text.chars().count(), anchor: None }
+        TextInput { text: text.to_string(), cursor: text.chars().count(), ..TextInput::default() }
     }
 
     pub fn key(&mut self, key: InputKey) -> Option<String> {
+        if !matches!(key, InputKey::Char(_)) {
+            self.taken.clear();
+        }
         match key {
             InputKey::Char(c) if !c.is_control() => {
                 self.delete_selection();
@@ -392,6 +421,28 @@ impl TextInput {
         None
     }
 
+    /// Types a character into a chat line, unless the message would get too long for the server.
+    pub fn chat_char(&mut self, c: char, old_chat: bool) {
+        let mut typed = self.clone();
+        typed.key(InputKey::Char(c));
+        let units = message_units(&typed.text, old_chat);
+        let fits = units <= MAX_MESSAGE || units <= message_units(&self.text, old_chat);
+        if fits {
+            *self = typed;
+        }
+        self.taken.push(fits);
+    }
+
+    /// An on-screen keyboard takes back the last character it typed, to put another in its place. It does not know that a
+    /// full line refused that character, and then nothing goes.
+    pub fn take_back(&mut self) {
+        let mut taken = std::mem::take(&mut self.taken);
+        if taken.pop() != Some(false) {
+            self.key(InputKey::Backspace);
+        }
+        self.taken = taken;
+    }
+
     pub fn selection(&self) -> Option<(usize, usize)> {
         let len = self.text.chars().count();
         let (anchor, cursor) = (self.anchor?.min(len), self.cursor.min(len));
@@ -403,6 +454,7 @@ impl TextInput {
     }
 
     pub fn click(&mut self, at: usize, double: bool) {
+        self.taken.clear();
         let len = self.text.chars().count();
         self.cursor = at.min(len);
         self.anchor = None;
@@ -563,8 +615,9 @@ pub struct ChatView {
 }
 
 pub const LIST_CAPACITY: usize = 200;
-/// The server refuses a longer line and sends none of it. Typing may go past it, a paste is cut.
-pub const MAX_PASTED_LINE: usize = 105;
+/// The longest message the server accepts, in UTF-16 units. It refuses a longer one and sends none of it.
+/// The channel prefix and the name of a whisper are not part of the message.
+pub const MAX_MESSAGE: usize = 105;
 pub const MIN_HEIGHT: f32 = 187.0;
 pub const MAX_HEIGHT: f32 = 502.0;
 
@@ -786,6 +839,10 @@ impl ChatView {
                 if let Some(text) = self.tells.begin(None) {
                     self.input.insert_at_cursor(&text);
                 }
+                None
+            }
+            InputKey::Char(c) => {
+                self.input.chat_char(c, self.old_chat);
                 None
             }
             _ => self.input.key(key),
@@ -1156,6 +1213,34 @@ mod tests {
     }
 
     /// Sem prefixo, o canal é o da aba ativa — o `switch` sobre `+0x1d0` em `FUN_10058330`.
+    #[test]
+    fn a_composed_character_that_a_full_line_refused_takes_nothing_accepted_back() {
+        let full = "x".repeat(MAX_MESSAGE);
+        let mut input = TextInput::new(&full[1..]);
+        for c in ['x', 'a'] {
+            input.chat_char(c, false);
+        }
+        // `a` becomes `á`
+        input.take_back();
+        input.chat_char('á', false);
+        assert_eq!(input.text, full);
+        // and the word goes: the refused character first, then the one that was taken, then what was there before
+        for left in [MAX_MESSAGE, MAX_MESSAGE - 1, MAX_MESSAGE - 2] {
+            input.take_back();
+            assert_eq!(input.text.len(), left);
+        }
+        input.chat_char('a', false);
+        input.take_back();
+        input.chat_char('á', false);
+        assert!(input.text.ends_with("xá"));
+        // a Backspace of the player always deletes
+        for _ in 0..3 {
+            input.chat_char('b', false);
+        }
+        input.key(InputKey::Backspace);
+        assert_eq!(input.text, format!("{}á", "x".repeat(MAX_MESSAGE - 2)));
+    }
+
     #[test]
     fn resize_10054da0_quantizes_by_fifteen_and_keeps_the_native_limits() {
         let mut view = view();
@@ -1861,6 +1946,57 @@ mod tests {
         for kind in [11, 12, 13, 14, 15, 16, 19, 40] {
             assert!(!view.shows(&entry(kind, "a", "b")), "{kind}");
         }
+    }
+
+    #[test]
+    fn a_line_stops_at_the_longest_message_the_server_takes() {
+        let sent = |view: &mut ChatView, line: &str| {
+            line.chars().for_each(|c| { view.press(InputKey::Char(c)); });
+            let line = view.press(InputKey::Enter).unwrap();
+            let context = crate::chat_line::LineContext { tab: view.active_tab, old_chat: view.old_chat, builder_level: 0 };
+            let effects = crate::chat_line::process_line(&line, &context, &mut Default::default(), &mut Default::default(), &|_| None);
+            let [crate::chat_line::LineEffect::Chat { text, .. }] = &effects[..] else { panic!("{effects:?}") };
+            (line, text.clone())
+        };
+        for old_chat in [false, true] {
+            for prefix in ["", "!", "#", "\"bob ", "~"] {
+                let mut view = view();
+                view.old_chat = old_chat;
+                let (line, text) = sent(&mut view, &format!("{prefix}{}", "x".repeat(300)));
+                assert!(line.ends_with(&text), "{prefix} {old_chat}: nothing is cut after typing");
+                assert_eq!(text.len(), MAX_MESSAGE, "{prefix} {old_chat}");
+                // the server counts UTF-16 units
+                let (_, text) = sent(&mut view, &format!("{prefix}{}", "\u{1f600}".repeat(300)));
+                assert_eq!(text.encode_utf16().count() / 2, MAX_MESSAGE / 2, "{prefix} {old_chat}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_full_line_still_takes_a_prefix_a_whisper_name_and_a_replacement() {
+        let mut view = view();
+        let full = "x".repeat(MAX_MESSAGE);
+        view.input = TextInput::new(&full);
+        view.press(InputKey::Char('y'));
+        assert_eq!(view.input.text, full);
+        view.press(InputKey::Home);
+        view.press(InputKey::Char('!'));
+        assert_eq!(view.input.text, format!("!{full}"));
+        view.input = TextInput::new(&format!("\" {full}"));
+        view.input.cursor = 1;
+        "bob".chars().for_each(|c| { view.press(InputKey::Char(c)); });
+        assert_eq!(view.input.text, format!("\"bob {full}"));
+        view.input = TextInput::new(&full);
+        view.input.click(3, true);
+        view.press(InputKey::Char('y'));
+        assert_eq!(view.input.text, "y");
+    }
+
+    #[test]
+    fn a_command_is_not_chat_and_has_no_limit() {
+        let mut view = view();
+        format!("//announce {}", "x".repeat(300)).chars().for_each(|c| { view.press(InputKey::Char(c)); });
+        assert_eq!(view.input.text.len(), 311);
     }
 
     #[test]

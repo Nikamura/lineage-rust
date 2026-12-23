@@ -325,8 +325,9 @@ impl WalkState {
         self.swimming.insert(object_id);
     }
 
+    /// Everybody who may move or fall in this frame, also whoever a pending correction may start to move. A passenger has no ground below them that we know.
     pub fn snapshot(&self, world: &killer_world::World) -> Vec<(i32, Vec3)> {
-        world.me.iter().chain(world.entities.values().filter(|entity| entity.dest.is_some() || !self.grounded.contains(&entity.object_id) || self.swimming.contains(&entity.object_id))).map(|entity| (entity.object_id, entity.position)).collect()
+        world.me.iter().chain(world.entities.values().filter(|entity| entity.vehicle.is_none()).filter(|entity| entity.dest.is_some() || entity.rest.is_some() || !self.grounded.contains(&entity.object_id) || self.swimming.contains(&entity.object_id))).map(|entity| (entity.object_id, entity.position)).collect()
     }
 }
 
@@ -415,7 +416,8 @@ pub fn walk_entities(client: &mut Client, resources: &mut Resources, state: &mut
             continue;
         }
         let velocity = (entity.position - from).with_z(0.0) / dt;
-        if velocity.length() > MAX_PLANAR_SPEED {
+        // whoever was put somewhere has not walked there
+        if velocity.length() > MAX_PLANAR_SPEED || entity.rest.is_some_and(|rest| rest.put) {
             state.grounded.remove(&object_id);
             state.falling.remove(&object_id);
             continue;
@@ -651,6 +653,81 @@ mod tests {
         assert!(crossed >= 30, "{crossed} of 40 crossed the edge");
     }
 
+    /// The server says somebody stands on the far side of a wall in Giran. Lying or standing, they are stopped by the wall
+    /// and then put there, however little further it is: the wall must not catch them again in the same step.
+    #[test]
+    #[ignore]
+    fn a_correction_collides_and_ends_at_the_real_place_behind_a_wall() {
+        let root = std::path::PathBuf::from(std::env::var_os("KILLER_CLIENT_DIR").expect("KILLER_CLIENT_DIR"));
+        let mut client = Client::open(&root).unwrap();
+        let options = killer_assets::options::ClientOptions::load(&mut client).unwrap();
+        let level = client.load_level("22_22").unwrap().level;
+        let mut ground = crate::ground::GroundGrid::build(&killer_assets::scene::build_scene_with(&mut client, &level, &options, Default::default()));
+        let views = [View { name: "22_22".into(), level: Arc::new(level), poses: Default::default() }];
+        let mut resources = Resources::default();
+        let extent = Vec3::new(8.0, 8.0, 23.0);
+        let (mut near, mut far, mut against) = (0, 0, 0);
+        for i in 0..400 {
+            let from = Vec3::new(82000.0 + (i % 20) as f32 * 75.0, 147900.0 + (i / 20) as f32 * 75.0, -3440.0);
+            let mut someone = crate::characters::demo_entity(2, killer_world::EntityKind::Npc { npc_id: 1, rhand: 0, chest: 0, lhand: 0, attackable: false }, from, 0, 23.0);
+            (someone.collision_radius, someone.running, someone.run_speed) = (8.0, true, 120);
+            if !ground.place(&mut someone) {
+                continue;
+            }
+            let from = someone.position;
+            let off = [55.0, 150.0][i % 2];
+            let place = from + Vec3::X * off;
+            let wall = trace_spawned(&mut client, &mut resources, &views, TraceQuery { start: from, end: place, extent, flags: WORLD_FLAGS }, &[], &[]).unwrap();
+            let free = !killer_assets::collision::world::point_check(&mut client, &mut resources, &views, &[], place, extent).unwrap();
+            if wall.is_none_or(|wall| wall.hit.time > 0.6) || !free {
+                continue;
+            }
+            let lying = i % 4 < 2;
+            let mut world = killer_world::World::default();
+            let mut state = WalkState::default();
+            if lying {
+                // against the wall and long on the ground: the very first step has to collide
+                killer_world::movement::add_move_to(&mut someone, from, place);
+            }
+            world.entities.insert(2, someone);
+            for _ in 0..if lying { 45 } else { 0 } {
+                let before = state.snapshot(&world);
+                world.tick(1.0 / 30.0);
+                walk_entities(&mut client, &mut resources, &mut state, &mut world, Frame { before: &before, views: &views, spawned: &[], dt: 1.0 / 30.0, options: &options });
+            }
+            let someone = world.entities.get_mut(&2).unwrap();
+            let blocked = someone.blocked;
+            killer_world::movement::stop(someone);
+            someone.fake_dead = lying;
+            killer_world::movement::rest_at(someone, place);
+            let start = someone.position;
+            let touching = blocked && state.is_grounded(2);
+            against += usize::from(touching);
+            let mut first = true;
+            let mut put = false;
+            for _ in 0..240 {
+                let before = state.snapshot(&world);
+                let at = world.entities[&2].position;
+                world.tick(1.0 / 30.0);
+                put |= world.entities[&2].rest.is_some_and(|rest| rest.put);
+                let (_, error) = walk_entities(&mut client, &mut resources, &mut state, &mut world, Frame { before: &before, views: &views, spawned: &[], dt: 1.0 / 30.0, options: &options });
+                assert_eq!(error, None);
+                let step = killer_world::movement::planar_distance(at, world.entities[&2].position);
+                assert!(put || step < 10.0, "{step} in one step from {at}");
+                if std::mem::take(&mut first) && touching {
+                    assert!(world.entities[&2].position.x - start.x < 1.0, "{} into the wall", world.entities[&2].position.x - start.x);
+                }
+            }
+            let end = world.entities[&2].position;
+            assert!(killer_world::movement::planar_distance(end, place) <= 20.0, "{end} instead of {place}, put {put}");
+            if put {
+                *(if off < 60.0 { &mut near } else { &mut far }) += 1;
+            }
+        }
+        println!("{near} near and {far} far places behind a wall, {against} from against it");
+        assert!(near > 0 && far > 0 && against > 0);
+    }
+
     #[test]
     fn a_pawn_far_from_the_server_height_returns_to_the_floor_there() {
         let server = Vec3::new(0.0, 0.0, -3248.0);
@@ -682,6 +759,19 @@ mod tests {
         assert_eq!(state.swim.keys().copied().collect::<Vec<_>>(), [7]);
         assert_eq!(state.grounded.iter().copied().collect::<Vec<_>>(), [7]);
         assert_eq!(state.swimming.iter().copied().collect::<Vec<_>>(), [7]);
+    }
+
+    #[test]
+    fn whoever_stands_on_the_ground_is_swept_from_the_first_step_of_a_correction() {
+        let mut state = WalkState::default();
+        state.grounded.insert(7);
+        let mut world = killer_world::World::default();
+        let mut someone = crate::characters::demo_entity(7, killer_world::EntityKind::Npc { npc_id: 1, rhand: 0, chest: 0, lhand: 0, attackable: true }, Vec3::ZERO, 0, 20.0);
+        world.entities.insert(7, someone.clone());
+        assert_eq!(state.snapshot(&world), []);
+        killer_world::movement::rest_at(&mut someone, Vec3::X * 100.0);
+        world.entities.insert(7, someone);
+        assert_eq!(state.snapshot(&world), [(7, Vec3::ZERO)]);
     }
 
     use super::*;
