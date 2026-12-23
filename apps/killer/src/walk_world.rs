@@ -81,6 +81,28 @@ pub fn camera_hit(client: &mut Client, resources: &mut Resources, views: &[View]
     }))
 }
 
+/// The first solid thing between two places, and whether it is a ship. Fails when nobody can tell, also because the map is not there yet.
+pub fn floor_between(client: &mut Client, resources: &mut Resources, views: &[View], spawned: &[Spawned], from: Vec3, to: Vec3) -> Result<Option<crate::ferries::Floor>, String> {
+    let query = TraceQuery { start: from, end: to, extent: Vec3::ONE, flags: WORLD_FLAGS };
+    if let Some(selection) = trace_spawned(client, resources, views, query, &[], spawned)? {
+        return Ok(Some(crate::ferries::Floor { z: selection.hit.position.z - 1.0, vehicle: selection.vehicle }));
+    }
+    let tile = killer_assets::tiles::tile_name(from.x, from.y);
+    if views.iter().any(|view| view.name == tile) { Ok(None) } else { Err(format!("{tile} não carregado")) }
+}
+
+/// The ships whose deck is there to stand on.
+pub fn decks(views: &[View], spawned: &[Spawned]) -> std::collections::HashSet<i32> {
+    spawned.iter().filter(|piece| {
+        let [x, y, _] = piece.placement.location;
+        let tile = killer_assets::tiles::tile_name(x, y);
+        views.iter().any(|view| view.name == tile)
+    }).filter_map(|piece| piece.vehicle).collect()
+}
+
+/// A deck this far below somebody who falls catches them.
+const DECK_BELOW: f32 = 200.0;
+
 /// Server and client floors differ by less than this, except where the client lost the floor.
 pub const LOST_HEIGHT: f32 = 150.0;
 const RECOVER_ABOVE: f32 = 60.0;
@@ -114,7 +136,7 @@ pub fn controller_commands(world: &mut killer_world::World, calls: &[(i32, Contr
             ControllerCall::CannotMoveAnymore { location, from_hit_wall } => match base {
                 Some((vehicle_id, vehicle)) => commands.push(NetCommand::CannotMoveAnymoreInVehicle {
                     vehicle_id,
-                    position: packet_coords(killer_world::world::vehicle_local(&vehicle, location)),
+                    position: packet_coords(vehicle.local(location)),
                     heading,
                 }),
                 None if !from_hit_wall => commands.push(NetCommand::CannotMoveAnymore { position: packet_coords(location), heading }),
@@ -128,7 +150,7 @@ pub fn controller_commands(world: &mut killer_world::World, calls: &[(i32, Contr
                     (false, _) => commands.push(NetCommand::Validate { position: packet_coords(location), heading }),
                     (true, Some((vehicle_id, vehicle))) => commands.push(NetCommand::ValidateInVehicle {
                         vehicle_id,
-                        position: packet_coords(killer_world::world::vehicle_local(&vehicle, location)),
+                        position: packet_coords(vehicle.local(location)),
                         heading,
                     }),
                     (true, None) => {}
@@ -211,6 +233,11 @@ impl WalkPhysics {
         self.state.forget(object_id);
     }
 
+    pub fn floor(&mut self, views: &[View], spawned: &[Spawned], from: Vec3, to: Vec3) -> Result<Option<crate::ferries::Floor>, String> {
+        let Some(client) = self.client.as_mut().filter(|_| !self.disabled) else { return Err("sem física".into()) };
+        floor_between(client, &mut self.resources, views, spawned, from, to)
+    }
+
     pub fn foot_volumes(&self) -> &std::collections::HashMap<i32, FootVolume> {
         &self.state.foot
     }
@@ -284,6 +311,7 @@ pub struct WalkState {
     swimming: std::collections::HashSet<i32>,
     surfaced: std::collections::HashSet<i32>,
     pub calls: Vec<(i32, ControllerCall)>,
+    decks: std::collections::HashSet<i32>,
     rand: Option<crate::world_sound::CrtRand>,
     grass: Option<(std::sync::Weak<ue2_level::Level>, bool, killer_assets::scene::deco::GrassField)>,
 }
@@ -325,9 +353,9 @@ impl WalkState {
         self.swimming.insert(object_id);
     }
 
-    /// Everybody who may move or fall in this frame, also whoever a pending correction may start to move. A passenger has no ground below them that we know.
+    /// Everybody who may move or fall in this frame, also whoever a pending correction may start to move. Passengers only when their deck is known.
     pub fn snapshot(&self, world: &killer_world::World) -> Vec<(i32, Vec3)> {
-        world.me.iter().chain(world.entities.values().filter(|entity| entity.vehicle.is_none()).filter(|entity| entity.dest.is_some() || entity.rest.is_some() || !self.grounded.contains(&entity.object_id) || self.swimming.contains(&entity.object_id))).map(|entity| (entity.object_id, entity.position)).collect()
+        world.me.iter().chain(world.entities.values().filter(|entity| entity.vehicle.is_none_or(|id| self.decks.contains(&id))).filter(|entity| entity.dest.is_some() || entity.rest.is_some() || !self.grounded.contains(&entity.object_id) || self.swimming.contains(&entity.object_id))).map(|entity| (entity.object_id, entity.position)).collect()
     }
 }
 
@@ -389,6 +417,7 @@ pub fn walk_entities(client: &mut Client, resources: &mut Resources, state: &mut
     state.calls.clear();
     let world_me = world.me.as_ref().map(|me| me.object_id);
     let safe_direction = safe_normal;
+    state.decks = decks(views, spawned);
     let mut sweep = WorldSweep::new(client, resources, views);
     sweep.spawned.extend_from_slice(spawned);
     let started: std::collections::HashMap<i32, Vec3> = before.iter().copied().collect();
@@ -412,6 +441,12 @@ pub fn walk_entities(client: &mut Client, resources: &mut Resources, state: &mut
         }
         let found = if world_me == Some(object_id) { world.me.as_mut() } else { world.entities.get_mut(&object_id) };
         let Some(entity) = found else { continue };
+        if entity.vehicle.is_some_and(|id| !state.decks.contains(&id)) {
+            // carried along, with nothing to stand on yet
+            state.forget(object_id);
+            entity.swimming = false;
+            continue;
+        }
         if entity.collision_radius <= 0.0 || entity.collision_height <= 0.0 {
             continue;
         }
@@ -592,6 +627,31 @@ pub fn walk_entities(client: &mut Client, resources: &mut Resources, state: &mut
             }
             Outcome::Landed { .. } | Outcome::Surfaced { .. } => {}
         }
+    }
+    for &(object_id, from) in before {
+        if !state.falling.contains_key(&object_id) {
+            continue;
+        }
+        let mine = world_me == Some(object_id);
+        let found = if mine { world.me.as_ref() } else { world.entities.get(&object_id) };
+        let Some((vehicle_id, height)) = found.and_then(|entity| Some((entity.vehicle?, entity.collision_height))) else { continue };
+        // From a ship that lies still I may step ashore, or fall into the water.
+        if mine && world.vehicles.get(&vehicle_id).is_none_or(|vehicle| vehicle.dest.is_none()) {
+            continue;
+        }
+        let deck = floor_between(sweep.client, sweep.resources, views, spawned, from, from - Vec3::Z * (height + DECK_BELOW)).ok().flatten();
+        if deck.is_some_and(|floor| floor.vehicle == Some(vehicle_id)) {
+            continue;
+        }
+        let entity = if mine { world.me.as_mut() } else { world.entities.get_mut(&object_id) };
+        if let Some(entity) = entity {
+            entity.position = from;
+            entity.swimming = false;
+            entity.on_water_floor = false;
+            killer_world::movement::stop(entity);
+        }
+        state.forget(object_id);
+        state.grounded.insert(object_id);
     }
     state.calls.append(&mut sweep.calls);
     (handled, sweep.error.take())

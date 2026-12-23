@@ -1,6 +1,6 @@
 use super::{Renderer, TextureSource};
 use glam::{Mat3, Mat4, Vec3};
-use killer_assets::scene::{Vertex, movers::MovingAsset, transform::placement_matrix};
+use killer_assets::scene::{MeshDraw, Vertex, movers::MovingAsset, transform::placement_matrix};
 use ue2_level::{
     Placement,
     movers::{MovementState, MoverState},
@@ -22,9 +22,17 @@ pub(super) struct MovingState {
     attached: Vec<Placement>,
 }
 
+/// What says where a moving piece is.
+pub(super) enum Follows {
+    /// The mover in this slot of its tile.
+    Mover(usize),
+    /// Its own place, given from outside. The vertices were made for `origin`.
+    Placed { origin: Placement, pose: Placement },
+}
+
 pub(super) struct MovingDraw {
+    pub(super) follows: Follows,
     last_matrix: Option<Mat4>,
-    slot: usize,
     grade: Option<usize>,
     vertices: Vec<Vertex>,
     index_count: u32,
@@ -54,7 +62,7 @@ impl Renderer {
                     if let Some(mut draw) = self.gpu_draw(source, textures, tile) {
                         draw.moving = Some(MovingDraw {
                             last_matrix: None,
-                            slot,
+                            follows: Follows::Mover(slot),
                             grade,
                             vertices: source.vertices.clone(),
                             index_count: draw.index_count,
@@ -149,12 +157,18 @@ impl Renderer {
             let Some(moving) = &mut draw.moving else {
                 continue;
             };
-            let state = &self.tiles[draw.tile].moving[moving.slot];
-            draw.index_count = if state.grade == moving.grade { moving.index_count } else { 0 };
+            let (origin, pose, grade) = match &moving.follows {
+                Follows::Mover(slot) => {
+                    let state = &self.tiles[draw.tile].moving[*slot];
+                    (state.asset.origin, state.pose, state.grade)
+                }
+                Follows::Placed { origin, pose } => (*origin, *pose, None),
+            };
+            draw.index_count = if grade == moving.grade { moving.index_count } else { 0 };
             if draw.index_count == 0 {
                 continue;
             }
-            let matrix = delta_matrix(state.asset.origin, state.pose);
+            let matrix = delta_matrix(origin, pose);
             if moving.last_matrix == Some(matrix) {
                 continue;
             }
@@ -172,7 +186,7 @@ impl Renderer {
             self.queue.write_buffer(&draw.vertices, 0, bytemuck::cast_slice(&vertices));
             draw.center = matrix.transform_point3(moving.center);
             if let Some(actor) = &mut draw.actor {
-                actor.xy = [state.pose.location[0], state.pose.location[1]];
+                actor.xy = [pose.location[0], pose.location[1]];
             }
         }
     }
@@ -198,6 +212,19 @@ impl Renderer {
                 (tile.name.as_str(), &state.asset, delta_matrix(state.asset.origin, state.pose), state.grade)
             })
         })
+    }
+}
+
+impl MovingDraw {
+    pub(super) fn placed(source: &MeshDraw, center: Vec3, origin: Placement) -> Self {
+        Self {
+            last_matrix: None,
+            follows: Follows::Placed { origin, pose: origin },
+            grade: None,
+            vertices: source.vertices.clone(),
+            index_count: source.indices.len() as u32,
+            center,
+        }
     }
 }
 

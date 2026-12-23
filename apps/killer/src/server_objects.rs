@@ -7,13 +7,14 @@ use killer_assets::collision::{resources::Resources, world::{Spawned, View, trac
 use killer_assets::options::ClippingRange;
 use killer_assets::pickup::TraceQuery;
 use killer_assets::scene::MeshDraw;
-use killer_assets::scene::props::{SpawnedMesh, build_spawned};
+use killer_assets::scene::props::{SPAWNED_MAX_LIGHTS, SpawnedMesh, build_spawned};
 use killer_assets::textures::{BankSource, TextureBank};
 use killer_render::lines::Line;
 use killer_render::renderer::Renderer;
 use killer_ui::color::Argb;
 use killer_world::World;
-use killer_world::server_objects::{FencePiece, PIECE_CLASS, TRACE_FLAGS, settle};
+pub use killer_world::server_objects::PIECE_CLASS;
+use killer_world::server_objects::{FencePiece, TRACE_FLAGS, settle};
 use std::collections::HashMap;
 
 pub const SPAWNED_ACTOR_BASE: u32 = 0x8000_0000;
@@ -78,7 +79,7 @@ pub fn actor_id(key: u64) -> u32 {
 }
 
 pub fn collider(mesh: &str, location: Vec3, rotation: [i32; 3]) -> Spawned {
-    Spawned { class: PIECE_CLASS.into(), mesh: mesh.into(), placement: ue2_level::Placement { location: location.to_array(), rotation } }
+    Spawned { class: PIECE_CLASS.into(), mesh: mesh.into(), placement: ue2_level::Placement { location: location.to_array(), rotation }, vehicle: None }
 }
 
 pub fn build(client: &mut Client, resources: &mut Resources, request: &Request) -> Batch {
@@ -107,7 +108,7 @@ fn build_piece(client: &mut Client, resources: &mut Resources, request: &Request
     if let Some(error) = error { return Err(error); }
     let tile = killer_assets::tiles::TileId::of(location.x, location.y).name();
     let view = piece.views.iter().find(|view| view.name == tile).or(piece.views.first()).ok_or_else(|| "nenhum nível carregado".to_string())?;
-    let spawned = SpawnedMesh { mesh: piece.mesh.into(), placement: ue2_level::Placement { location: location.to_array(), rotation: piece.rotation }, actor_id: actor_id(piece.key) };
+    let spawned = SpawnedMesh { mesh: piece.mesh.into(), placement: ue2_level::Placement { location: location.to_array(), rotation: piece.rotation }, actor_id: actor_id(piece.key), max_lights: SPAWNED_MAX_LIGHTS };
     let draws = build_spawned(client, &view.level, &request.clipping, std::slice::from_ref(&spawned)).into_iter().flatten().filter(|draw| !draw.indices.is_empty()).collect::<Vec<_>>();
     if draws.is_empty() { return Err(format!("malha original não carregada: {}", piece.mesh)); }
     resources.bounds(client, piece.mesh)?;

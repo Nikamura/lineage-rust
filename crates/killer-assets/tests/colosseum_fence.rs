@@ -19,6 +19,7 @@ fn make_column_and_make_wall_meshes_build_as_spawnable_static_mesh_actors() {
         mesh: (*mesh).into(),
         placement: ue2_level::Placement { location, rotation: [0, 0x4000 * index as i32, 0] },
         actor_id: 0x8000_0000 + index as u32,
+        max_lights: 4,
     }).collect();
     let pieces = build_spawned(&mut client, &loaded.level, &ClippingRange { actor: 5.5, static_mesh: 3.5, static_mesh_lod: 5.5, pawn: 1.5, terrain: 5.5, projector: 1.5 }, &spawned);
     assert_eq!(pieces.len(), 2);
@@ -60,7 +61,7 @@ fn spawned_fence_pieces_block_sweeps_as_immediately_stop_static_mesh_actors() {
         let center = Vec3::new(location.x, location.y, center.z);
         let query = TraceQuery { start: center - across * 300.0, end: center + across * 300.0, extent: Vec3::new(10.0, 10.0, 10.0), flags: 0x86 };
         let level = trace_selection(&mut client, &mut resources, &views, query).unwrap().map(|selection| selection.hit.time);
-        let piece = Spawned { class: "Engine.SpawnableStaticMeshActor".into(), mesh: mesh.into(), placement: ue2_level::Placement { location: location.to_array(), rotation } };
+        let piece = Spawned { class: "Engine.SpawnableStaticMeshActor".into(), mesh: mesh.into(), placement: ue2_level::Placement { location: location.to_array(), rotation }, vehicle: None };
         let hit = trace_spawned(&mut client, &mut resources, &views, query, &[], std::slice::from_ref(&piece)).unwrap().unwrap_or_else(|| panic!("{mesh} {rotation:?} não bloqueia"));
         assert!(hit.immediately_stop, "{mesh}");
         assert_eq!(hit.surface, Some(Surface::StaticMeshActor));

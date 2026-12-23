@@ -31,6 +31,8 @@ pub struct Spawned {
     pub class: String,
     pub mesh: String,
     pub placement: Placement,
+    /// The ship this is, for those who stand on it.
+    pub vehicle: Option<i32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -48,6 +50,7 @@ pub struct Selection {
     pub immediately_stop: bool,
     pub pushable_mass: Option<f32>,
     pub server_id: Option<i32>,
+    pub vehicle: Option<i32>,
 }
 
 pub fn trace(client: &mut Client, resources: &mut Resources, views: &[View], query: TraceQuery) -> Result<Option<TraceHit>,String> {
@@ -154,7 +157,7 @@ fn line_check(client: &mut Client, resources: &mut Resources, views: &[View], qu
             let hit = TraceHit { position:Vec3::from(hit.position),normal:Vec3::from(hit.normal),time:hit.time*fraction,non_level_actor:false };
             fraction = shorten(query.start,hit,5.0);
             end = query.start+(query.end-query.start)*fraction;
-            hits.push(Selection { hit,target:None,surface:Some(Surface::Level),immediately_stop:false,pushable_mass:None,server_id:None });
+            hits.push(Selection { hit,target:None,surface:Some(Surface::Level),immediately_stop:false,pushable_mass:None,server_id:None,vehicle:None });
         }
     }
     for ground in grounds(client,resources,views,query.start,end,query.extent)? {
@@ -170,7 +173,7 @@ fn line_check(client: &mut Client, resources: &mut Resources, views: &[View], qu
             let hit = TraceHit { position:Vec3::from(hit.position),normal:Vec3::from(hit.normal),time:hit.time*fraction,non_level_actor:true };
             fraction = shorten(query.start,hit,20.0);
             end = query.start+(query.end-query.start)*fraction;
-            hits.push(Selection { hit,target:None,surface:Some(Surface::Terrain),immediately_stop:false,pushable_mass:None,server_id:None });
+            hits.push(Selection { hit,target:None,surface:Some(Surface::Terrain),immediately_stop:false,pushable_mass:None,server_id:None,vehicle:None });
         })?;
         if let Some(error) = failed { return Err(error); }
     }
@@ -227,7 +230,7 @@ fn line_check(client: &mut Client, resources: &mut Resources, views: &[View], qu
             };
             if let Some(hit) = hit {
                 let hit = TraceHit { position:Vec3::from(hit.position),normal:Vec3::from(hit.normal),time:hit.time*fraction,non_level_actor:true };
-                if nearest.as_ref().is_none_or(|old: &Selection| hit.time < old.hit.time) { nearest = Some(Selection { hit,target:None,surface:shape.static_mesh_actor.then_some(Surface::StaticMeshActor),immediately_stop:shape.immediately_stop,pushable_mass:shape.pushable_mass,server_id:actor.server_id }); }
+                if nearest.as_ref().is_none_or(|old: &Selection| hit.time < old.hit.time) { nearest = Some(Selection { hit,target:None,surface:shape.static_mesh_actor.then_some(Surface::StaticMeshActor),immediately_stop:shape.immediately_stop,pushable_mass:shape.pushable_mass,server_id:actor.server_id,vehicle:None }); }
             }
         }
         for piece in spawned {
@@ -237,7 +240,7 @@ fn line_check(client: &mut Client, resources: &mut Resources, views: &[View], qu
             if shape.trace_flags & query.flags == 0 { continue; }
             if let Some(hit) = spawned_hit(client,resources,piece,&shape,query,end,flags)? {
                 let hit = TraceHit { position:Vec3::from(hit.position),normal:Vec3::from(hit.normal),time:hit.time*fraction,non_level_actor:true };
-                if nearest.as_ref().is_none_or(|old: &Selection| hit.time < old.hit.time) { nearest = Some(Selection { hit,target:None,surface:shape.static_mesh_actor.then_some(Surface::StaticMeshActor),immediately_stop:shape.immediately_stop,pushable_mass:shape.pushable_mass,server_id:None }); }
+                if nearest.as_ref().is_none_or(|old: &Selection| hit.time < old.hit.time) { nearest = Some(Selection { hit,target:None,surface:shape.static_mesh_actor.then_some(Surface::StaticMeshActor),immediately_stop:shape.immediately_stop && piece.vehicle.is_none(),pushable_mass:shape.pushable_mass,server_id:None,vehicle:piece.vehicle }); }
             }
         }
         for target in targets {
@@ -245,7 +248,7 @@ fn line_check(client: &mut Client, resources: &mut Resources, views: &[View], qu
             if tile != view.name { continue; }
             if let Some(hit) = super::cylinder::trace(target.position.to_array(),target.radius,target.height,query.start.to_array(),end.to_array(),query.extent.to_array()) {
                 let hit = TraceHit { position:Vec3::from(hit.position),normal:Vec3::from(hit.normal),time:hit.time*fraction,non_level_actor:true };
-                if nearest.as_ref().is_none_or(|old: &Selection| hit.time < old.hit.time) { nearest = Some(Selection { hit,target:Some(*target),surface:None,immediately_stop:false,pushable_mass:None,server_id:None }); }
+                if nearest.as_ref().is_none_or(|old: &Selection| hit.time < old.hit.time) { nearest = Some(Selection { hit,target:Some(*target),surface:None,immediately_stop:false,pushable_mass:None,server_id:None,vehicle:None }); }
             }
         }
         if hits.len() < 64 && let Some(hit) = nearest { hits.push(hit); }

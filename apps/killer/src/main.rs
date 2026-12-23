@@ -32,6 +32,7 @@ mod server_ping;
 mod items;
 mod fishing_host;
 mod server_objects;
+mod ferries;
 mod landmark;
 mod abnormal_host;
 mod appendix_effects;

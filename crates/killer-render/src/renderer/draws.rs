@@ -269,6 +269,43 @@ mod tests {
     }
 
     #[test]
+    fn a_spawned_piece_is_drawn_where_it_was_last_placed() {
+        use ue2_level::Placement;
+        let mut headless = Headless::new(64, 64).unwrap();
+        let renderer = headless.renderer_mut();
+        for name in ["22_22", "22_23"] {
+            renderer.add_tile(name, &Scene { zones: vec![ZoneLighting::default()], ..Default::default() }, &mut White);
+        }
+        let origin = Placement { location: [100.0, 0.0, 0.0], rotation: [0; 3] };
+        let draws = [piece(Vec3::new(200.0, 0.0, 0.0), 50.0)];
+        assert!(!renderer.add_moving_spawned(7, "10_10", &draws, origin, &mut White), "no such tile");
+        assert!(renderer.add_moving_spawned(7, "22_22", &draws, origin, &mut White));
+        let center = |renderer: &crate::renderer::Renderer| renderer.draws.iter().map(|draw| draw.center).collect::<Vec<_>>();
+        renderer.tick_movers(0.1);
+        let made_at = center(renderer)[0];
+        // sailed off and turned by a quarter: what was ahead is now to the side
+        let place = Placement { location: [30_000.0, 500.0, -10.0], rotation: [0, 16384, 0] };
+        renderer.place_spawned(7, place);
+        renderer.place_spawned(8, origin);
+        renderer.tick_movers(0.1);
+        let offset = made_at - Vec3::from(origin.location);
+        let expected = Vec3::from(place.location) + Vec3::new(-offset.y, offset.x, offset.z);
+        assert!(center(renderer)[0].distance(expected) < 0.1, "{} is not {expected}", center(renderer)[0]);
+        let near = |renderer: &mut crate::renderer::Renderer, at: Vec3| {
+            let camera = Camera { eye: at - Vec3::Y * 1_000.0, target: at, fov_x_deg: 60.0, near: 10.0, far: 60_000.0 };
+            !renderer.draws.near(&renderer.zones, &camera.frustum(1.0), all_visible).is_empty()
+        };
+        assert!(near(renderer, expected));
+        // the same ship on the next tile takes the place of the old one
+        assert!(renderer.add_moving_spawned(7, "22_23", &draws, origin, &mut White));
+        assert_eq!(renderer.draws.iter().map(|draw| draw.tile).collect::<Vec<_>>(), [1]);
+        assert!(!renderer.add_moving_spawned(7, "10_10", &draws, origin, &mut White));
+        assert!(renderer.has_spawned(7), "it stays until there is another");
+        renderer.remove_spawned(7);
+        assert!(!renderer.has_spawned(7));
+    }
+
+    #[test]
     fn the_index_follows_what_is_loaded() {
         let mut headless = Headless::new(64, 64).unwrap();
         let renderer = headless.renderer_mut();
