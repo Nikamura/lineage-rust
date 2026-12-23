@@ -107,6 +107,23 @@ pub struct AudioDevice {
     replay_music: Vec<(String, i32)>,
 }
 
+/// Whether the machine's audio answers. Opening a device waits for ever when the audio server is stuck, so the tests that
+/// need one ask here first and leave themselves out.
+#[cfg(test)]
+pub fn device_answers() -> bool {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        drop(OutputStreamBuilder::from_default_device().and_then(|device| device.open_stream()));
+        let _ = sender.send(());
+    });
+    let answers = receiver.recv_timeout(std::time::Duration::from_secs(10)).is_ok();
+    if !answers {
+        // Not with `eprintln`, which the test runner hides when a test passes.
+        let _ = std::io::Write::write_all(&mut std::io::stderr(), b"SKIPPED: the audio device doesn't answer\n");
+    }
+    answers
+}
+
 impl AudioDevice {
     pub fn init(device: &mut Option<Self>, config: &impl AudioConfigReader, channels: i32) -> Result<(), AudioError> {
         if device.is_some() {

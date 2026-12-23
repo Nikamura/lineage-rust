@@ -122,6 +122,9 @@ mod tests {
     #[test]
     #[ignore]
     fn pickup_voices_share_channel_limit_follow_actor_and_release_on_world_exit() {
+        if !crate::ui_audio::device_answers() {
+            return;
+        }
         use super::super::{AudioDevice,AudioFrame,AudioVolumes,SourceIdentity,state::{InitConfig,SourceGain}};
         let root = std::path::PathBuf::from(std::env::var_os("KILLER_CLIENT_DIR").expect("KILLER_CLIENT_DIR"));
         let mut client = killer_assets::client::Client::open(&root).unwrap();
