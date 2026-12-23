@@ -98,6 +98,7 @@ pub struct ModernHud {
     name_shapes: std::cell::RefCell<Vec<(f32,Vec<egui::epaint::ClippedShape>)>>,
     icons: HashMap<String, Option<TextureHandle>>,
     windows: HashMap<WindowId,killer_ui::draw::DrawList>,
+    pub(crate) solid: Vec<WindowId>,
     overlays: Vec<(NativeRect,killer_ui::draw::DrawList)>,
     minimized: killer_ui::draw::DrawList,
 }
@@ -169,6 +170,7 @@ impl ModernHud {
 
     pub fn capture_windows(&mut self,ui:&GameUi,world:&World,lines:&[ChatEntry],target:Option<&killer_ui::target::TargetView>,views:&crate::ui2d::WorldViews) {
         self.windows.clear();
+        self.solid = ui.solid_windows();
         self.overlays.clear();
         self.minimized = killer_ui::draw::DrawList { capture_text: true, ..Default::default() };
         if ui.shortcut.modern.is_none() || ui.keys.hidden {return;}
@@ -498,13 +500,13 @@ impl ModernHud {
                     WindowId::SHORTCUT => self.shortcuts(&painter,bounds,ui,scale),
                     WindowId::MENU => self.menu(&painter,bounds,ui.modern_menu_open,ui.modern_system_open,scale),
                     WindowId::ABNORMAL_STATUS => crate::ui_modern_buffs::paint(&painter,bounds,&ui.keys.abnormal,&self.icons,scale),
-                    id => if let Some(list)=self.windows.get(&id) {crate::ui_modern_windows::paint(&painter,bounds,list,&self.icons,scale,id);}
+                    id => if let Some(list)=self.windows.get(&id) {crate::ui_modern_windows::paint(&painter,bounds,list,&self.icons,scale,self.solid.contains(&id));}
                 }
             }
         }
         for (bounds,list) in &self.overlays {
             let bounds=rect(*bounds,scale);
-            crate::ui_modern_windows::paint(&painter.with_clip_rect(ctx.content_rect()),bounds,list,&self.icons,scale,WindowId::CHAT);
+            crate::ui_modern_windows::paint(&painter.with_clip_rect(ctx.content_rect()),bounds,list,&self.icons,scale,false);
         }
         if let Some(position) = ctx.pointer_hover_pos() {
             let hit=ui.window_under((position.x/scale) as i32,(position.y/scale) as i32);
@@ -880,6 +882,11 @@ pub(crate) fn panel(painter: &Painter, rect: Rect) {
     theme::plate(painter,rect,1.0,focused);
 }
 
+pub(crate) fn solid_panel(painter: &Painter, rect: Rect) {
+    let focused=painter.ctx().pointer_hover_pos().is_some_and(|pos|rect.contains(pos));
+    theme::plate_on(painter,rect,1.0,focused,theme::SOLID_BACK);
+}
+
 fn chat_panel(p:&Painter,bounds:Rect,scale:f32) {
     let focused=p.ctx().pointer_hover_pos().is_some_and(|pos|bounds.contains(pos));
     theme::plate(p,bounds,scale,focused);
@@ -1226,5 +1233,35 @@ mod tests {
         let mut output = ctx.end_pass();
         output.textures_delta.clear();
         assert!(!ctx.tessellate(output.shapes, output.pixels_per_point).is_empty());
+    }
+
+    #[test]
+    fn the_window_in_use_has_a_solid_panel_and_the_bars_keep_theirs() {
+        let mut ui = crate::ui2d::tests::game_ui((1024, 768));
+        for window in &mut ui.desktop.windows { window.visible = matches!(window.id, WindowId::STATUS | WindowId::CHAT | WindowId::SHORTCUT); }
+        ui.shortcut.modern = Some(Default::default());
+        ui.options.transparency = true;
+        let page = |item_id| l2_net::game::packets::NpcHtmlMessage { npc_object_id: 2, item_id, html: "<html><body>x</body></html>".into() };
+        ui.open_npc_html(&page(57));
+        ui.desktop.raise_newly_shown();
+        ui.open_npc_html(&page(0));
+        ui.desktop.raise_newly_shown();
+        let world = World::default();
+        let mut hud = ModernHud::default();
+        let panels = |hud: &mut ModernHud, ui: &GameUi| {
+            hud.capture_windows(ui, &world, &[], None, &crate::ui2d::WorldViews::default());
+            let ctx = Context::default();
+            ctx.begin_pass(egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1024.0, 768.0))), ..Default::default() });
+            hud.paint(&ctx, ui, &world, &[], 1.0);
+            let mut output = ctx.end_pass();
+            output.textures_delta.clear();
+            [WindowId::NPC_HTML, WindowId::ITEM_HTML, WindowId::SHORTCUT].map(|id| {
+                let bounds = rect(ui.desktop.window(id).unwrap().rect, 1.0);
+                output.shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Rect(panel) if panel.rect == bounds && panel.fill.a() == 255))
+            })
+        };
+        assert_eq!(panels(&mut hud, &ui), [true, false, false]);
+        ui.options.transparency = false;
+        assert_eq!(panels(&mut hud, &ui), [true, true, false]);
     }
 }

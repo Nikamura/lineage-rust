@@ -2,7 +2,7 @@ use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Stroke, StrokeKind, Tex
 use killer_ui::draw::{DrawList, Quad};
 use killer_ui::window::WindowId;
 use std::collections::HashMap;
-use crate::ui_modern::{GOLD, TEXT, MUTED, panel};
+use crate::ui_modern::{GOLD, TEXT, MUTED, panel, solid_panel};
 use crate::ui_theme as theme;
 
 pub fn supports(id:WindowId)->bool {
@@ -70,9 +70,9 @@ pub fn extent(area:Rect,list:&DrawList,scale:f32)->Rect {
     list.quads.iter().fold(area,|area,q|area.union(bounds(q,scale)))
 }
 
-pub fn paint(p:&Painter,area:Rect,list:&DrawList,icons:&HashMap<String,Option<TextureHandle>>,scale:f32,_id:WindowId) {
+pub fn paint(p:&Painter,area:Rect,list:&DrawList,icons:&HashMap<String,Option<TextureHandle>>,scale:f32,solid:bool) {
     if list.quads.is_empty() {return;}
-    panel(p,area);
+    if solid {solid_panel(p,area);}else{panel(p,area);}
     paint_content(p,list,icons,scale);
 }
 

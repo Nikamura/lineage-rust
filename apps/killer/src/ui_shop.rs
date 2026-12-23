@@ -1247,6 +1247,10 @@ pub(crate) mod tests {
         let mut list = killer_ui::draw::DrawList::default();
         view.private_paint(&mut list, 0, 0, &ui.small, 1.0);
         assert_eq!(list.quads.iter().filter(|quad| quad.texture == shop::PRIVATE_BUY_COVER).count(), 1);
+        for window in &mut ui.desktop.windows { window.visible = window.id == WindowId::PRIVATE_SHOP; }
+        let frame = ui.frame(&killer_world::World::default(), &[], &[], None, &crate::ui2d::WorldViews::default());
+        let strength = |back: bool| frame.quads.iter().filter(|quad| if back { killer_ui::window_back::is_window_back(&quad.texture) } else { quad.texture == shop::PRIVATE_BUY_COVER }).map(|quad| quad.color[3]).collect::<Vec<_>>();
+        assert_eq!((strength(true), strength(false)), (vec![killer_ui::window_back::SOLID_ALPHA], vec![1.0]));
         let manage = WorldEvent::PrivateStoreManageListBuy(l2_net::game::PrivateStoreManageListBuy { object_id: 79, adena: 5, available: vec![item(900, 0)], buying: vec![] });
         ui.private_shop_event(&manage, Some(&tables()));
         let mut list = killer_ui::draw::DrawList::default();

@@ -137,7 +137,7 @@ impl Splash {
             ));
         }
         let window = Arc::new(event_loop.create_window(attributes).ok()?);
-        let instance = wgpu::Instance::default();
+        let instance = crate::gpu::instance();
         let surface = instance.create_surface(window.clone()).ok()?;
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions { compatible_surface: Some(&surface), ..Default::default() })).ok()?;
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).ok()?;
