@@ -70,8 +70,7 @@ mod tests {
     #[test]
     #[ignore]
     fn gpu_upload_cost_and_readback_match_individual_writes() {
-        let adapter = pollster::block_on(wgpu::Instance::default().request_adapter(&Default::default())).unwrap();
-        let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).unwrap();
+        let crate::headless::Gpu { device, queue, .. } = crate::headless::Gpu::shared().unwrap();
         let size = 4096 * MATERIAL_STRIDE;
         let buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: None, size, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC, mapped_at_creation: false,

@@ -1,5 +1,5 @@
 use bytemuck::{Pod, Zeroable};
-use glam::{Mat3, Mat4};
+use glam::{Mat3, Mat4, Vec3};
 use killer_assets::characters::{CharacterMesh, CharacterSection};
 use killer_assets::scene::lights::{MAX_HARDWARE_LIGHTS, PointLight};
 use std::ops::Deref;
@@ -144,6 +144,57 @@ impl ObjectUniform {
     }
 }
 
+/// The part of a mesh that moves with one bone, as a box around it: its middle, and half of its size.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct BoneBox {
+    bone: usize,
+    middle: Vec3,
+    half: Vec3,
+    /// The least and the most that the weights of a vertex in it add up to. A mesh has four of them for each vertex at most,
+    /// so they can be less than one.
+    weight: [f32; 2],
+}
+
+/// The middle of a box, and half of each side.
+pub(crate) type PlacedBox = (Vec3, [Vec3; 3]);
+
+impl BoneBox {
+    /// A vertex lies between the places its bones take it to, moved towards the origin of the mesh or away from it by what its
+    /// weights add up to. Together these boxes hold every pose.
+    pub fn all(mesh: &CharacterMesh) -> Vec<Self> {
+        let mut found: Vec<Option<(Vec3, Vec3, [f32; 2])>> = Vec::new();
+        for vertex in &mesh.vertices {
+            let at = Vec3::from(vertex.position);
+            let sum: f32 = vertex.weights.iter().sum();
+            // Rounding in the file is far less than the soft edge of a shadow.
+            let sum = if (sum - 1.0).abs() < 0.002 { 1.0 } else { sum };
+            for (&bone, _) in vertex.bones.iter().zip(&vertex.weights).filter(|&(_, &weight)| weight > 0.0) {
+                let bone = usize::from(bone);
+                if found.len() <= bone {
+                    found.resize(bone + 1, None);
+                }
+                let (low, high, [least, most]) = found[bone].unwrap_or((at, at, [sum; 2]));
+                found[bone] = Some((low.min(at), high.max(at), [least.min(sum), most.max(sum)]));
+            }
+        }
+        found.into_iter().enumerate().filter_map(|(bone, found)| found.map(|(low, high, weight)| Self { bone, middle: (low + high) * 0.5, half: (high - low) * 0.5, weight })).collect()
+    }
+
+    /// Where it is in the world: one box, or two if the weights differ. Like the shader, it takes the last bone for one that
+    /// isn't there.
+    pub fn placed(&self, world: &Mat4, palette: &[[[f32; 4]; 4]]) -> impl Iterator<Item = PlacedBox> + use<> {
+        let (world, [least, most]) = (*world, self.weight);
+        let bone = palette.get(self.bone).or(palette.last()).map(Mat4::from_cols_array_2d);
+        let posed = bone.map(|bone| {
+            let sides = [Vec3::X * self.half.x, Vec3::Y * self.half.y, Vec3::Z * self.half.z];
+            (bone.transform_point3(self.middle), sides.map(|side| bone.transform_vector3(side)))
+        });
+        posed.into_iter().flat_map(move |(middle, sides)| {
+            [Some(least), Some(most).filter(|&most| most > least)].into_iter().flatten().map(move |weight| (world.transform_point3(middle * weight), sides.map(|side| world.transform_vector3(side * weight))))
+        })
+    }
+}
+
 pub fn aligned_stride(size: u64, alignment: u64) -> u64 {
     size.div_ceil(alignment.max(1)) * alignment.max(1)
 }
@@ -160,7 +211,7 @@ mod tests {
     use crate::environment::{Environment, TIMEENV_FIXTURE};
     use crate::headless::{CLEAR_RGBA, Headless};
     use crate::textures::TextureSource;
-    use glam::{Vec3, vec3};
+    use glam::vec3;
     use killer_assets::scene::{DrawKind, MeshDraw, Pass, Scene, Vertex, ZoneLighting, texture_material};
     use killer_assets::textures::{TextureData, TextureFormatKind, checker_image};
     use killer_assets::timeenv::TimeEnv;
@@ -337,6 +388,11 @@ mod tests {
 
     /// The picture of two boards standing on a floor, side by side as two parts of one person, with the sun behind the camera.
     fn person_on_a_floor(headless: &mut Headless, kind: DrawKind) {
+        person_with(headless, kind, &[]);
+    }
+
+    /// `unseen` are vertices that belong to no triangle.
+    fn person_with(headless: &mut Headless, kind: DrawKind, unseen: &[SkinVertex]) {
         let at = vec3(98000.0, 146000.0, -3300.0);
         let corner = |x: f32, y: f32| Vertex { position: (at + vec3(x, y, -23.0)).to_array(), normal: [0.0, 0.0, 1.0], color: [1.0; 4], uv: [0.0; 2], mask_uv: [0.0; 2] };
         let floor = MeshDraw {
@@ -361,7 +417,7 @@ mod tests {
         renderer.upload(&Scene { draws: vec![floor], zones: vec![ZoneLighting::default()], ..Default::default() }, &mut Checker);
         let board = |low: f32, high: f32| CharacterMesh {
             bones: vec![bone("Bip01")],
-            vertices: vec![vertex(-8.0, low, 0), vertex(8.0, low, 0), vertex(8.0, high, 0), vertex(-8.0, high, 0)],
+            vertices: [vertex(-8.0, low, 0), vertex(8.0, low, 0), vertex(8.0, high, 0), vertex(-8.0, high, 0)].iter().chain(unseen).cloned().collect(),
             indices: vec![0, 2, 1, 0, 3, 2],
             sections: vec![section(0, 6)],
             bind: vec![Mat4::IDENTITY],
@@ -398,7 +454,7 @@ mod tests {
         for kind in [DrawKind::Bsp, DrawKind::Terrain, DrawKind::StaticMesh] {
             for antialiasing in [0, 2] {
                 let Ok(mut headless) = Headless::new(160, 160) else { return };
-                let adapter = pollster::block_on(wgpu::Instance::default().request_adapter(&Default::default())).unwrap();
+                let adapter = crate::headless::Gpu::shared().unwrap().adapter;
                 headless.renderer_mut().set_antialiasing(&adapter, antialiasing);
                 person_on_a_floor(&mut headless, kind);
                 let [without, with] = along_the_shadow(&mut headless);
@@ -407,6 +463,42 @@ mod tests {
                 // The sun is at 45 degrees, so the shadow is as long as the person is tall.
                 assert!(without.iter().all(|&light| light > 30.0) && darker[4..42].iter().all(|&dark| dark), "{kind:?} {antialiasing}: {darker:?}");
                 assert!(darker[50..].iter().all(|&dark| !dark), "{kind:?} {antialiasing}: {darker:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_closer_box_leaves_the_shadow_as_it_is() {
+        let sides: Vec<_> = [-900.0, 900.0].map(|side| vertex(side, side, 0)).into();
+        let [close, wide] = [&[][..], &sides].map(|unseen| {
+            let mut headless = Headless::new(160, 160).unwrap();
+            person_with(&mut headless, DrawKind::Bsp, unseen);
+            let [without, with] = along_the_shadow(&mut headless);
+            assert_ne!(without, with);
+            let camera = Camera { eye: vec3(98060.0, 145880.0, -3220.0), target: vec3(98000.0, 146010.0, -3320.0), fov_x_deg: 50.0, near: 10.0, far: 60000.0 };
+            headless.render(&camera, &Environment { hour: 12.0, sun_dir: vec3(0.6, 1.0, -0.8), ..noon() }).unwrap()
+        });
+        assert!(close == wide);
+    }
+
+    #[test]
+    fn the_boxes_of_the_bones_hold_every_pose() {
+        let mut mesh = two_quads_two_bones();
+        for vertex in &mut mesh.vertices[2..6] { (vertex.bones, vertex.weights) = ([0, 1, 0, 0], [0.3, 0.7, 0.0, 0.0]); }
+        // Four weights were kept of more, and one vertex has more than its share.
+        mesh.vertices[3].weights = [0.2, 0.3, 0.0, 0.0];
+        mesh.vertices[5].weights = [0.5, 0.8, 0.0, 0.0];
+        let world = Mat4::from_translation(vec3(300.0, -200.0, 90.0)) * Mat4::from_rotation_z(0.7) * Mat4::from_scale(Vec3::splat(1.3));
+        let palette = [Mat4::from_rotation_x(0.9) * Mat4::from_translation(vec3(140.0, 90.0, 60.0)), Mat4::from_translation(vec3(150.0, 80.0, 70.0)) * Mat4::from_rotation_y(-1.1)];
+        let boxes: Vec<_> = BoneBox::all(&mesh).iter().flat_map(|part| part.placed(&world, &palette.map(|bone| bone.to_cols_array_2d()))).collect();
+        assert_eq!(boxes.len(), 4, "two for each bone");
+        let whole = BoneBox::all(&two_quads_two_bones());
+        assert!(whole.iter().all(|part| part.weight == [1.0; 2]));
+        for axis in [Vec3::X, Vec3::Y, Vec3::Z, Vec3::ONE.normalize(), vec3(-0.6, 0.0, 0.8)].into_iter().flat_map(|axis| [axis, -axis]) {
+            let farthest = boxes.iter().map(|(middle, sides)| middle.dot(axis) + sides.iter().map(|side| side.dot(axis).abs()).sum::<f32>()).fold(f32::MIN, f32::max);
+            for vertex in &mesh.vertices {
+                let skinned: Vec3 = vertex.bones.iter().zip(vertex.weights).map(|(&bone, weight)| palette[usize::from(bone)].transform_point3(vertex.position.into()) * weight).sum();
+                assert!(world.transform_point3(skinned).dot(axis) <= farthest + 1e-3);
             }
         }
     }

@@ -6,7 +6,7 @@ use crate::pipeline::{COLOR_FORMAT, CUBE_BINDING, CameraUniform, DrawContext, LI
 use crate::present::Present;
 use crate::shadows::{self, Caster, Shadows};
 use crate::recipe::{Bindings, Recipe};
-use crate::skinned::{CharacterId, CharacterInstance, ObjectUniform, Palette, SkinnedVertex, aligned_stride, valid_sections};
+use crate::skinned::{BoneBox, CharacterId, CharacterInstance, ObjectUniform, Palette, SkinnedVertex, aligned_stride, valid_sections};
 use crate::sky::{QUAD_INDICES, body_quad, flare_quad, flare_visible, lens_flare, pixel_projection, place_body, project, sky_camera};
 use crate::textures::{GpuTextures, OutdatedTexture, Replacements, SharedView, TextureSource};
 pub use crate::viewport::ViewportTarget;
@@ -36,7 +36,13 @@ mod tile_install;
 pub use tile_install::TileInstall;
 use draws::Draws;
 mod material_upload;
+mod pack;
+mod shared_materials;
 mod spawned;
+mod turns;
+use shared_materials::{Look, MaterialId, SharedMaterials};
+use pack::Packing;
+use turns::Turns;
 use material_upload::MaterialUpload;
 mod radar_pass;
 
@@ -115,7 +121,17 @@ struct GpuDraw {
     base_vertex: i32,
     first_index: u32,
     index_count: u32,
-    material: GpuMaterial,
+    /// A later piece has a higher one.
+    number: u64,
+    /// Near pieces have near ones: see `pack`.
+    place: u32,
+    material: MaterialId,
+    kind: DrawKind,
+    fade: Option<[f32; 2]>,
+    /// Drawn in one pass that hides what is behind it, so that the order among such pieces doesn't matter.
+    solid: bool,
+    /// Pieces with a lower turn come first: see `turns`.
+    turn: u32,
     pass: Pass,
     sort_level: u8,
     center: glam::Vec3,
@@ -130,8 +146,7 @@ struct GpuDraw {
 impl GpuDraw {
     /// The plants of the terrain are the only part of it that fades with distance.
     fn is_decoration(&self) -> bool {
-        let DrawContext { kind, fade, .. } = &self.material.context;
-        *kind == DrawKind::Terrain && fade.is_some()
+        self.kind == DrawKind::Terrain && self.fade.is_some()
     }
 }
 
@@ -192,6 +207,8 @@ struct GpuTile {
     visible_projectors: Vec<bool>,
     moving: Vec<movers::MovingState>,
     name: String,
+    /// Tells it from another one of the same name.
+    number: u64,
     zone_base: u32,
     zone_count: usize,
     lightmap_base: usize,
@@ -247,6 +264,7 @@ struct GpuCharacter {
     indices: wgpu::Buffer,
     sections: Vec<GpuSection>,
     radius: f32,
+    boxes: Vec<BoneBox>,
 }
 
 #[derive(Clone, Copy)]
@@ -261,6 +279,9 @@ struct DrawInstance {
     radius: f32,
     /// What the body takes up: its middle, then its radius.
     sphere: glam::Vec4,
+    world: Mat4,
+    /// Its first bone matrix, and how many there are.
+    palette: (u32, u32),
 }
 
 struct ObjectBuffers {
@@ -371,6 +392,11 @@ pub struct Renderer {
     pawn_shadow: bool,
     keep_min_frame_rate: bool,
     materials: MaterialSlots,
+    shared: SharedMaterials,
+    /// How many pieces there have been.
+    made: u64,
+    /// How many times a tile was begun.
+    begun: u64,
     material_upload: MaterialUpload,
     time: f32,
     terrain_range: f32,
@@ -474,6 +500,9 @@ impl Renderer {
             pawn_shadow: true,
             keep_min_frame_rate: false,
             materials,
+            shared: SharedMaterials::default(),
+            made: 0,
+            begun: 0,
             material_upload: MaterialUpload::default(),
             time: 0.0,
             terrain_range: f32::INFINITY,
@@ -519,7 +548,7 @@ impl Renderer {
                 if let Some(nearest) = distances.get_mut(&Arc::as_ptr(view)) { *nearest = nearest.min(distance); }
             }
         };
-        for draw in self.draws.iter() { seen(&draw.material, draw.center.distance(eye) - draw.radius); }
+        for draw in self.draws.iter() { seen(self.shared.get(draw.material), draw.center.distance(eye) - draw.radius); }
         for instance in &self.instances {
             let Some(character) = &self.characters[instance.character] else { continue };
             for section in &character.sections { seen(&section.material, instance.center.distance(eye) - instance.radius); }
@@ -544,7 +573,7 @@ impl Renderer {
         self.queue.submit(copies.map(wgpu::CommandEncoder::finish));
         if views.is_empty() { return; }
         let new: Replacements = views.iter().map(|(old, new)| (Arc::as_ptr(old), new.clone())).collect();
-        let materials = materials_mut(&mut self.draws, &mut self.bodies, &mut self.flares, &mut self.coronas, &mut self.particle_actors, &mut self.characters, &mut self.radar.meshes);
+        let materials = materials_mut(&mut self.shared, &mut self.bodies, &mut self.flares, &mut self.coronas, &mut self.characters, &mut self.radar.meshes);
         for pass in materials.flat_map(|material| &mut material.passes) {
             if pass.views.replace(&new) {
                 pass.bind_group = bind_material(&self.device, &mut self.pipelines, &self.samplers, &self.materials.buffer, pass.slot, &pass.views, pass.key.recipe.bindings());
@@ -718,9 +747,9 @@ impl Renderer {
             return;
         }
         for &draw in near {
-            let draw = self.draws.get_mut(draw);
+            let draw = self.draws.get(draw);
             if Self::fade_slot(&self.tiles, draw).is_some() {
-                for pass in draw.material.passes.iter_mut().filter(|pass| pass.fades && pass.faded.is_none()) {
+                for pass in self.shared.get_mut(draw.material).passes.iter_mut().filter(|pass| pass.fades && pass.faded.is_none()) {
                     pass.faded = Some(self.pipelines.prepare(&self.device, pass.key.faded()));
                 }
             }
@@ -751,7 +780,7 @@ impl Renderer {
         if !self.actor_visible(draw, eye) {
             return false;
         }
-        if let Some([_, max]) = draw.material.context.fade
+        if let Some([_, max]) = draw.fade
             && (draw.center - eye).length_squared() > (draw.radius + max).powi(2)
         {
             return false;
@@ -775,9 +804,7 @@ impl Renderer {
         let (effects, map): (Vec<_>, Vec<_>) = self.particle_actors.drain(..).partition(|actor| actor.effect.is_some());
         self.particle_actors = effects;
         for actor in map {
-            for draw in actor.draws.into_iter().flatten() {
-                for pass in draw.material.passes { self.textures.release_material(pass.slot); self.materials.free.push(pass.slot); }
-            }
+            self.release_draws(actor.draws.into_iter().flatten().collect());
         }
         self.particle_time = self.time;
         self.sun_visibility = crate::light_visibility::SunVisibility::default();
@@ -943,12 +970,16 @@ impl Renderer {
             tile.zone_base -= removed.zone_count as u32;
             tile.lightmap_base -= removed.lightmap_count;
         }
+        let mut moved = rustc_hash::FxHashSet::default();
         for draw in self.draws.iter_mut() {
             if draw.tile > index {
+                moved.insert(draw.material);
                 draw.tile -= 1;
                 draw.zone -= removed.zone_count as u32;
-                draw.material.context.zone = draw.zone;
             }
+        }
+        for material in moved {
+            self.shared.get_mut(material).context.zone -= removed.zone_count as u32;
         }
         for body in &mut self.bodies {
             if body.tile > index {
@@ -980,8 +1011,8 @@ impl Renderer {
         let key = format!("{name}#lightmap{group}#revision{}", self.lightmap_revision);
         let view = self.textures.data_array_view(&self.device, &self.queue, &key, &layers);
         let previous = std::mem::replace(&mut self.lightmaps[slot], (view.clone(), layers.len() as u32)).0;
-        for draw in self.draws.iter_mut().filter(|draw| draw.tile == tile) {
-            for pass in &mut draw.material.passes {
+        for material in self.shared.iter_mut() {
+            for pass in &mut material.passes {
                 if Arc::ptr_eq(&pass.views.lightmap, &previous) {
                     pass.views.lightmap = view.clone();
                     pass.bind_group = bind_material(&self.device, &mut self.pipelines, &self.samplers, &self.materials.buffer, pass.slot, &pass.views, pass.key.recipe.bindings());
@@ -993,7 +1024,7 @@ impl Renderer {
     /// Swaps the draws of one kind in a loaded tile, keeping its zones, lightmaps and decorations (the terrain after a neighbour stitches to it).
     pub fn replace_draws(&mut self, name: &str, kind: DrawKind, draws: &[MeshDraw], textures: &mut dyn TextureSource) {
         let Some(index) = self.tiles.iter().position(|tile| tile.name == name) else { return };
-        self.remove_draws(|draw| draw.tile == index && draw.material.context.kind == kind && !draw.is_decoration());
+        self.remove_draws(|draw| draw.tile == index && draw.kind == kind && !draw.is_decoration());
         self.add_draws(index, draws, textures);
     }
 
@@ -1010,11 +1041,17 @@ impl Renderer {
 
     fn add_draws(&mut self, tile: usize, draws: &[MeshDraw], textures: &mut dyn TextureSource) {
         self.reserve_materials(draws.iter().map(|draw| draw.material.passes.len() as u32).sum());
-        for draw in draws {
-            if let Some(gpu) = self.gpu_draw(draw, textures, tile) {
-                self.draws.push(gpu);
+        let mut added = Vec::with_capacity(draws.len());
+        let (mut turns, mut packing) = (Turns::default(), Packing::new(&self.device));
+        for (draw, geometry) in draws.iter().zip(self.shared_geometry(draws)) {
+            if let Some(mut gpu) = self.gpu_draw_geometry(draw, textures, tile, geometry) {
+                turns.take(&mut gpu, draw);
+                packing.add(&gpu, &draw.indices);
+                added.push(gpu);
             }
         }
+        while packing.step(&self.device, &self.queue, &mut added) {}
+        for draw in added { self.draws.push(draw); }
     }
 
     fn remove_draws(&mut self, leaves: impl FnMut(&GpuDraw) -> bool) {
@@ -1024,7 +1061,7 @@ impl Renderer {
 
     fn release_draws(&mut self, draws: Vec<GpuDraw>) {
         for draw in draws {
-            for pass in draw.material.passes {
+            for pass in self.shared.release(draw.material).into_iter().flat_map(|material| material.passes) {
                 self.textures.release_material(pass.slot);
                 self.materials.free.push(pass.slot);
             }
@@ -1032,7 +1069,7 @@ impl Renderer {
     }
 
     fn refresh_materials(&mut self) {
-        let materials = materials_mut(&mut self.draws, &mut self.bodies, &mut self.flares, &mut self.coronas, &mut self.particle_actors, &mut self.characters, &mut self.radar.meshes);
+        let materials = materials_mut(&mut self.shared, &mut self.bodies, &mut self.flares, &mut self.coronas, &mut self.characters, &mut self.radar.meshes);
         for material in materials {
             for pass in &mut material.passes {
                 let gpu = MaterialGpu::new(&material.material, &material.material.passes[pass.pass], &material.context, self.time);
@@ -1072,11 +1109,7 @@ impl Renderer {
     }
 
     fn tint_color(&self, tint: Option<SkyTint>) -> Option<[f32; 3]> {
-        match tint? {
-            SkyTint::SkyBox => Some(self.sky.sky_box),
-            SkyTint::Hazering => Some(self.sky.hazering),
-            SkyTint::Cloud(index) => self.sky.clouds.get(index).copied(),
-        }
+        tint_color(&self.sky, tint)
     }
 
     /// O espaço em que a interface é desenhada. O original não tem fator de escala: ele desenha a
@@ -1136,10 +1169,24 @@ impl Renderer {
         Some(GpuMaterial { material: material.clone(), context, passes })
     }
 
+    /// The material of a piece of the map. Water keeps its own: its texture is drawn anew for each material.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_material(&mut self, material: &Material, context: DrawContext, mask: Option<&str>, lightmap: Option<usize>, textures: &mut dyn TextureSource, vertices: Vertices, share: bool) -> Option<MaterialId> {
+        let view = lightmap.and_then(|group| self.lightmaps.get(group)).map(|(view, _)| view);
+        let look = Look { material, context: &context, mask, lightmap: view, vertices };
+        if share && let Some(id) = self.shared.share(&look) {
+            return Some(id);
+        }
+        let hash = SharedMaterials::hash(&look);
+        let gpu = self.gpu_material(material, context, mask, lightmap, textures, vertices)?;
+        let water = gpu.passes.iter().any(|pass| self.textures.is_water(pass.slot));
+        Some(if share && !water { self.shared.add_shared(gpu, mask, hash) } else { self.shared.add(gpu) })
+    }
+
     fn gpu_draw_geometry(&mut self, draw: &MeshDraw, textures: &mut dyn TextureSource, tile: usize, geometry: Geometry) -> Option<GpuDraw> {
         let lightmap = draw.lightmap.map(|group| self.tiles[tile].lightmap_base + group);
         let zone = self.tiles[tile].zone_base + u32::from(draw.zone);
-        self.gpu_draw_with(draw, textures, tile, zone, lightmap, geometry)
+        self.gpu_draw_with(draw, textures, tile, zone, lightmap, geometry, true)
     }
 
     fn gpu_draw(&mut self, draw: &MeshDraw, textures: &mut dyn TextureSource, tile: usize) -> Option<GpuDraw> {
@@ -1148,8 +1195,15 @@ impl Renderer {
         self.gpu_draw_at(draw, textures, tile, zone, lightmap)
     }
 
+    /// A particle writes to its material, so it can't share one.
+    fn particle_draw(&mut self, draw: &MeshDraw, textures: &mut dyn TextureSource, tile: usize) -> Option<GpuDraw> {
+        let lightmap = draw.lightmap.map(|group| self.tiles[tile].lightmap_base + group);
+        let zone = self.tiles[tile].zone_base + u32::from(draw.zone);
+        self.gpu_draw_with(draw, textures, tile, zone, lightmap, self.own_geometry(draw), false)
+    }
+
     fn own_geometry(&self, draw: &MeshDraw) -> Geometry {
-        let vertices = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::cast_slice(&draw.vertices), usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST });
+        let vertices = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::cast_slice(&draw.vertices), usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC });
         let indices = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::cast_slice(&draw.indices), usage: wgpu::BufferUsages::INDEX });
         Geometry { vertices, indices, base_vertex: 0, first_index: 0 }
     }
@@ -1178,7 +1232,7 @@ impl Renderer {
                 start = end;
                 continue;
             }
-            let vertices = self.device.create_buffer(&wgpu::BufferDescriptor { label: Some("malhas do mapa"), size: vertex_bytes, usage: wgpu::BufferUsages::VERTEX, mapped_at_creation: true });
+            let vertices = self.device.create_buffer(&wgpu::BufferDescriptor { label: Some("malhas do mapa"), size: vertex_bytes, usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_SRC, mapped_at_creation: true });
             let indices = self.device.create_buffer(&wgpu::BufferDescriptor { label: Some("índices do mapa"), size: index_bytes, usage: wgpu::BufferUsages::INDEX, mapped_at_creation: true });
             {
                 let (Ok(mut vertex_view), Ok(mut index_view)) = (vertices.slice(..).get_mapped_range_mut(), indices.slice(..).get_mapped_range_mut()) else {
@@ -1211,15 +1265,17 @@ impl Renderer {
 
     fn gpu_draw_at(&mut self, draw: &MeshDraw, textures: &mut dyn TextureSource, tile: usize, zone: u32, lightmap: Option<usize>) -> Option<GpuDraw> {
         let geometry = self.own_geometry(draw);
-        self.gpu_draw_with(draw, textures, tile, zone, lightmap, geometry)
+        self.gpu_draw_with(draw, textures, tile, zone, lightmap, geometry, true)
     }
 
-    fn gpu_draw_with(&mut self, draw: &MeshDraw, textures: &mut dyn TextureSource, tile: usize, zone: u32, lightmap: Option<usize>, geometry: Geometry) -> Option<GpuDraw> {
+    #[allow(clippy::too_many_arguments)]
+    fn gpu_draw_with(&mut self, draw: &MeshDraw, textures: &mut dyn TextureSource, tile: usize, zone: u32, lightmap: Option<usize>, geometry: Geometry, share: bool) -> Option<GpuDraw> {
         let Geometry { vertices, indices, base_vertex, first_index } = geometry;
         let lightmap_slices = lightmap.and_then(|group| self.lightmaps.get(group)).map_or(0, |(_, slices)| *slices);
         let context = DrawContext { ambient: draw.actor.map(|a| a.ambient).unwrap_or_default(), kind: draw.kind, sun_affect: draw.sun_affect, zone, has_mask: draw.mask.is_some(), lightmap_slices, modulate_2x: draw.modulate_2x, fade: draw.fade, tint: draw.tint };
         let layout = if draw.instances.is_empty() { Vertices::Static } else { Vertices::Instanced };
-        let material = self.gpu_material(&draw.material, context, draw.mask.as_deref(), lightmap, textures, layout)?;
+        let material = self.draw_material(&draw.material, context, draw.mask.as_deref(), lightmap, textures, layout, share)?;
+        let solid = matches!(self.shared.get(material).passes.as_slice(), [pass] if pass.key.replaces());
         let instances = (!draw.instances.is_empty()).then(|| {
             self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("decorações"), contents: bytemuck::cast_slice(&draw.instances), usage: wgpu::BufferUsages::VERTEX })
         });
@@ -1233,7 +1289,8 @@ impl Renderer {
                 views.len() - 1
             })
         });
-        Some(GpuDraw { instances, instance_count: draw.instances.len().max(1) as u32, projector: None, source: 0, moving: None, spawned: None, vertices, indices, base_vertex, first_index, index_count: draw.indices.len() as u32, material, pass: draw.pass, sort_level: draw.material.sorting_level, center, radius, zone, sector: draw.sector, actor: draw.actor, view, tile })
+        self.made += 1;
+        Some(GpuDraw { instances, instance_count: draw.instances.len().max(1) as u32, projector: None, source: 0, moving: None, spawned: None, vertices, indices, base_vertex, first_index, index_count: draw.indices.len() as u32, number: self.made, place: pack::place(center), material, kind: draw.kind, fade: draw.fade, solid, turn: 0, pass: draw.pass, sort_level: draw.material.sorting_level, center, radius, zone, sector: draw.sector, actor: draw.actor, view, tile })
     }
 
     pub fn upload_character(&mut self, mesh: &CharacterMesh, textures: &mut dyn TextureSource) -> CharacterId {
@@ -1260,7 +1317,7 @@ impl Renderer {
             let Some(material) = self.gpu_material(&section.material, context, None, None, textures, Vertices::Skinned) else { continue };
             sections.push(GpuSection { first_index: section.first_index, index_count: section.index_count, material, translucent: section.pass == Pass::Translucent });
         }
-        GpuCharacter { vertices, indices, sections, radius: mesh.bounding_sphere[3] }
+        GpuCharacter { vertices, indices, sections, radius: mesh.bounding_sphere[3], boxes: BoneBox::all(mesh) }
     }
 
     pub fn remove_character(&mut self, id: CharacterId) {
@@ -1337,6 +1394,8 @@ impl Renderer {
                 shadow_caster: instance.shadow_caster,
                 radius,
                 sphere: instance.light_sphere.into(),
+                world: instance.world,
+                palette: (palette_start, instance.palette.len() as u32),
             });
         }
         if !self.instances.is_empty()
@@ -1389,15 +1448,15 @@ impl Renderer {
     fn animate_materials(&mut self, near: &[u32]) {
         let mut upload = std::mem::take(&mut self.material_upload);
         let mut emit = |offset, bytes: &[u8]| self.queue.write_buffer(&self.materials.buffer, offset, bytes);
-        let time = self.time;
+        let (time, sky) = (self.time, self.sky);
         let mut refresh = |material: &GpuMaterial| {
             for pass in material.passes.iter().filter(|pass| pass.animated) {
-                let gpu = MaterialGpu::at(&material.material, &material.material.passes[pass.pass], &material.context, time, self.tint_color(material.context.tint));
+                let gpu = MaterialGpu::at(&material.material, &material.material.passes[pass.pass], &material.context, time, tint_color(&sky, material.context.tint));
                 upload.push(pass.slot, &gpu, &mut emit);
             }
         };
         for &draw in near {
-            refresh(&self.draws.get(draw).material);
+            if let Some(material) = self.shared.refresh(self.draws.get(draw).material, self.frame_stamp) { refresh(material); }
         }
         let mut refreshed=vec![false;self.characters.len()];
         for instance in &self.instances {
@@ -1536,8 +1595,14 @@ impl Renderer {
         people.sort_by(|a, b| a.0.total_cmp(&b.0));
         let first_without = people.get(shadows::MAX_CASTERS).map(|person| person.0);
         people.truncate(shadows::MAX_CASTERS);
-        for (distance, caster, _) in &mut people {
+        for (distance, caster, parts) in &mut people {
             caster.opacity = shadows::opacity(*distance, first_without);
+            let bodies = parts.iter().filter(|part| part.shadow_caster).filter_map(|part| Some((part, self.characters.get(part.character)?.as_ref()?)));
+            caster.fit(bodies.flat_map(|(part, character)| {
+                let (first, bones) = (part.palette.0 as usize, part.palette.1 as usize);
+                let palette = self.palette_matrices.get(first..first + bones).unwrap_or_default();
+                character.boxes.iter().flat_map(move |bone| bone.placed(&part.world, palette))
+            }));
         }
         let groups: Vec<wgpu::BindGroup> = people
             .iter()
@@ -1652,7 +1717,7 @@ impl Renderer {
                 let sky_view = sky_camera(camera, glam::Vec3::from(self.zone(zone).sky_location));
                 let group0 = self.group0(&sky_view, aspect);
                 pass.set_bind_group(0, &group0, &[]);
-                self.draw_all(&mut pass, &ordered(sky.iter().copied().filter(|draw| draw.zone == zone), sky_view.eye));
+                self.draw_all(&mut pass, &self.ordered(sky.iter().copied().filter(|draw| draw.zone == zone), sky_view.eye));
                 self.draw_bodies(&mut pass, zone, &sky_view, aspect);
             }
             color_load = wgpu::LoadOp::Load;
@@ -1660,7 +1725,7 @@ impl Renderer {
         let group0 = self.group0(camera, aspect);
         let mut pass = begin_pass(encoder, "mundo", color, depth, color_load);
         pass.set_bind_group(0, &group0, &[]);
-        let draws = ordered(world.into_iter().filter(|draw| self.sector_visible(draw, &frustum, camera.eye)), camera.eye);
+        let draws = self.ordered(world.into_iter().filter(|draw| self.sector_visible(draw, &frustum, camera.eye)), camera.eye);
         let split = draws.iter().position(|draw| draw.pass == Pass::Translucent).unwrap_or(draws.len());
         let (solid, translucent) = draws.split_at(split);
         self.draw_all(&mut pass, solid);
@@ -1824,15 +1889,27 @@ impl Renderer {
         let mut previous_pipeline=None;
         let mut previous_material=None;
         let mut bound: Option<(&wgpu::Buffer, &wgpu::Buffer)> = None;
-        for &draw in draws {
+        let mut rest = draws;
+        while let Some((&draw, after)) = rest.split_first() {
+            let fade = Self::fade_slot(&self.tiles, draw);
+            // Pieces of one material that follow each other in the buffer are drawn as one. With several passes each piece
+            // stays alone, since all of them come before the next piece.
+            let mut end = draw.first_index + draw.index_count;
+            let joined = if fade.is_none() && draw.joins() && self.shared.get(draw.material).passes.len() == 1 {
+                after.iter().take_while(|next| {
+                    let joins = next.first_index == end && next.base_vertex == draw.base_vertex && next.material == draw.material && next.joins() && next.indices == draw.indices && next.vertices == draw.vertices && Self::fade_slot(&self.tiles, next).is_none();
+                    if joins { end += next.index_count; }
+                    joins
+                }).count()
+            } else { 0 };
+            rest = &after[joined..];
             if let Some(instances) = &draw.instances { pass.set_vertex_buffer(1, instances.slice(..)); }
             if bound != Some((&draw.vertices, &draw.indices)) {
                 pass.set_vertex_buffer(0, draw.vertices.slice(..));
                 pass.set_index_buffer(draw.indices.slice(..), wgpu::IndexFormat::Uint32);
                 bound = Some((&draw.vertices, &draw.indices));
             }
-            let fade = Self::fade_slot(&self.tiles, draw);
-            for gpu_pass in &draw.material.passes {
+            for gpu_pass in &self.shared.get(draw.material).passes {
                 let faded = fade.zip(gpu_pass.faded);
                 let id = faded.map_or(gpu_pass.pipeline, |(_, pipeline)| pipeline);
                 let Some(pipeline) = self.pipelines.get(id) else { continue };
@@ -1849,19 +1926,74 @@ impl Renderer {
                     pass.set_bind_group(1, &gpu_pass.bind_group, &[0]);
                     previous_material=Some(gpu_pass.slot);
                 }
-                pass.draw_indexed(draw.first_index..draw.first_index + draw.index_count, draw.base_vertex, 0..draw.instance_count);
+                pass.draw_indexed(draw.first_index..end, draw.base_vertex, 0..draw.instance_count);
             }
         }
+    }
+
+    /// The order a frame draws in.
+    fn ordered<'a>(&self, draws: impl Iterator<Item = &'a GpuDraw>, eye: glam::Vec3) -> Vec<&'a GpuDraw> {
+        let mut opaque = Vec::new();
+        let mut layers = Vec::new();
+        let mut translucent = Vec::new();
+        let mut projectors = Vec::new();
+        for draw in draws {
+            match draw.pass {
+                Pass::Opaque => opaque.push(draw),
+                Pass::Layer(_) => layers.push(draw),
+                Pass::Translucent => translucent.push(draw),
+                Pass::Projector => projectors.push(draw),
+            }
+        }
+        // The level's BSP goes first: its shell lies flush with the static meshes, closer than the depth buffer resolves.
+        let after_the_shell = |draw: &&GpuDraw| draw.kind != DrawKind::Bsp;
+        opaque.sort_by_key(after_the_shell);
+        let solid = |draw: &&GpuDraw| draw.solid && Self::fade_slot(&self.tiles, draw).is_none();
+        for run in opaque.chunk_by_mut(|a, b| solid(a) == solid(b)) {
+            if run.first().is_some_and(solid) {
+                run.sort_by_key(|draw| {
+                    // What was added later, as doors and spawned things are, stays after the rest.
+                    let group = match draw.kind {
+                        DrawKind::Bsp => 0,
+                        _ if draw.moving.is_some() || draw.spawned.is_some() => 3,
+                        DrawKind::Terrain => 1,
+                        _ => 2,
+                    };
+                    let grouped = matches!(group, 1 | 2);
+                    // The order they are packed in, so that it stays the same before, during and after that.
+                    (group, if grouped { draw.order() } else { 0 })
+                });
+            }
+        }
+        layers.sort_by_key(|draw| match draw.pass {
+            // The sectors of the ground lie side by side, so within a layer their order doesn't matter.
+            Pass::Layer(layer) if draw.kind == DrawKind::Terrain => (layer, draw.order()),
+            Pass::Layer(layer) => (layer, 0),
+            _ => (0, 0),
+        });
+        translucent.sort_by(|a, b| {
+            let da = (a.center - eye).length_squared();
+            let db = (b.center - eye).length_squared();
+            db.total_cmp(&da).then(a.sort_level.cmp(&b.sort_level))
+        });
+        opaque.into_iter().chain(layers).chain(projectors).chain(translucent).collect()
+    }
+}
+
+fn tint_color(sky: &SkyState, tint: Option<SkyTint>) -> Option<[f32; 3]> {
+    match tint? {
+        SkyTint::SkyBox => Some(sky.sky_box),
+        SkyTint::Hazering => Some(sky.hazering),
+        SkyTint::Cloud(index) => sky.clouds.get(index).copied(),
     }
 }
 
 /// Everything in the world that has a material, except the shadows, which are made anew for each frame.
-fn materials_mut<'a>(draws: &'a mut Draws, bodies: &'a mut [GpuBody], flares: &'a mut [GpuFlare], coronas: &'a mut [GpuCorona], particle_actors: &'a mut [particles::GpuEmitter], characters: &'a mut [Option<GpuCharacter>], radar: &'a mut [Option<GpuCharacter>]) -> impl Iterator<Item = &'a mut GpuMaterial> {
-    draws.materials_mut()
+fn materials_mut<'a>(shared: &'a mut SharedMaterials, bodies: &'a mut [GpuBody], flares: &'a mut [GpuFlare], coronas: &'a mut [GpuCorona], characters: &'a mut [Option<GpuCharacter>], radar: &'a mut [Option<GpuCharacter>]) -> impl Iterator<Item = &'a mut GpuMaterial> {
+    shared.iter_mut()
         .chain(bodies.iter_mut().map(|body| &mut body.material))
         .chain(flares.iter_mut().map(|flare| &mut flare.material))
         .chain(coronas.iter_mut().map(|corona| &mut corona.material))
-        .chain(particle_actors.iter_mut().flat_map(|actor| actor.draws.iter_mut().flatten()).map(|draw| &mut draw.material))
         .chain(characters.iter_mut().chain(radar).flatten().flat_map(|character| &mut character.sections).map(|section| &mut section.material))
 }
 
@@ -1926,42 +2058,4 @@ fn world_pass<'a>(encoder: &'a mut wgpu::CommandEncoder, label: &str, color: &wg
         depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment { view: depth, depth_ops: Some(wgpu::Operations { load: depth_load, store: wgpu::StoreOp::Store }), stencil_ops: None }),
         ..Default::default()
     })
-}
-
-fn ordered<'a>(draws: impl Iterator<Item = &'a GpuDraw>, eye: glam::Vec3) -> Vec<&'a GpuDraw> {
-    let mut opaque = Vec::new();
-    let mut layers = Vec::new();
-    let mut translucent = Vec::new();
-    let mut projectors = Vec::new();
-    for draw in draws {
-        match draw.pass {
-            Pass::Opaque => opaque.push(draw),
-            Pass::Layer(_) => layers.push(draw),
-            Pass::Translucent => translucent.push(draw),
-            Pass::Projector => projectors.push(draw),
-        }
-    }
-    let replaces = |draw: &&GpuDraw| {
-        draw.material.passes.first().is_some_and(|pass| {
-            pass.key.dst == l2_catalog::BlendFactor::Zero && pass.key.src == l2_catalog::BlendFactor::One && pass.key.z_write && pass.key.z_test && !pass.fades
-        })
-    };
-    // The level's BSP goes first: its shell lies flush with the static meshes, closer than the depth buffer resolves.
-    let after_the_shell = |draw: &&GpuDraw| draw.material.context.kind != DrawKind::Bsp;
-    opaque.sort_by_key(after_the_shell);
-    for run in opaque.chunk_by_mut(|a, b| replaces(a) == replaces(b)) {
-        if run.first().is_some_and(replaces) {
-            run.sort_by_key(|d| (after_the_shell(d), d.material.passes.first().map_or(u32::MAX, |pass| pass.slot)));
-        }
-    }
-    layers.sort_by_key(|d| match d.pass {
-        Pass::Layer(i) => i,
-        _ => 0,
-    });
-    translucent.sort_by(|a, b| {
-        let da = (a.center - eye).length_squared();
-        let db = (b.center - eye).length_squared();
-        db.total_cmp(&da).then(a.sort_level.cmp(&b.sort_level))
-    });
-    opaque.into_iter().chain(layers).chain(projectors).chain(translucent).collect()
 }
