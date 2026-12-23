@@ -4522,6 +4522,28 @@ impl GameUi {
             && !self.html_form_focused()
     }
 
+    /// Whether a text field holds the keyboard. Asking types nothing.
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub fn takes_paste(&mut self) -> bool {
+        self.key(InputKey::Char(killer_ui::text_edit::PASTE_NOTHING)) != KeyAction::Ignored
+    }
+
+    /// Types `text` into the field that holds the keyboard, which applies its own limit and character set. Without
+    /// one nothing happens. Line breaks at the end are dropped, those inside become spaces.
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub fn paste(&mut self, text: &str) {
+        if !self.takes_paste() {
+            return;
+        }
+        for c in killer_ui::text_edit::pasted_chars(text.trim_end_matches(['\r', '\n'])) {
+            let line = &self.chat.input;
+            if self.chat_holds_keyboard() && line.selection().is_none() && line.text.chars().count() >= killer_ui::chat::MAX_PASTED_LINE {
+                return;
+            }
+            self.key(InputKey::Char(c));
+        }
+    }
+
     pub fn unfocus_chat(&mut self) {
         self.chat.focused = false;
     }
@@ -7741,6 +7763,41 @@ pub(crate) mod tests {
         press_room_edit(&mut ui);
         assert_eq!(ui.key(paste_nothing), KeyAction::Consumed);
         assert_eq!(ui.keys.party_room.edit.get_text(), None);
+    }
+
+    #[test]
+    fn a_paste_goes_to_the_focused_field_without_line_breaks_and_cut_to_its_limit() {
+        let mut ui = html_edit_ui();
+        press_html_edit(&mut ui, WindowId::NPC_HTML);
+        assert!(ui.takes_paste());
+        ui.paste("Forest\r\nBow\n");
+        assert_eq!(html_field_text(&ui, WindowId::NPC_HTML), "Forest Bow");
+        assert!(ui.chat.input.text.is_empty());
+        let mut ui = native_edit_ui();
+        ui.chat.focused = true;
+        for c in "ab".chars() { ui.key(InputKey::Char(c)); }
+        ui.paste("pasted words\n");
+        assert_eq!(ui.chat.input.text, "abpasted words");
+        ui.paste(&"x".repeat(500));
+        assert_eq!(ui.chat.input.text.chars().count(), killer_ui::chat::MAX_PASTED_LINE);
+        ui.chat.input.click(0, true);
+        ui.paste("Sold: ");
+        assert!(ui.chat.input.text.starts_with("Sold: "));
+        ui.open_dialog(&Dialog::PetName, &World::default(), None, Instant::now());
+        ui.paste("Wolfie");
+        assert_eq!(ui.dialog.as_ref().unwrap().view.input.as_ref().unwrap().text, "Wolfie");
+    }
+
+    #[test]
+    fn a_paste_without_a_focused_field_goes_nowhere() {
+        for enter_chatting in [false, true] {
+            let mut ui = html_edit_ui();
+            ui.keys.enter_chatting = enter_chatting;
+            assert!(!ui.takes_paste());
+            ui.paste("pasted words");
+            assert!(!ui.chat.focused && ui.chat.input.text.is_empty());
+            assert_eq!(html_field_text(&ui, WindowId::NPC_HTML), "");
+        }
     }
 
     #[test]

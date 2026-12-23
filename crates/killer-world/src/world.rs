@@ -1428,10 +1428,12 @@ impl World {
             WorldEvent::ChangeMoveType(c) => self.update(c.object_id, |e| e.running = c.running),
             WorldEvent::ChangeWaitType(c) => {
                 let position = Vec3::new(c.x as f32, c.y as f32, c.z as f32);
-                let me = self.is_me(c.object_id);
+                let me = self.is_me(c.object_id) && !self.spectating;
                 let change = WaitChange::from_packet(c.kind);
                 self.update(c.object_id, |e| {
-                    if !me {
+                    if !me && c.sitting {
+                        movement::settle(e, position);
+                    } else if !me {
                         movement::adjust_pawn_location(e, position);
                     }
                     if e.sitting != c.sitting {
@@ -2628,6 +2630,9 @@ impl World {
                 let stop_heading = existing.stop_heading;
                 let speed_bonus = existing.speed_bonus;
                 let speed_bonus_left = existing.speed_bonus_left;
+                let vehicle = existing.vehicle;
+                let settled = matches!(fresh.kind, EntityKind::Player { .. }) && (fresh.sitting || matches!(fresh.store_type, 1 | 3 | 5 | 8));
+                let place = fresh.position;
                 let relation = existing.relation;
                 let interaction = (existing.auto_attack, existing.surrender_war_id);
                 let target = existing.target;
@@ -2650,6 +2655,10 @@ impl World {
                 existing.stop_heading = stop_heading;
                 existing.speed_bonus = speed_bonus;
                 existing.speed_bonus_left = speed_bonus_left;
+                existing.vehicle = vehicle;
+                if settled {
+                    movement::settle(existing, place);
+                }
                 existing.relation = relation;
                 if matches!(existing.kind, EntityKind::Player { .. }) {
                     (existing.auto_attack, existing.surrender_war_id) = interaction;
@@ -3296,7 +3305,9 @@ mod tests {
         }));
         world.apply_world(&WorldEvent::NpcInfo(npc(1)));
         assert_eq!(world.entities[&1].dest, Some(Vec3::new(100.0, 200.0, 30.0)));
-        world.apply_world(&WorldEvent::CharInfo(Box::new(char_info(2))));
+        let mut standing = char_info(2);
+        standing.sitting = false;
+        world.apply_world(&WorldEvent::CharInfo(Box::new(standing.clone())));
         world.apply_world(&WorldEvent::MoveToLocation(MoveToLocation {
             object_id: 2,
             to_x: 7,
@@ -3306,7 +3317,7 @@ mod tests {
             y: 2,
             z: 3,
         }));
-        world.apply_world(&WorldEvent::CharInfo(Box::new(char_info(2))));
+        world.apply_world(&WorldEvent::CharInfo(Box::new(standing)));
         assert_eq!(world.entities[&2].dest, Some(Vec3::new(7.0, 8.0, 9.0)));
     }
 
@@ -3732,6 +3743,71 @@ mod tests {
         assert_eq!(me.heading, 5);
     }
 
+    /// Someone walks 171 units to their spot. The client was busy, so whatever follows arrives together with the walk.
+    fn walker_behind_the_server() -> (World, CharInfo) {
+        let mut world = World::default();
+        let mut c = char_info(2);
+        (c.x, c.y, c.z, c.sitting) = (82578, 148890, -3472, false);
+        world.apply_world(&WorldEvent::CharInfo(Box::new(c.clone())));
+        world.apply_world(&WorldEvent::MoveToLocation(MoveToLocation {
+            object_id: 2,
+            to_x: 82695,
+            to_y: 149015,
+            to_z: -3472,
+            x: 82578,
+            y: 148890,
+            z: -3472,
+        }));
+        (c.x, c.y) = (82695, 149015);
+        (world, c)
+    }
+
+    fn distance_after_a_minute(world: &mut World) -> f32 {
+        for _ in 0..600 {
+            world.tick(0.1);
+        }
+        (world.entities[&2].position - Vec3::new(82695.0, 149015.0, -3472.0)).truncate().length()
+    }
+
+    #[test]
+    fn someone_who_sits_down_while_the_client_is_behind_sits_where_the_server_says() {
+        let (mut world, c) = walker_behind_the_server();
+        world.apply_world(&WorldEvent::StopMove(StopMove { object_id: 2, x: c.x, y: c.y, z: c.z, heading: 0 }));
+        world.apply_world(&WorldEvent::ChangeWaitType(ChangeWaitType { object_id: 2, kind: 0, sitting: true, x: c.x, y: c.y, z: c.z }));
+        assert!(distance_after_a_minute(&mut world) < 20.0);
+        assert!(world.entities[&2].sitting);
+    }
+
+    #[test]
+    fn an_opened_shop_stands_where_the_server_says_and_a_walker_keeps_the_local_place() {
+        for (sitting, store_type) in [(true, 0), (false, 1), (false, 3), (false, 5), (false, 8)] {
+            let (mut world, mut c) = walker_behind_the_server();
+            (c.sitting, c.store_type) = (sitting, store_type);
+            world.apply_world(&WorldEvent::CharInfo(Box::new(c)));
+            let e = &world.entities[&2];
+            assert!(e.dest.is_none());
+            assert_eq!(e.position, Vec3::new(82695.0, 149015.0, -3472.0));
+        }
+        let (mut world, c) = walker_behind_the_server();
+        world.apply_world(&WorldEvent::CharInfo(Box::new(c)));
+        assert_eq!(world.entities[&2].position, Vec3::new(82578.0, 148890.0, -3472.0));
+        assert!(world.entities[&2].dest.is_some());
+    }
+
+    /// Aboard, `CharInfo` carries coordinates inside the vehicle.
+    #[test]
+    fn a_passenger_who_sits_stays_aboard() {
+        let (mut world, mut c) = walker_behind_the_server();
+        world.apply_world(&WorldEvent::GetOnVehicle(VehicleBoarding { object_id: 2, vehicle_id: 500, x: 10, y: 0, z: 5 }));
+        let aboard = world.entities[&2].position;
+        (c.x, c.y, c.z, c.sitting) = (10, 0, 5, true);
+        for _ in 0..2 {
+            world.apply_world(&WorldEvent::CharInfo(Box::new(c.clone())));
+            assert_eq!(world.entities[&2].position, aboard);
+            assert_eq!(world.entities[&2].vehicle, Some(500));
+        }
+    }
+
     #[test]
     fn delete_object_removes() {
         let mut world = World::default();
@@ -3813,7 +3889,7 @@ mod tests {
         }));
         assert!(world.entities[&1].sitting);
         assert!(world.entities[&1].dest.is_none());
-        assert_eq!(world.entities[&1].position, Vec3::new(10.0, 20.0, 30.0));
+        assert_eq!(world.entities[&1].position, Vec3::new(5.0, 6.0, 7.0));
         world.apply_world(&WorldEvent::ChangeWaitType(ChangeWaitType {
             object_id: 1,
             kind: 0,

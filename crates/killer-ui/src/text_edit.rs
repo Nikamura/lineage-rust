@@ -35,6 +35,10 @@ pub fn pasted_chars(text: &str) -> impl Iterator<Item = char> {
         .take(MAX_PASTE_CHARS)
 }
 
+/// The control character Ctrl+V makes. No field types it, but the one that holds the keyboard takes it, so it tells
+/// whether there is a field to paste into.
+pub const PASTE_NOTHING: char = '\u{16}';
+
 /// The host marks the press it is about to dispatch as the second of a double click.
 pub fn set_double_click(double: bool) {
     DOUBLE_CLICK.with(|flag| flag.set(double));

@@ -1,4 +1,4 @@
-// Whether a keydown is the lobby paste shortcut (Ctrl+V or Cmd+V), so main.js can leave
+// Whether a keydown is the paste shortcut (Ctrl+V or Cmd+V), so main.js can leave
 // it unforwarded and let the browser's paste event carry the clipboard exactly once.
 //
 // Two identifiers count. The logical one is the letter the layout labels V, wherever the
@@ -10,8 +10,8 @@
 // with dispatched synthetic events rather than a real layout switch, and other layouts
 // may label the position in ways this predicate does not cover. AltGr (altKey plus the
 // AltGraph modifier state) and IME composition keep typing normally.
-export function isPasteShortcut(event, inLobby) {
-    if (!inLobby || event.isComposing || event.altKey || event.getModifierState?.('AltGraph')) return false;
+export function isPasteShortcut(event) {
+    if (event.isComposing || event.altKey || event.getModifierState?.('AltGraph')) return false;
     if (!event.ctrlKey && !event.metaKey) return false;
     if (event.key === 'v' || event.key === 'V') return true;
     return event.code === 'KeyV' && event.key.length === 1 && /\p{L}/u.test(event.key) && !/\p{Script=Latin}/u.test(event.key);

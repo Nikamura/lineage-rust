@@ -61,6 +61,7 @@ pub struct WebClient {
     lobby_ui: crate::lobby_ui::LobbyUi,
     boot_lobby: crate::lobby::Lobby,
     lobby_ui_enabled: bool,
+    paste_refused: bool,
     lobby_shift: bool,
     lobby_actions: Vec<serde_json::Value>,
     table_cache: crate::table_cache::SessionTables,
@@ -424,7 +425,23 @@ impl WebClient {
             if let Some(lobby) = &mut self.lobby { lobby.c4_paste(&text); }
             return;
         }
-        if self.runtime.is_none() && self.lobby_ui_enabled { self.lobby_ui.input.paste(text); }
+        let refused = std::mem::take(&mut self.paste_refused);
+        if let Some(runtime) = &mut self.runtime {
+            if !refused && !runtime.spectating { runtime.ui.paste(&text); }
+            return;
+        }
+        if self.lobby_ui_enabled { self.lobby_ui.input.paste(text); }
+    }
+
+    /// Ctrl+V or Cmd+V pressed in the world. A focused text field waits for the paste event that the browser sends next.
+    /// Otherwise V does what it does in the game, and that paste goes nowhere, even if the key opened the chat line.
+    pub fn paste_key(&mut self, text: &str, vk: u32, alt: bool, pressed: bool, repeat: bool) {
+        if self.runtime.as_mut().is_some_and(|runtime| !runtime.spectating && runtime.ui.takes_paste()) {
+            self.paste_refused = false;
+            return;
+        }
+        self.keyboard(text, vk, alt, pressed, repeat);
+        self.paste_refused = true;
     }
 
     fn show_loading_art(&mut self) {
@@ -524,7 +541,7 @@ impl WebClient {
         Ok(Self { renderer, adapter, surface, config, depth, environment: Environment::default(),timeenv:None,
             free_camera: FreeCamera { position: Vec3::new(81000.0,146000.0,-2200.0), yaw: direction.y.atan2(direction.x), pitch: direction.z.asin() },
             movement: Movement::default(),
-            touch_input: Default::default(), runtime: None, lobby:None, lobby_ui, boot_lobby:crate::lobby::Lobby::new(Default::default()), lobby_ui_enabled:true, lobby_shift:false, lobby_actions:Vec::new(), table_cache:Default::default(), audio_enabled:false, parked_audio:None, entry_events:Default::default(), loading_stats:String::new(), background_loading:false, pending_world:None, recast:false, loading_art:false, progress:None, pending_events:Vec::new(), render_ms:0.0,hud_ms:0.0,render_frames:0,scale: scale.max(0.1), click: Default::default(), ui_drag: false, right_pressed_at: None,
+            touch_input: Default::default(), runtime: None, lobby:None, lobby_ui, boot_lobby:crate::lobby::Lobby::new(Default::default()), lobby_ui_enabled:true, paste_refused:false, lobby_shift:false, lobby_actions:Vec::new(), table_cache:Default::default(), audio_enabled:false, parked_audio:None, entry_events:Default::default(), loading_stats:String::new(), background_loading:false, pending_world:None, recast:false, loading_art:false, progress:None, pending_events:Vec::new(), render_ms:0.0,hud_ms:0.0,render_frames:0,scale: scale.max(0.1), click: Default::default(), ui_drag: false, right_pressed_at: None,
             show_interface:false,direct:false,network: Default::default(),
             validate: Default::default(),
             camera: Camera { eye: Vec3::new(81000.0,146000.0,-2200.0), target: Vec3::new(83400.0,148000.0,-3400.0),
@@ -815,6 +832,7 @@ impl WebClient {
     }
 
     pub fn keyboard(&mut self, text: &str, vk: u32, alt: bool, pressed: bool, repeat: bool) {
+        if pressed {self.paste_refused=false;}
         if self.c4_lobby() {
             if vk==0x10 {self.lobby_shift=pressed;}
             let shift=self.lobby_shift;
