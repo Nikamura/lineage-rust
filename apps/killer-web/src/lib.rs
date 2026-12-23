@@ -194,6 +194,9 @@ pub mod items;
 #[cfg(target_arch = "wasm32")]
 #[path = "../../killer/src/server_objects.rs"]
 pub mod server_objects;
+#[cfg(target_arch = "wasm32")]
+#[path = "../../killer/src/ferries.rs"]
+pub mod ferries;
 
 #[cfg(target_arch = "wasm32")]
 #[path = "../../killer/src/ui_video.rs"]
