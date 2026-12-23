@@ -563,6 +563,8 @@ pub struct ChatView {
 }
 
 pub const LIST_CAPACITY: usize = 200;
+/// The server refuses a longer line and sends none of it. Typing may go past it, a paste is cut.
+pub const MAX_PASTED_LINE: usize = 105;
 pub const MIN_HEIGHT: f32 = 187.0;
 pub const MAX_HEIGHT: f32 = 502.0;
 

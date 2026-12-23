@@ -482,6 +482,7 @@ function handle(data) {
         else if (data.type === 'wheel') client.wheel(...data.values);
         else if (data.type === 'keyboard') client.keyboard(...data.values);
         else if (data.type === 'lobbyDemo') client.lobby_demo(data.name);
+        else if (data.type === 'pasteKey') client.paste_key(...data.values);
         else if (data.type === 'paste') client.paste(data.text);
         else if (data.type === 'focus') client.focus(data.focused);
         else if (data.type === 'interface') client.show_interface(data.value);

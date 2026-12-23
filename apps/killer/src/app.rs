@@ -4868,7 +4868,7 @@ fn text_shortcut(code: KeyCode, clipboard: &mut clipboard::Clipboard, mut send: 
             let mut chars = killer_ui::text_edit::pasted_chars(&text).peekable();
             if chars.peek().is_none() {
                 // Nothing to paste still reaches the field as the control character Ctrl+V makes, which no field types.
-                return send(InputKey::Char(PASTE_NOTHING));
+                return send(InputKey::Char(killer_ui::text_edit::PASTE_NOTHING));
             }
             let mut taken = false;
             for c in chars {
@@ -4881,8 +4881,6 @@ fn text_shortcut(code: KeyCode, clipboard: &mut clipboard::Clipboard, mut send: 
         _ => false,
     }
 }
-
-const PASTE_NOTHING: char = '\u{16}';
 
 /// The system clipboard. Phones and the browser have none we can reach from here.
 mod clipboard {
@@ -5176,7 +5174,7 @@ mod tests {
                 sent.push(key);
                 taken
             });
-            assert_eq!((result, sent), (taken, vec![InputKey::Char(PASTE_NOTHING)]));
+            assert_eq!((result, sent), (taken, vec![InputKey::Char(killer_ui::text_edit::PASTE_NOTHING)]));
         }
     }
 
