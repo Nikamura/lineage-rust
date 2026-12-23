@@ -3690,7 +3690,11 @@ impl App {
                 host.stop_all_voice(killer_ui::lobby_select::VOICE_FADE, false);
             }
         }
+        let on_deck = self.world.me.as_ref().map(|me| me.position);
         self.world.tick_vehicles(pace::engine_delta(elapsed));
+        if let (Some(from), Some(me), Some(view)) = (on_deck, &self.world.me, &mut self.world_view) {
+            view.camera.carry(from, me.position);
+        }
         let before = self.walk.snapshot(&self.world);
         let me_before = self.world.me.as_ref().map(|me| me.position);
         if let Some(view) = self.world_view.as_ref() {

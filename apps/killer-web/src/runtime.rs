@@ -809,7 +809,9 @@ impl Runtime {
         }
         self.advance_neighbours(renderer);
         renderer.set_movers_auto_tick(false);
+        let on_deck=self.world.me.as_ref().map(|me|me.position);
         self.world.tick_vehicles(dt);
+        if let (Some(from),Some(me))=(on_deck,&self.world.me) {self.orbit.carry(from,me.position);}
         self.ferries.sync(&self.world,renderer);
         renderer.tick_movers(dt);
         self.moving_trace.sync(renderer);
