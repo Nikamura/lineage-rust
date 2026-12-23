@@ -576,6 +576,8 @@ mod tests {
             Arc::new(match path {
                 "white" => solid(1, 1, [255, 255, 255, 255]),
                 "checker8" => halves(),
+                "see-through" => solid(1, 1, [27, 26, 27, 136]),
+                "clear" => solid(1, 1, [27, 26, 27, 0]),
                 _ => solid(2, 2, [255, 0, 0, 255]),
             })
         }
@@ -684,6 +686,23 @@ mod tests {
         let rgba = headless.render(&camera(), &env()).unwrap();
         let p = pixel(&rgba, 32, 32);
         assert!(p[0] > CLEAR_RGBA[0] && p[0] < 255, "{p:?}");
+    }
+
+    #[test]
+    fn a_solid_background_hides_the_world_only_where_its_picture_has_something() {
+        let Ok(mut headless) = Headless::new(64, 64) else { return };
+        let mut shown = |texture: &str, alpha: f32| {
+            let mut list = DrawList::default();
+            list.draw_texture(0, 0, 64, 64, 0, 0, 64, 64, "white", 1.0);
+            list.draw_texture(0, 0, 64, 64, 0, 0, 64, 64, texture, alpha);
+            headless.renderer_mut().set_ui(&list, &mut Checker);
+            pixel(&headless.render(&camera(), &env()).unwrap(), 32, 32)
+        };
+        let solid = killer_ui::window_back::SOLID_ALPHA;
+        assert_eq!(shown("see-through", solid), [27, 26, 27, 255]);
+        assert_eq!(shown("clear", solid), [255; 4]);
+        // as the picture is, almost half of the white below shows
+        assert!((130..140).contains(&shown("see-through", 1.0)[0]));
     }
 
     #[test]

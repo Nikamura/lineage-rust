@@ -4450,6 +4450,13 @@ impl ApplicationHandler for App {
         event_loop.set_control_flow(winit::event_loop::ControlFlow::Wait);
     }
 
+    // The event loop closes the connection to the display when it ends, and the app
+    // outlives it. A swapchain dropped after that crashes in the graphics driver on Wayland.
+    fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
+        self.splash = None;
+        self.stage = None;
+    }
+
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         #[cfg(target_os = "android")]
         {
@@ -5245,10 +5252,15 @@ mod tests {
     #[test]
     fn the_option_ini_written_is_the_one_the_client_reads_whatever_its_case() {
         let root = std::env::temp_dir().join(format!("killer-option-ini-{}", std::process::id()));
+        // A run that failed left its files, and process numbers come back.
+        let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("system")).unwrap();
         assert_eq!(option_ini_path(&root).file_name().unwrap(), "option.ini");
         std::fs::write(root.join("system/Option.INI"), b"[Video]\n").unwrap();
-        assert_eq!(option_ini_path(&root).file_name().unwrap(), "Option.INI");
+        // On the usual disk of a Mac both names are one file, which is then there under the name that was asked for.
+        if !root.join("system/option.ini").exists() {
+            assert_eq!(option_ini_path(&root).file_name().unwrap(), "Option.INI");
+        }
         for (name, text) in [("Option.INI", "[Video]\nOther=1\n"), ("option.ini", "[Video]\nMine=1\n"), ("aption.ini", "")] { std::fs::write(root.join("system").join(name), text).unwrap(); }
         let mut client = Client::open(&root).unwrap();
         crate::ui_option_config::save(&option_ini_path(&root), &[crate::ui_option_config::ConfigEdit::new("Video", "Saved", "7")]).unwrap();
@@ -5461,6 +5473,119 @@ mod tests {
         assert_eq!(packet[0], 0x12);
         assert_eq!(packet.len(), 21);
         assert_eq!(app.world.inventory.items[0].count, 5);
+    }
+
+    // Each window over a town by day and by night, as it was before its background became
+    // solid (left) and as it is now (right): docs/renders/window-<name>-<day|night>.png.
+    #[test]
+    #[ignore]
+    fn windows_over_bright_and_dark_scenery_with_client_data() {
+        std::thread::Builder::new().stack_size(16 << 20).spawn(windows_over_scenery).unwrap().join().unwrap();
+    }
+
+    fn windows_over_scenery() {
+        use killer_ui::window::WindowId;
+        const SIZE: (u32, u32) = (1024, 768);
+        let root = std::env::var_os("KILLER_CLIENT_DIR").map(PathBuf::from).expect("KILLER_CLIENT_DIR");
+        let mut client = Client::open(&root).unwrap();
+        let mut loaded = load_tile(&root, "22_22", Some((Vec3::new(83400.0, 148000.0, -3400.0), 16384)), true, Some((SIZE.0 as i32, SIZE.1 as i32))).unwrap();
+        let tables = loaded.tables.take().unwrap().unwrap();
+        let mut ui = loaded.ui.take().unwrap().unwrap();
+        ui.set_tab_names(&tables);
+        ui.options.transparency = true;
+        let camera = loaded.camera.camera();
+        let mut world = characters::demo_world(camera.target, 0, 0);
+        crate::ui_keys::demo_fill(&mut world);
+        let mut headless = killer_render::headless::Headless::new(SIZE.0, SIZE.1).unwrap();
+        headless.upload(&loaded.scene, &mut BankSource { bank: &mut loaded.bank, catalog: client.catalog() });
+        if let Some(sky) = &loaded.sky {
+            headless.renderer_mut().add_tile("sky", sky, &mut BankSource { bank: &mut loaded.bank, catalog: client.catalog() });
+        }
+        let page = |item_id| l2_net::game::packets::NpcHtmlMessage {
+            npc_object_id: 2,
+            item_id,
+            html: "<html><body>Greetings, traveller.<br>The letters of this page should be easy to read, whatever stands behind the window.<br><a action=\"bypass -h x\">Ask about the road</a></body></html>".into(),
+        };
+        let renders = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/renders");
+        for name in ["npc", "item", "shop", "inventory", "skills", "quests", "board", "options", "recipe"] {
+            for window in &mut ui.desktop.windows { window.visible = false; }
+            ui.sync_windows(&world, Some(&tables), Instant::now());
+            match name {
+                "npc" => ui.open_npc_html(&page(0)),
+                "item" => ui.open_npc_html_with(&page(57), Some(&tables)),
+                "shop" => ui.shop_event(&crate::ui_shop::ShopWindow::demo_event(false), Some(&tables)),
+                "board" => ui.show_board(Some((&[], "<html><body><center>Community Board<br>The letters of this page should be easy to read, whatever stands behind the window.</center></body></html>"))),
+                "recipe" => {
+                    let id = tables.recipes.iter().filter(|(_, recipe)| recipe.materials.len() > 3).map(|(id, _)| *id).min().unwrap();
+                    let owned = tables.recipes[&id].materials[0].item_id;
+                    world.inventory.items.push(l2_net::game::InventoryItem { object_id: 97002, item_id: owned as _, count: 9999, ..Default::default() });
+                    let info = l2_net::game::RecipeItemMakeInfo { recipe_id: id, common: false, mp: 320, max_mp: 500, status: 1 };
+                    world.recipes.make_info = Some(info);
+                    ui.keys.recipes.world_event(&WorldEvent::RecipeItemMakeInfo(info));
+                }
+                name => ui.keys.open_demo_windows(&mut ui.desktop, if name == "options" { "option" } else { name }),
+            }
+            let shown = match name {
+                "npc" => WindowId::NPC_HTML,
+                "item" => WindowId::ITEM_HTML,
+                "shop" => WindowId::SHOP,
+                "inventory" => WindowId::INVENTORY,
+                "board" => WindowId::BOARD,
+                "options" => WindowId::OPTION,
+                "recipe" => WindowId::RECIPE_MANUFACTURE,
+                _ => WindowId::MAIN,
+            };
+            for window in &mut ui.desktop.windows { window.visible = window.id == shown; }
+            ui.sync_windows(&world, Some(&tables), Instant::now());
+            let rect = { let window = ui.desktop.window_mut(shown).unwrap(); window.rect.x = 60; window.rect.y = 60; window.rect };
+            let list = ui.frame(&world, &[], &[], None, &ui2d::WorldViews::default());
+            let mut before = list.clone();
+            for quad in &mut before.quads { quad.color[3] = quad.color[3].min(1.0); }
+            for quad in &list.quads { ui.texture_bank.texture(client.catalog(), &quad.texture); }
+            for (time, hour) in [("day", 12.0), ("night", 0.0)] {
+                loaded.weather.state.update(hour);
+                let environment = Environment::from_weather(&loaded.weather, hour);
+                let (w, h) = ((rect.w + 120).min(SIZE.0 as i32) as usize, (rect.h + 120).min(SIZE.1 as i32) as usize);
+                let mut picture = vec![255u8; (w * 2 + 8) * h * 4];
+                for (side, list) in [&before, &list].into_iter().enumerate() {
+                    headless.renderer_mut().set_ui(list, &mut BankSource { bank: &mut ui.texture_bank, catalog: client.catalog() });
+                    headless.render(&camera, &environment).unwrap();
+                    let rgba = headless.render(&camera, &environment).unwrap();
+                    for y in 0..h {
+                        let from = y * SIZE.0 as usize * 4;
+                        let to = (y * (w * 2 + 8) + side * (w + 8)) * 4;
+                        picture[to..to + w * 4].copy_from_slice(&rgba[from..from + w * 4]);
+                    }
+                }
+                killer_assets::textures::write_png(&renders.join(format!("window-{name}-{time}.png")), (w * 2 + 8) as u32, h as u32, &picture).unwrap();
+            }
+        }
+
+        // the modern HUD, whole screens
+        ui.shortcut.modern = Some(Default::default());
+        for window in &mut ui.desktop.windows { window.visible = matches!(window.id, WindowId::STATUS | WindowId::CHAT | WindowId::SHORTCUT); }
+        ui.open_npc_html(&page(0));
+        ui.sync_windows(&world, Some(&tables), Instant::now());
+        headless.renderer_mut().clear_ui();
+        let context = egui::Context::default();
+        let mut painter = EguiRenderer::new(headless.renderer_mut().device(), wgpu::TextureFormat::Rgba8Unorm, Default::default());
+        let mut hud = crate::ui_modern::ModernHud::default();
+        for (time, hour) in [("day", 12.0), ("night", 0.0)] {
+            loaded.weather.state.update(hour);
+            let environment = Environment::from_weather(&loaded.weather, hour);
+            headless.render(&camera, &environment).unwrap();
+            let scene = headless.render(&camera, &environment).unwrap();
+            for state in ["before", "after"] {
+                hud.capture_windows(&ui, &world, &[], None, &ui2d::WorldViews::default());
+                if state == "before" { hud.solid.clear(); }
+                hud.prepare_icons(&context, &ui, &mut client);
+                context.begin_pass(egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(SIZE.0 as f32, SIZE.1 as f32))), ..Default::default() });
+                hud.paint(&context, &ui, &world, &[], 1.0);
+                let output = context.end_pass();
+                let (pixels, _) = crate::ui_port_audit::modern_pixels(&mut headless, &mut painter, &context, output, SIZE, Some(&scene));
+                killer_assets::textures::write_png(&renders.join(format!("window-modern-{time}-{state}.png")), SIZE.0, SIZE.1, &pixels).unwrap();
+            }
+        }
     }
 
     #[test]

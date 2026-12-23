@@ -1,6 +1,6 @@
 use killer_render::headless::RenderError;
 use killer_render::pipeline::DEPTH_FORMAT;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use winit::dpi::PhysicalSize;
 use winit::window::Window;
 
@@ -10,8 +10,6 @@ pub fn surface_size(window: &Window) -> PhysicalSize<u32> {
 
 pub struct Gpu {
     pub adapter: wgpu::Adapter,
-    #[cfg(target_os = "android")]
-    instance: wgpu::Instance,
     pub surface: Option<wgpu::Surface<'static>>,
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
@@ -19,15 +17,25 @@ pub struct Gpu {
     depth: wgpu::Texture,
 }
 
-impl Gpu {
-    pub fn new(window: Arc<Window>) -> Result<Self, RenderError> {
+/// The one instance of the process, shared by the splash and the game window and never
+/// destroyed. On Wayland both windows use one connection to the display: when the splash
+/// took an instance of its own with it, the game crashed in the NVIDIA driver on exit.
+pub fn instance() -> &'static wgpu::Instance {
+    static INSTANCE: OnceLock<wgpu::Instance> = OnceLock::new();
+    INSTANCE.get_or_init(|| {
         let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
         if cfg!(target_os = "android") {
             // Ranchu crashes in vkSetDebugUtilsObjectNameEXT during device creation.
             descriptor.flags.remove(wgpu::InstanceFlags::DEBUG);
             descriptor.flags.insert(wgpu::InstanceFlags::DISCARD_HAL_LABELS);
         }
-        let instance = wgpu::Instance::new(descriptor);
+        wgpu::Instance::new(descriptor)
+    })
+}
+
+impl Gpu {
+    pub fn new(window: Arc<Window>) -> Result<Self, RenderError> {
+        let instance = instance();
         let surface = instance.create_surface(window.clone()).map_err(|e| RenderError::Device(e.to_string()))?;
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions { compatible_surface: Some(&surface), ..Default::default() })).map_err(|_| RenderError::NoAdapter)?;
         let required_features = adapter.features() & (wgpu::Features::TEXTURE_COMPRESSION_BC | wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES);
@@ -54,8 +62,6 @@ impl Gpu {
         surface.configure(&device, &config);
         let depth = depth_texture(&device, config.width, config.height);
         Ok(Self {
-            #[cfg(target_os = "android")]
-            instance,
             adapter, surface: Some(surface), device, queue, config, depth,
         })
     }
@@ -66,7 +72,7 @@ impl Gpu {
     pub fn resume(&mut self, window: Arc<Window>) -> Result<(), RenderError> {
         if self.surface.is_none() {
             let size = surface_size(&window);
-            self.surface = Some(self.instance.create_surface(window).map_err(|e| RenderError::Device(e.to_string()))?);
+            self.surface = Some(instance().create_surface(window).map_err(|e| RenderError::Device(e.to_string()))?);
             self.resize(size.width, size.height);
         }
         Ok(())

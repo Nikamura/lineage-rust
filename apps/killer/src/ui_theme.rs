@@ -1,6 +1,8 @@
 use egui::{Color32, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, Vec2};
 
 pub(crate) const BACK: Color32 = Color32::from_rgba_premultiplied(12, 13, 16, 214);
+/// The same behind a window in use, where nothing of the world may show through its text.
+pub(crate) const SOLID_BACK: Color32 = Color32::from_rgb(14, 15, 19);
 pub(crate) const BRONZE: Color32 = Color32::from_rgba_premultiplied(40, 40, 40, 40);
 pub(crate) const BRONZE_HI: Color32 = Color32::from_rgb(214, 178, 106);
 pub(crate) const BRONZE_DIM: Color32 = Color32::from_rgba_premultiplied(34, 34, 34, 34);
@@ -20,9 +22,13 @@ pub(crate) fn vertical(p: &Painter, rect: Rect, top: Color32, bottom: Color32) {
 
 /// Painel: vidro escuro com degradê, borda fina, brilho no topo e um acento dourado no canto.
 pub(crate) fn plate(p: &Painter, rect: Rect, scale: f32, focused: bool) {
+    plate_on(p, rect, scale, focused, BACK);
+}
+
+pub(crate) fn plate_on(p: &Painter, rect: Rect, scale: f32, focused: bool, back: Color32) {
     let radius = 8.0 * scale;
     p.rect_filled(rect.expand(2.0 * scale), radius + 2.0 * scale, Color32::from_black_alpha(46));
-    p.rect_filled(rect, radius, BACK);
+    p.rect_filled(rect, radius, back);
     let body = rect.shrink(scale);
     vertical(p, Rect::from_min_max(body.min + Vec2::new(3.0 * scale, 2.0 * scale), Pos2::new(body.max.x - 3.0 * scale, body.min.y + body.height() * 0.5)), Color32::from_white_alpha(if focused { 26 } else { 16 }), Color32::from_white_alpha(0));
     p.rect_stroke(rect, radius, Stroke::new(scale, Color32::from_white_alpha(if focused { 80 } else { 34 })), StrokeKind::Inside);
