@@ -200,11 +200,15 @@ impl ChatTab {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChatFilter {
     pub tabs: [ChatTab; 5],
+    /// Whether `chat` rules over all the channels that people talk in, as in C4. Later clients load it but
+    /// `ChatWnd.CheckFilter` looks only at the channel.
+    pub chat_rules: bool,
 }
 
 impl ChatFilter {
     pub fn from_ini(ini: &IniFile) -> ChatFilter {
         ChatFilter {
+            chat_rules: true,
             tabs: CHAT_TABS.map(|name| {
                 let section = format!("{name}_tab");
                 let (normal, pledge, party, market, ally) = match name {
@@ -235,6 +239,10 @@ impl ChatFilter {
                 ChatTab { name, filters }
             }),
         }
+    }
+
+    pub fn for_chronicle(self, chronicle: l2_dat::Chronicle) -> ChatFilter {
+        ChatFilter { chat_rules: chronicle == l2_dat::Chronicle::C4, ..self }
     }
 
     /// Texto do `chatfilter.ini` como o cliente o escreve: seções na ordem do arquivo original,

@@ -8,8 +8,8 @@ use glam::Vec3;
 use killer_assets::client::{Client, DatTables};
 use killer_assets::scene::actor_lighting::LightMap;
 use killer_assets::textures::{BankSource, TextureBank};
-use killer_platform::slices;
-use killer_platform::time::Instant;
+use killer_platform::{lost_reads, slices};
+use killer_platform::time::{Duration, Instant};
 use killer_render::camera::Camera;
 use killer_render::renderer::Renderer;
 use killer_ui::chat::ChatEntry;
@@ -44,6 +44,17 @@ const UNSEEN_LOOKS: usize = 4;
 /// How often the places of the windows are saved.
 const WINDOWS_SAVE_SECONDS: f32 = 5.0;
 
+const HELD_TEXT: &str = "The server can't send the map around you right now. It appears as soon as the server does.";
+/// How long the first pause before asking again for the player's map is. The next ones grow up to six times that.
+const HELD_PAUSE: Duration = Duration::from_secs(10);
+
+/// The map the player is on, which can't be shown yet.
+struct Held {
+    tile: killer_assets::tiles::TileId,
+    tries: u32,
+    again: Instant,
+}
+
 pub struct Runtime {
     pub client: Client,
     pub audio: crate::audio::Audio,
@@ -62,7 +73,7 @@ pub struct Runtime {
     /// Where a ship has taken me in this picture, before my own steps.
     pub carried_to: Option<Vec3>,
     /// Ships whose files are still being read.
-    ship_requests: Vec<(crate::ferries::Request,killer_platform::deferred_io::Ticket)>,
+    ship_requests: Vec<(crate::ferries::Request,killer_platform::deferred_io::Ticket,Instant)>,
     sound_bank: crate::world_sound::SoundBank,
     interface_sounds: crate::interface_sounds::InterfaceSounds,
     shakes: killer_world::camera_shake::ShakeSet,
@@ -78,6 +89,14 @@ pub struct Runtime {
     level: Arc<ue2_level::Level>,
     zones: usize,
     neighbours: crate::tiles::NeighbourSet,
+    /// The map the player is on, while the server refuses its files.
+    held: Option<Held>,
+    /// The server is still to hear where the player stands, once there is ground.
+    pub place_owed: bool,
+    /// Why the player's map can never be shown.
+    pub map_failure: Option<String>,
+    /// Nothing is drawn of any map, because the player's came without some of its pictures.
+    picture_gone: bool,
     moving_trace: crate::trace::MovingTrace,
     options: killer_assets::options::ClientOptions,
     video: Option<options::Video>,
@@ -214,7 +233,7 @@ impl Runtime {
         slices::breathe().await;
         let abnormal=crate::abnormal_host::AbnormalStates::prepared(&mut client);
         slices::breathe().await;
-        Ok(Self { layout,mobile:Default::default(),joystick:Default::default(),joystick_sent:None,surface_size:size,client,audio,audio_frame:None,audio_time:0.0,world,ui,orbit,ground,trace,tables,cache:{let mut cache=CharacterCache::default();cache.set_sound_config(sound_config);cache},items:Default::default(),fences:Default::default(),ferries:Default::default(),carried_to:None,ship_requests:Vec::new(),sound_bank:Default::default(),interface_sounds:Default::default(),shakes:Default::default(),fade:Default::default(),fade_shown:false,effects:Default::default(),flying_classes:Default::default(),abnormal,shared,walk_warned:Default::default(),walk_state:Default::default(),marks:Default::default(),level,zones,neighbours,moving_trace:Default::default(),options,video:None,labels:Vec::new(),lights,display,
+        Ok(Self { layout,mobile:Default::default(),joystick:Default::default(),joystick_sent:None,surface_size:size,client,audio,audio_frame:None,audio_time:0.0,world,ui,orbit,ground,trace,tables,cache:{let mut cache=CharacterCache::default();cache.set_sound_config(sound_config);cache},items:Default::default(),fences:Default::default(),ferries:Default::default(),carried_to:None,ship_requests:Vec::new(),sound_bank:Default::default(),interface_sounds:Default::default(),shakes:Default::default(),fade:Default::default(),fade_shown:false,effects:Default::default(),flying_classes:Default::default(),abnormal,shared,walk_warned:Default::default(),walk_state:Default::default(),marks:Default::default(),level,zones,neighbours,held:None,place_owed:false,map_failure:None,picture_gone:false,moving_trace:Default::default(),options,video:None,labels:Vec::new(),lights,display,
             bank:TextureBank::new(),radar_toggle:false,binds,modern,context:egui::Context::default(),painter:egui_wgpu::Renderer::new(&device,format,Default::default()),chat:Vec::new(),crest_inbox:Default::default(),scale,tile:killer_assets::tiles::tile_name(anchor.x,anchor.y),online:spawn.is_some(),spectating:false,show_interface:false,camera_rest:0.0,camera_turn:0.0,camera_check:0.0,director:None,disconnect_accepted:false,leave_requested:false,exit_requested:false,keyboard_moving:false,walk_keys:Default::default(),keyboard_sent:None,turn_keys:0.0,cursor:None,hovered:None,loading_profile:[setup_ms,ui_ms-setup_ms,started.elapsed().as_secs_f64()*1000.0-ui_ms],profile:[0.0;4],profile_frames:0,load_worst:0.0,load_total:0.0,loads:0,inflight:Default::default(),item_queue:Default::default(),texture_queue:Default::default(),grass_queue:Default::default(),tile_work:Default::default(),banks_age:0.0,zone_music:Default::default(),music_zone:None,music_times,fishing_host:Default::default(),fishing_target:None,appendix:Default::default(),windows_age:0.0,unseen_age:0.0,windows_saved:None,console_mark:Default::default() })
     }
 
@@ -363,10 +382,14 @@ impl Runtime {
     fn follow_tile(&mut self,renderer: &mut Renderer,entering: bool) -> Result<(),String> {
         if let Some((position,heading))=self.world.me.as_ref().map(|me|(me.position,me.heading)) {
             let tile=killer_assets::tiles::tile_name(position.x,position.y);
-            if !killer_assets::tiles::TileId::parse(&tile).is_some_and(|id|self.neighbours.is_loaded(id)) {
-                let loaded=self.client.load_level(&tile).map_err(|e|e.to_string())?;
-                let options=killer_assets::options::ClientOptions::load(&mut self.client).map_err(|e|e.to_string())?;
-                let mut scene=killer_assets::scene::build_scene_with(&mut self.client,&loaded.level,&options,Default::default());
+            let id=killer_assets::tiles::TileId::of(position.x,position.y);
+            if self.covers(position) {self.stand();}
+            else if !self.waits_for(id) {
+                let (lost,all)=(lost_reads::count(),lost_reads::count_all());
+                let read=self.read_map(&tile);
+                // What is on the screen stays until there is something whole to show.
+                if lost_reads::count()!=lost || (read.is_err() && lost_reads::count_all()!=all) {self.hold(id);self.orbit.follow(position);return Ok(());}
+                let (level,options,mut scene)=read?;
                 let mut bank=TextureBank::new();
                 self.effects.clear(renderer);
                 renderer.upload(&scene,&mut BankSource {bank:&mut bank,catalog:self.client.catalog()});
@@ -376,9 +399,10 @@ impl Runtime {
                 drop(bank);
                 scene.lightmaps=Vec::new();
                 self.client.catalog().release_files();
-                self.lights=LightMap::new(&loaded.level,&scene.lights);
-                self.level=Arc::new(loaded.level);
-                if let Err(error)=self.shared.collision.tile(&mut self.client,&tile,&self.level) {log::warn!("colisão do tile {tile}: {error}");}
+                self.picture_gone=lost_reads::count()!=lost;
+                if self.picture_gone {renderer.clear();self.hold(id);self.orbit.follow(position);return Ok(());}
+                self.lights=LightMap::new(&level,&scene.lights);
+                self.level=level;
                 self.zones=scene.zones.len();
                 self.tile_work.cancel();
                 self.neighbours=crate::tiles::NeighbourSet::new(killer_assets::tiles::TileId::of(position.x,position.y),self.level.clone());
@@ -396,9 +420,7 @@ impl Runtime {
                 self.ship_requests.clear();
                 self.clear_marks(renderer);
                 self.tile=tile;
-                for entity in self.world.me.iter_mut().chain(self.world.entities.values_mut()) {
-                    self.neighbours.ground_at(entity.position,&self.ground).place(entity);
-                }
+                self.place_all();
                 let placed=self.world.me.as_ref().map_or(position,|me|me.position);
                 self.ui.update_zone(&self.tables,(placed.x,placed.y,placed.z),Instant::now());
                 for (&object_id,door) in &self.world.doors {
@@ -413,6 +435,55 @@ impl Runtime {
             else {self.orbit.follow(position);}
         }
         Ok(())
+    }
+
+    /// Reads all that the player's map needs.
+    fn read_map(&mut self,tile: &str) -> Result<(Arc<ue2_level::Level>,killer_assets::options::ClientOptions,killer_assets::scene::Scene),String> {
+        let loaded=self.client.load_level(tile).map_err(|e|e.to_string())?;
+        let options=killer_assets::options::ClientOptions::load(&mut self.client).map_err(|e|e.to_string())?;
+        let scene=killer_assets::scene::build_scene_with(&mut self.client,&loaded.level,&options,Default::default());
+        let level=Arc::new(loaded.level);
+        if let Err(error)=self.shared.collision.tile(&mut self.client,tile,&level) {log::warn!("colisão do tile {tile}: {error}");}
+        Ok((level,options,scene))
+    }
+
+    fn place_all(&mut self) {
+        self.held=None;
+        self.world.still=false;
+        for entity in self.world.me.iter_mut().chain(self.world.entities.values_mut()) {
+            self.neighbours.ground_at(entity.position,&self.ground).place(entity);
+        }
+        if std::mem::take(&mut self.place_owed) {self.report_place();}
+    }
+
+    /// Whoever came here before the ground did now gets onto it.
+    fn stand(&mut self) {
+        if self.held.is_some() {self.place_all();}
+    }
+
+    /// Leaves the picture as it is, because the server refuses files of the map the player is on.
+    fn hold(&mut self,tile: killer_assets::tiles::TileId) {
+        let tries=self.held.as_ref().filter(|held|held.tile==tile).map_or(0,|held|held.tries)+1;
+        if tries==1 {
+            // Of this kind, because the chat filter hides ordinary system lines.
+            let mut line=ChatEntry::new(killer_ui::color::CHAT_SYSTEM,"",HELD_TEXT);
+            line.group=killer_ui::chat::SYSTEM_GROUP_BROADCAST;
+            self.push_chat(line);
+        }
+        log::warn!("the map {} waits: {}",tile.name(),lost_reads::REFUSED);
+        self.world.still=true;
+        self.held=Some(Held {tile,tries,again:Instant::now()+HELD_PAUSE*tries.min(6)});
+        if self.neighbours.reaches(tile) {self.neighbours.postpone(crate::tiles::Job::Load(tile));}
+    }
+
+    /// Whether the player's map is better left for later. The worker for the tiles brings it without stopping the picture.
+    fn waits_for(&mut self,tile: killer_assets::tiles::TileId) -> bool {
+        let now=Instant::now();
+        if self.tile_work.enabled && !self.picture_gone && self.neighbours.expects(tile,now) {
+            if self.held.as_ref().is_none_or(|held|held.tile!=tile) {self.hold(tile);}
+            return true;
+        }
+        self.held.as_ref().is_some_and(|held|held.tile==tile && now<held.again)
     }
 
     /// A watched character has nobody to report its place to the server, so nothing else would bring it back up after
@@ -430,13 +501,18 @@ impl Runtime {
     }
 
     pub fn teleported(&mut self) {
-        let Some(me)=&self.world.me else {return;};
-        let server=me.position-Vec3::Z*(me.collision_height+crate::input::TELEPORT_RAISE);
-        let (object_id,heading)=(me.object_id,me.heading);
-        self.ui.keys.send(killer_world::NetCommand::Validate {position:server.to_array().map(|v|v as i32),heading});
+        let Some(object_id)=self.world.me.as_ref().map(|me|me.object_id) else {return;};
+        // Without ground the place isn't final, but the server waits for the other answer.
+        if self.held.is_some() {self.place_owed=true;} else {self.report_place();}
         self.ui.keys.send(killer_world::NetCommand::Appearing);
         self.zone_music.reset();
         self.walk_state.forget(object_id);
+    }
+
+    fn report_place(&mut self) {
+        let Some(me)=&self.world.me else {return;};
+        let server=me.position-Vec3::Z*(me.collision_height+crate::input::TELEPORT_RAISE);
+        self.ui.keys.send(killer_world::NetCommand::Validate {position:server.to_array().map(|v|v as i32),heading:me.heading});
     }
 
     fn interface_sound(&mut self,name: &str) {
@@ -481,7 +557,7 @@ impl Runtime {
 
     /// Whether the map around this place is loaded, so that a view may move there as a teleport does.
     pub fn covers(&self,position: Vec3) -> bool {
-        self.neighbours.is_loaded(killer_assets::tiles::TileId::of(position.x,position.y))
+        !self.picture_gone && self.neighbours.is_loaded(killer_assets::tiles::TileId::of(position.x,position.y))
     }
 
     /// Gives the stage to the next character a viewer watches. The map, models and textures stay; who is there and what
@@ -621,7 +697,7 @@ impl Runtime {
             }
             return Ok(());
         }
-        if !crate::input::ground_click_allowed(&self.world,self.keyboard_moving,shift) {return Ok(());}
+        if self.held.is_some() || !crate::input::ground_click_allowed(&self.world,self.keyboard_moving,shift) {return Ok(());}
         if let Some(me)=self.world.me.as_ref() {
             let target=hit.hit.position.to_array().map(|v|v as i32);
             let command=killer_world::NetCommand::MoveTo {target,origin:me.position.to_array().map(|v|v as i32)};
@@ -731,6 +807,7 @@ impl Runtime {
                 UiCommand::Net(killer_world::NetCommand::AutoSoulShot {item_id,enable}) if !self.online && self.layout.is_some()=>{
                     self.world.apply_world(&killer_world::WorldEvent::AutoSoulShot(l2_net::game::AutoSoulShot {values:[item_id,i32::from(enable)]}));
                 }
+                UiCommand::Net(command) if self.held.is_some() && command.tells_place()=>{},
                 UiCommand::Net(command)=>{self.ferries.heed(&command);outgoing.push(command);}
                 UiCommand::ServerTransfer {..}=>outgoing.push(killer_world::NetCommand::Logout),
                 UiCommand::ReplayRecord(_)=>{},
@@ -828,8 +905,10 @@ impl Runtime {
         if self.turn_keys!=0.0 && self.ui.movement_keys_enabled() {
             self.orbit.turn(self.turn_keys*TURN_SPEED*dt);
         }
+        self.world.still=self.held.is_some();
         self.world.tick(dt);
-        if !before.is_empty() {
+        // Without the ground everybody would fall.
+        if !before.is_empty() && self.held.is_none() {
             let origin=self.world.me.as_ref().map_or(Vec3::ZERO,|me|me.position);
             let view=crate::items::GeometryView {neighbours:&self.neighbours,lighting:&self.lights,bsp_tree:&self.level.bsp_tree,zones:self.zones};
             let views=crate::items::views(&view,Some(renderer),origin);
@@ -941,11 +1020,10 @@ impl Runtime {
         for op in std::mem::take(&mut self.ui.keys.broadcast.marks) {self.world.apply_appendix(op);}
         if let Some(done)=self.fade.update(dt) && done.id==killer_world::observer::TELEPORT_FADE_ID {
             if self.world.observer_fade_done() {
-                if std::mem::take(&mut self.world.teleport_announce) {
-                    if let Some(me)=self.world.me.as_mut() {self.neighbours.ground_at(me.position,&self.ground).place(me);}
-                    self.teleported();
-                }
-                if let Err(error)=self.follow_tile(renderer,false) {log::error!("tile do teleporte: {error}");}
+                let announce=std::mem::take(&mut self.world.teleport_announce);
+                if announce && let Some(me)=self.world.me.as_mut() {self.neighbours.ground_at(me.position,&self.ground).place(me);}
+                if let Err(error)=self.follow_tile(renderer,false) {self.no_map(error);}
+                if announce {self.teleported();}
             }
             self.fade.fade_in(killer_world::observer::FADE_MS,0);
         }
@@ -1011,15 +1089,23 @@ impl Runtime {
         }
         let waiting=&mut self.ship_requests;
         self.ferries.request_with(&self.world,&view,renderer,self.options.clipping,|request|{
-            if let LoadRequest::Ship {request}=request {waiting.push((request,Default::default()));}
+            if let LoadRequest::Ship {request}=request {waiting.push((request,Default::default(),Instant::now()));}
             true
         });
-        for (request,ticket) in std::mem::take(&mut self.ship_requests) {
-            if !killer_platform::deferred_io::ready(&ticket) {self.ship_requests.push((request,ticket));continue;}
+        for (request,ticket,again) in std::mem::take(&mut self.ship_requests) {
+            if Instant::now()<again || !killer_platform::deferred_io::ready(&ticket) {self.ship_requests.push((request,ticket,again));continue;}
             let resources=&mut self.shared.collision;
-            match self.client.attempt(|client|crate::ferries::build(client,resources,&request)) {
+            let all=lost_reads::count_all();
+            let built=self.client.attempt(|client|crate::ferries::build(client,resources,&request));
+            // A ship whose files are refused comes later. The map doesn't wait for it.
+            let again=Instant::now()+if lost_reads::count_all()==all {Duration::ZERO} else {HELD_PAUSE};
+            match built {
+                Err(missing)=>self.ship_requests.push((request,missing,again)),
+                Ok(_) if lost_reads::count_all()!=all=>{
+                    log::warn!("ship {}: {}",request.vehicle_id,lost_reads::REFUSED);
+                    self.ship_requests.push((request,Default::default(),again));
+                }
                 Ok(built)=>self.ferries.install(request.vehicle_id,built,renderer,&mut self.client),
-                Err(missing)=>self.ship_requests.push((request,missing)),
             }
             killer_platform::deferred_io::dispatch();
         }
@@ -1091,12 +1177,12 @@ impl Runtime {
             self.joystick.set_scale(layout.density as f64);
             self.mobile.tick_shot(&mut self.ui,&self.world,Instant::now());
             if self.mobile.busy(&self.ui) { self.joystick.reset(); }
-            let command=self.joystick.drive(&mut self.world,&camera,&mut self.joystick_sent,|p| {
+            let command=if self.held.is_some() {None} else {self.joystick.drive(&mut self.world,&camera,&mut self.joystick_sent,|p| {
                 self.neighbours.ground_at(p,&self.ground).ground_at(p.x,p.y,p.z+200.,p.z-400.)
-            });
+            })};
             if let Some(command)=command.and_then(|command|self.around_ships(command,true,renderer)) {self.ui.keys.send(command);}
         }
-        if self.joystick.vector().is_none() {
+        if self.held.is_none() && self.joystick.vector().is_none() {
             let keys=self.walk_keys;
             let held=self.ui.movement_keys_enabled() && !self.world.camera_fixed
                 && self.world.me.as_ref().is_some_and(|me|!me.dead);
@@ -1173,7 +1259,11 @@ impl Runtime {
     }
 
     fn advance_neighbours(&mut self,renderer: &mut Renderer) {
+        if self.held.is_some() && let Err(error)=self.follow_tile(renderer,false) {
+            self.no_map(error);
+        }
         let Some(position)=self.world.me.as_ref().map(|me|me.position) else {return;};
+        if self.picture_gone {return;}
         for name in self.neighbours.follow(position) {renderer.remove_tile(&name);}
         if self.tile_work.enabled {self.advance_tile_work(position,renderer);}
         else if let Some(job)=self.neighbours.jobs.pop_front() {self.build_tile(job,position,renderer);}
@@ -1183,25 +1273,36 @@ impl Runtime {
         }
     }
 
+    /// The player's map is missing or broken for good, so waiting won't help. The page ends the game and says why.
+    fn no_map(&mut self,reason: String) {
+        log::error!("the map the player is on: {reason}");
+        // Until then nobody may fall.
+        if let Some(at)=self.world.me.as_ref().map(|me|me.position) {self.hold(killer_assets::tiles::TileId::of(at.x,at.y));}
+        self.map_failure=Some(format!("This map can't be loaded: {reason}"));
+    }
+
     /// Builds a tile at once, for a page without a worker for it.
     fn build_tile(&mut self,job: crate::tiles::Job,position: Vec3,renderer: &mut Renderer) {
         use crate::tiles::Job;
         let root=std::path::Path::new("/client");
+        let lost=lost_reads::count();
         match job {
             Job::Load(tile)=>{
                 let seam=self.neighbours.seam_levels(tile);
-                match crate::tiles::load_neighbour_uploaded(root,tile,&self.options,seam,renderer) {
-                    Ok(loaded)=>{
-                        if let Err(error)=self.shared.collision.tile(&mut self.client,&loaded.name,&loaded.level) {log::warn!("colisão do vizinho {}: {error}",loaded.name);}
-                        for name in self.neighbours.attach(loaded,position) {renderer.remove_tile(&name);}
-                    }
+                let loaded=crate::tiles::load_neighbour_uploaded(root,tile,&self.options,seam,renderer);
+                if let Ok(loaded)=&loaded && let Err(error)=self.shared.collision.tile(&mut self.client,&loaded.name,&loaded.level) {log::warn!("colisão do vizinho {}: {error}",loaded.name);}
+                if lost_reads::count()!=lost {self.postpone(Job::Load(tile),renderer);return;}
+                match loaded {
+                    Ok(loaded)=>self.attach(loaded,position,renderer),
                     Err(error)=>{self.neighbours.fail(tile);log::error!("vizinho: {error}");}
                 }
             }
             Job::Reseam(name)=>{
                 if let Some(id)=killer_assets::tiles::TileId::parse(&name)
                     && let Some(level)=self.neighbours.level_of(id) {
-                    match crate::tiles::reseam(root,&name,level,self.neighbours.seam_levels(id)) {
+                    let seamed=crate::tiles::reseam(root,&name,level,self.neighbours.seam_levels(id));
+                    if lost_reads::count()!=lost {self.postpone(Job::Reseam(name),renderer);return;}
+                    match seamed {
                         Ok(mut seamed)=>{
                             self.neighbours.reseam_ground(&name,&seamed.draws,&mut self.ground);
                             let tile=if name==self.tile {""} else {&name};
@@ -1225,12 +1326,14 @@ impl Runtime {
         match self.tile_work.advance(renderer) {
             Poll::Pending=>return,
             Poll::Ready(Ok(Done::Loaded(loaded,collision)))=>{
-                if !renderer.show_tile(&loaded.name) {self.tile_failed(crate::scene_install::GONE,position,renderer);return;}
-                match collision {
-                    Some(collision)=>self.shared.collision.install(&loaded.level,collision),
-                    None=>if let Err(error)=self.shared.collision.tile(&mut self.client,&loaded.name,&loaded.level) {log::warn!("colisão do vizinho {}: {error}",loaded.name);}
+                if collision.is_none() {
+                    let lost=lost_reads::count();
+                    if let Err(error)=self.shared.collision.tile(&mut self.client,&loaded.name,&loaded.level) {log::warn!("colisão do vizinho {}: {error}",loaded.name);}
+                    if lost_reads::count()!=lost {self.tile_failed(lost_reads::REFUSED,position,renderer);return;}
                 }
-                for name in self.neighbours.attach(*loaded,position) {renderer.remove_tile(&name);}
+                if !renderer.show_tile(&loaded.name) {self.tile_failed(crate::scene_install::GONE,position,renderer);return;}
+                if let Some(collision)=collision {self.shared.collision.install(&loaded.level,collision);}
+                self.attach(*loaded,position,renderer);
             }
             Poll::Ready(Ok(Done::Ground(name,draws)))=>{
                 let shown=if name==self.tile {""}else{&name};
@@ -1248,8 +1351,23 @@ impl Runtime {
         let Some(job)=self.neighbours.running.take() else {return;};
         // Its place was given to others meanwhile.
         if let crate::tiles::Job::Reseam(name)=&job && crate::tile_work::level_of(&self.neighbours,name).is_none() {return;}
+        if reason==lost_reads::REFUSED {self.postpone(job,renderer);return;}
         log::warn!("the worker for map tiles: {reason}");
         self.build_tile(job,position,renderer);
+    }
+
+    /// Shows nothing of a tile with holes, and tries it again later.
+    fn postpone(&mut self,job: crate::tiles::Job,renderer: &mut Renderer) {
+        match &job {
+            crate::tiles::Job::Load(tile)=>{log::warn!("map tile {}: {}",tile.name(),lost_reads::REFUSED);renderer.remove_tile(&tile.name());}
+            crate::tiles::Job::Reseam(name)=>log::warn!("ground of {name}: {}",lost_reads::REFUSED),
+        }
+        self.neighbours.postpone(job);
+    }
+
+    fn attach(&mut self,loaded: crate::tiles::NeighbourTile,position: Vec3,renderer: &mut Renderer) {
+        for name in self.neighbours.attach(loaded,position) {renderer.remove_tile(&name);}
+        if self.covers(position) {self.stand();}
     }
 
     /// What the page's worker is to prepare next.

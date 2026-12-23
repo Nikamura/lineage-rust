@@ -79,6 +79,14 @@ fn open(files: &js_sys::Array, settings: &str) -> Result<Client, JsValue> {
     Client::open(Path::new("/client")).map_err(error)
 }
 
+/// Whether the server refused some of the files for now, so that preparing again later may work.
+#[wasm_bindgen]
+pub fn files_refused() -> bool { killer_platform::lost_reads::count() > 0 }
+
+/// Calls `report` with `true` when the server keeps refusing a file, and with `false` once it no longer does.
+#[wasm_bindgen]
+pub fn report_refusals(report: js_sys::Function) { killer_platform::fs::report_refusals(report); }
+
 /// Fails if the server refused some of the files for now: what lacks them must not be kept or shown.
 fn complete() -> Result<(), JsValue> {
     if killer_platform::fs::gave_up() { Err(error("the server doesn't answer")) } else { Ok(()) }
@@ -97,7 +105,7 @@ fn write_scene(sink: js_sys::Function, scene: Scene, bank: &TextureBank, consume
     Ok(format!("{:016x}", sink.hash))
 }
 
-fn read_collision_of(client: &mut Client, tile: &str, level: &Arc<Level>) -> Option<PreparedTile> {
+pub(crate) fn read_collision_of(client: &mut Client, tile: &str, level: &Arc<Level>) -> Option<PreparedTile> {
     PreparedTile::read(client, tile, level).inspect_err(|reason| log::warn!("colisão do tile {tile}: {reason}")).ok()
 }
 
@@ -123,6 +131,7 @@ pub fn prepare_world(files: &js_sys::Array, settings: &str, tile: &str, scene_si
     let mut bank = TextureBank::new();
     if lobby { crate::lobby::prefetch_textures(&mut client, &scene, &mut bank); }
     drop(client);
+    complete()?;
     phase("encode")?;
     let mut trace = (!lobby).then(|| TraceBuilder::new(&scene));
     let scene_hash = write_scene(scene_sink, scene, &bank, |draw| if let Some(trace) = &mut trace { trace.push(draw); })?;
@@ -159,6 +168,7 @@ pub fn prepare_neighbour(files: &js_sys::Array, settings: &str, tile: &str, seam
     let ground = GroundGrid::build(&scene);
     let collision = read_collision_of(&mut client, tile, &level);
     drop((client, level, beside));
+    complete()?;
     let mut trace = TraceBuilder::new(&scene);
     write_scene(scene_sink, scene, &TextureBank::new(), |draw| trace.push(draw))?;
     Movement { ground, collision, trace: trace.build() }.write(Sink::new(trace_sink)).map_err(error)?;

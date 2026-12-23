@@ -1013,7 +1013,7 @@ impl GameUi {
         // else the resolution Option.ini records); the interface is built in that space and rescaled afterwards.
         options.viewport = windows_info.screen.or(options.viewport);
         windows_info.discard_off_screen(options.viewport.unwrap_or(size));
-        let filter = ChatFilter::from_ini(&optional_ini(client, CHAT_FILTER_INI));
+        let filter = ChatFilter::from_ini(&optional_ini(client, CHAT_FILTER_INI)).for_chronicle(client.chronicle());
         let mut ui = GameUi::new(small, large, options, windows_info, filter, size)?;
         slices::breathe().await;
         ui.touch_layout = touch_layout;
@@ -5003,7 +5003,7 @@ fn rgb(color: [u8; 3]) -> Argb {
 
 pub fn load_gfx_fonts(client: &mut Client, localization: &IniFile) -> Result<(BitmapFont, BitmapFont, Vec<killer_ui::gfx_font::GfxAtlas>), Box<dyn std::error::Error + Send + Sync>> {
     let set = killer_ui::gfx_font::GfxFontSet::from_localization(localization).ok_or_else(|| AssetError::NotFound(format!("{LOCALIZATION_INI}: language FontLib and FontMap")))?;
-    let bytes = killer_assets::gfx_lib::read_export(&client.root().join("SysTextures").join("ui.ugx"), set.export_name())?;
+    let bytes = killer_assets::gfx_lib::read_export(&killer_platform::client_path(client.root(), "systextures/ui.ugx"), set.export_name())?;
     let swf = l2_dat::swf::Swf::parse(&bytes).map_err(|e| AssetError::Package(format!("{}: {e}", set.library)))?;
     let fonts = swf.fonts().map_err(|e| AssetError::Package(format!("{}: {e}", set.library)))?;
     let build = |face: &killer_ui::gfx_font::FontFace, ppem: u32| {
@@ -8190,7 +8190,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    #[ignore = "on Linux, needs a client with file names in C4's upper and lower case (Nikamura/l2c6-cn#88)"]
+    #[ignore]
     fn converted_html_family_uses_real_help_pages_and_client_textures() {
         use killer_world::WorldEvent;
         use killer_assets::textures::{BankSource, TextureBank, write_png};

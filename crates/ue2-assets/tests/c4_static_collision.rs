@@ -4,12 +4,12 @@ use ue2_core::ByteWindow;
 use ue2_package::Package;
 
 #[test]
-#[ignore = "on Linux, needs a client with file names in C4's upper and lower case (Nikamura/l2c6-cn#88)"]
+#[ignore]
 fn collision_arrays_consume_original_exports_exactly_in_full_and_windowed_reads() {
     let root = PathBuf::from(std::env::var_os("KILLER_CLIENT_DIR").expect("KILLER_CLIENT_DIR"));
     let mut total = [0; 3];
     for name in ["L2_Lobby", "LineageEffectsStaticmeshes"] {
-        let path = root.join("staticmeshes").join(format!("{name}.usx"));
+        let path = killer_platform::client_path(&root, &format!("staticmeshes/{name}.usx"));
         let encoded = std::fs::read(&path).unwrap();
         let file = l2_crypto::decrypt(&encoded, &path).unwrap().into_owned();
         let package = Package::parse(&file).unwrap();

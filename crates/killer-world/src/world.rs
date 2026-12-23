@@ -1122,6 +1122,8 @@ pub struct World {
     pub object_cycle: std::cell::Cell<crate::object_scan::ObjectCycle>,
     pub store_matches: std::collections::HashMap<i32, u8>,
     pub teleport_fades: bool,
+    /// The ground isn't there yet. Everybody stays where the server last put them, and goes on once this is off.
+    pub still: bool,
     /// `me` is somebody else's character: it follows the server like any other pawn, instead of leading it.
     pub spectating: bool,
     pub teleport_announce: bool,
@@ -1371,9 +1373,13 @@ impl World {
             WorldEvent::StopMove(s) => {
                 let position = Vec3::new(s.x as f32, s.y as f32, s.z as f32);
                 let me = self.is_me(s.object_id) && !self.spectating;
+                let still = self.still;
                 self.update(s.object_id, |e| {
-                    // aboard, the coordinates are the ship's own
-                    if !me && !e.dead && e.vehicle.is_none() {
+                    if me && still && !e.dead {
+                        // Without ground they didn't walk there themselves.
+                        movement::settle(e, position);
+                    } else if !me && !e.dead && e.vehicle.is_none() {
+                        // aboard, the coordinates are the ship's own
                         movement::adjust_pawn_location(e, position);
                         movement::rest_at(e, position);
                     }
@@ -2475,6 +2481,9 @@ impl World {
             }
         }
         self.fishing_window.tick(dt);
+        if self.still {
+            return;
+        }
         self.tick_rising(dt);
         let followed: Vec<i32> = self.me.iter().chain(self.entities.values()).filter_map(|e| e.follow).map(|f| f.target_id).collect();
         let positions: std::collections::HashMap<i32, Vec3> =
@@ -3819,6 +3828,46 @@ mod tests {
         };
         assert_eq!(drift(false), (30.0, false));
         assert_eq!(drift(true), (0.0, true), "walks the drift off instead of jumping");
+    }
+
+    #[test]
+    fn without_ground_everybody_stays_where_the_server_puts_them_and_goes_on_later() {
+        let mut world = World::default();
+        world.apply(&SessionEvent::UserInfo(Box::new(head())));
+        let id = world.me.as_ref().unwrap().object_id;
+        world.still = true;
+        world.apply_world(&WorldEvent::MoveToLocation(MoveToLocation { object_id: id, to_x: 5000, to_y: 0, to_z: 0, x: 0, y: 0, z: 0 }));
+        let start = world.me.as_ref().unwrap().position;
+        world.tick(1.0);
+        assert_eq!(world.me.as_ref().unwrap().position, start);
+        world.apply_world(&WorldEvent::TeleportToLocation(TeleportToLocation { target_id: id, x: 100, y: 200, z: 300, instant: 1 }));
+        world.tick(1.0);
+        let moved = world.me.as_ref().unwrap().position;
+        assert_eq!((moved.x, moved.y), (100.0, 200.0));
+        world.apply_world(&WorldEvent::MoveToLocation(MoveToLocation { object_id: id, to_x: 5000, to_y: 200, to_z: 300, x: 100, y: 200, z: 300 }));
+        world.still = false;
+        world.tick(1.0);
+        assert!(world.me.as_ref().unwrap().position.x > 100.0);
+    }
+
+    #[test]
+    fn a_walk_that_ended_while_there_was_no_ground_leaves_me_where_the_server_stopped_me() {
+        for still in [true, false] {
+            let mut world = World::default();
+            world.apply(&SessionEvent::UserInfo(Box::new(head())));
+            let me = world.me.as_ref().unwrap();
+            let (id, start) = (me.object_id, me.position);
+            let there = start + Vec3::new(90.0, 0.0, 5.0);
+            let [x, y, z] = there.to_array().map(|v| v as i32);
+            world.still = still;
+            let [from_x, from_y, from_z] = start.to_array().map(|v| v as i32);
+            world.apply_world(&WorldEvent::MoveToLocation(MoveToLocation { object_id: id, to_x: from_x + 5000, to_y: from_y, to_z: from_z, x: from_x, y: from_y, z: from_z }));
+            world.apply_world(&WorldEvent::StopMove(StopMove { object_id: id, x, y, z, heading: 0 }));
+            let me = world.me.as_ref().unwrap();
+            assert!(me.dest.is_none());
+            // With ground they walk on their own, and the server follows.
+            assert_eq!(me.position, if still { Vec3::new(x as f32, y as f32, z as f32) } else { start });
+        }
     }
 
     #[test]

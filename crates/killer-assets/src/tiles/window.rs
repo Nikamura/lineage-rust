@@ -100,27 +100,36 @@ impl TileWindow {
     }
 
     pub fn step(&mut self, x: f32, y: f32) -> Option<LoadRequest> {
+        self.step_if(x, y, |_| true)
+    }
+
+    /// The first step that `possible` lets through. Near a corner there are two, and one may have to wait.
+    pub fn step_if(&mut self, x: f32, y: f32, possible: impl Fn(&LoadRequest) -> bool) -> Option<LoadRequest> {
         if self.pending.is_some() {
             return None;
         }
         let t = self.window_tile();
         let side_y = if self.sy > 0 { -1 } else if self.sy < 0 { 1 } else { 0 };
         let side_x = if self.sx > 0 { -1 } else if self.sx < 0 { 1 } else { 0 };
-        let request = if x < self.cx - WINDOW_STEP {
+        let along_x = if x < self.cx - WINDOW_STEP {
             let first = t.offset(if self.sx >= 0 { -1 } else { 0 }, 0);
-            LoadRequest { first, second: first.offset(0, side_y), direction: Direction::MinusX }
+            Some(LoadRequest { first, second: first.offset(0, side_y), direction: Direction::MinusX })
         } else if x > self.cx + WINDOW_STEP {
             let first = t.offset(if self.sx <= 0 { 1 } else { 0 }, 0);
-            LoadRequest { first, second: first.offset(0, side_y), direction: Direction::PlusX }
-        } else if y < self.cy - WINDOW_STEP {
+            Some(LoadRequest { first, second: first.offset(0, side_y), direction: Direction::PlusX })
+        } else {
+            None
+        };
+        let along_y = if y < self.cy - WINDOW_STEP {
             let first = t.offset(0, if self.sy >= 0 { -1 } else { 0 });
-            LoadRequest { first, second: first.offset(side_x, 0), direction: Direction::MinusY }
+            Some(LoadRequest { first, second: first.offset(side_x, 0), direction: Direction::MinusY })
         } else if y > self.cy + WINDOW_STEP {
             let first = t.offset(0, if self.sy <= 0 { 1 } else { 0 });
-            LoadRequest { first, second: first.offset(side_x, 0), direction: Direction::PlusY }
+            Some(LoadRequest { first, second: first.offset(side_x, 0), direction: Direction::PlusY })
         } else {
-            return None;
+            None
         };
+        let request = along_x.into_iter().chain(along_y).find(possible)?;
         self.pending = Some(request);
         Some(request)
     }

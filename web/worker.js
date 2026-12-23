@@ -31,10 +31,38 @@ let gameLoading=false;
 let loadEpoch=0;
 let pendingPackets=[];
 let pendingBytes=0;
+let refusedSince=null;   // When the server first refused a file of the world that is loading.
+let refusedEnd;
+const REFUSED="The server can't send a game file right now. The game goes on once it does.";
+const GIVEN_UP="The server still can't send a game file. Log in again to retry, or reload the page.";
+const REFUSED_PAUSE=5000;
+const REFUSED_LIMIT=5*60*1000;
+
+// What the server sends while a world loads waits until the player is there.
+function keepForLater(packet) {
+    if (pendingBytes+packet.byteLength>8*1024*1024) throw new Error(refusedSince!==null?GIVEN_UP:'Incoming queue exceeded while loading');
+    pendingPackets.push(packet);pendingBytes+=packet.byteLength;
+}
+
+// Some minutes after the first refusal the world is given up, before too much has piled up of what happens in it meanwhile.
+// Once the file has come, loading may take its time. Should the attempt fail after all, the minutes count from the first refusal.
+function refused(on) {
+    clearTimeout(refusedEnd);
+    if (!on || !loading) return;
+    refusedSince??=Date.now();
+    const epoch=loadEpoch;
+    refusedEnd=setTimeout(()=>idle(()=>{if (loading && epoch===loadEpoch) disconnected(new Error(GIVEN_UP));}),refusedSince+REFUSED_LIMIT-Date.now());
+}
+
+function endRefusals() {
+    refused(false);
+    refusedSince=null;
+}
 
 function cancelPreparation() {
     loadEpoch++;
     loading=false;
+    endRefusals();
     pendingPackets=[];
     pendingBytes=0;
     preparation?.cancel();
@@ -105,8 +133,7 @@ async function watch(name,url) {
                     if (!current()) return;
                     if (done) break;
                     if (loading) {
-                        if (pendingBytes+value.byteLength>8*1024*1024) throw new Error('Incoming queue exceeded while loading');
-                        pendingPackets.push(value);pendingBytes+=value.byteLength;
+                        keepForLater(value);
                     } else receive(value,true);
                 }
             }
@@ -222,8 +249,7 @@ function connect(game) {
         try {
             if (!(data instanceof ArrayBuffer)) throw new Error('Gateway sent a non-binary message');
             if (game && loading) {
-                if (pendingBytes+data.byteLength>8*1024*1024) throw new Error('Incoming queue exceeded while loading');
-                pendingPackets.push(data);pendingBytes+=data.byteLength;
+                keepForLater(data);
                 return;
             }
             receive(data,game);
@@ -296,6 +322,28 @@ async function shadersReady() {
     while (!failed && client?.compiling() && performance.now()<limit) await new Promise(resolve=>setTimeout(resolve,10));
 }
 
+// Tries again while the server refuses some of the game files, rather than show a world with holes, until `refused` gives up.
+// A file that is missing for good is no reason to wait.
+// Returns nothing if `current` turned false.
+async function whileRefused(current,attempt) {
+    for (;;) {
+        try {return await attempt();}
+        catch (error) {if (!error?.refused || !current()) throw error;}
+        refused(true);
+        status(REFUSED);
+        await new Promise(resolve=>setTimeout(resolve,REFUSED_PAUSE));
+        if (!current()) return;
+    }
+}
+
+async function entered(file,current) {
+    try {return await enterWorld(client,file,current);}
+    catch (error) {
+        if (!panicReason && !(error instanceof WebAssembly.RuntimeError) && client?.world_refused?.()) throw Object.assign(new Error(REFUSED),{refused:true});
+        throw error;
+    }
+}
+
 // Installs a prepared map or lobby. One from the cache may be damaged, so it is prepared anew, once.
 async function installed(tile,prepared,current,install) {
     try {return await install(prepared);}
@@ -305,8 +353,10 @@ async function installed(tile,prepared,current,install) {
         console.warn('Prepared map:',error.message || error);
     }
     let fresh;
-    try {fresh=await preparation.run(tile,client.settings(),undefined,true);}
-    catch (error) {if (current()) postMessage({type:'warning',text:`Background preparation unavailable: ${error.message}. Loading from the original files.`});}
+    try {fresh=await whileRefused(current,()=>preparation.run(tile,client.settings(),undefined,true));}
+    catch (error) {
+        if (current()) postMessage({type:'warning',text:`Background preparation unavailable: ${error.message}. Loading from the original files.`});
+    }
     await settled();
     if (current()) return install(fresh);
 }
@@ -314,16 +364,19 @@ async function installed(tile,prepared,current,install) {
 async function loadWorld(tile) {
     const epoch=++loadEpoch;
     loading=true;
+    endRefusals();
     reportLoading();
     let prepared;
+    const current=()=>epoch===loadEpoch && !failed;
+    const prepare=()=>whileRefused(current,()=>preparation?.run(tile,client.settings()));
     try {
         stage('begin','world-prepare');
-        try {prepared=await preparation?.run(tile,client.settings());}
+        try {prepared=await prepare();}
         catch (error) {
             if (epoch!==loadEpoch || failed) return;
             if (staleError(error) && await refreshAll()) {
-                try {prepared=await preparation.run(tile,client.settings());}
-                catch (retry) {postMessage({type:'warning',text:`Background preparation unavailable: ${retry.message}. Loading from the original files.`});}
+                try {prepared=await prepare();}
+                catch (retry) {if (!current()) return;postMessage({type:'warning',text:`Background preparation unavailable: ${retry.message}. Loading from the original files.`});}
             }
             else postMessage({type:'warning',text:`Background preparation unavailable: ${error.message}. Loading from the original files.`});
         }
@@ -331,18 +384,18 @@ async function loadWorld(tile) {
         if (epoch!==loadEpoch || failed) return;
         stage('complete','world-prepare',prepared?(prepared.hit?'warm cache':'cold cache'):'no cache');
         status(prepared?.hit?'Installing map from cache…':'Installing map and interface…');
-        const current=()=>epoch===loadEpoch && !failed;
         const world=await installed(tile,prepared,current,file=>{
             prepared=file;
-            return enterWorld(client,file,current);
+            return whileRefused(current,()=>entered(file,current));
         });
         if (!current()) return;
-        const entered=JSON.parse(world);
+        const result=JSON.parse(world);
         await shadersReady();
         if (epoch!==loadEpoch || failed) return;
-        applyResult(entered);
+        applyResult(result);
         postMessage({type:'loadingStats',...JSON.parse(client.loading_stats()),cacheHit:prepared?.hit || false,prepareMs:prepared?.prepareMs || 0});
         loading=false;
+        endRefusals();
         const queued=pendingPackets;
         pendingPackets=[];pendingBytes=0;
         for (const packet of queued) {
@@ -390,12 +443,13 @@ function startingSound(data) {
 // The engine starts while the page is still downloading the game files, which arrive in a later message.
 async function start(data) {
     const version=new URL(import.meta.url).searchParams.get('v') || 'lobby-1';
-    const {default:init,WebClient,set_chronicle}=await import(`./pkg/killer_web.js?v=${encodeURIComponent(version)}`);
+    const {default:init,WebClient,set_chronicle,report_refusals}=await import(`./pkg/killer_web.js?v=${encodeURIComponent(version)}`);
     const wasmUrl=new URL('./pkg/killer_web_bg.wasm',import.meta.url);
     wasmUrl.searchParams.set('v',version);
     const module=await compiled(wasmUrl);
     await init({module_or_path:module || fetch(wasmUrl)});
     if (data.chronicle && !set_chronicle(data.chronicle)) throw new Error(`Unknown chronicle: ${data.chronicle}`);
+    report_refusals(on=>{refused(on);if (loading) status(on?REFUSED:'Loading the map…');});
     canvas = data.canvas;
     client = guarded(await WebClient.create(canvas, data.scale));
     mobileView=data.mobileView;
@@ -429,7 +483,7 @@ async function start(data) {
         setMounted(data.files);
         startingOptions(data);
         startingSound(data);
-        preparationArgs=[version,status,stats=>{postMessage({...stats,type:'preparationStats'});preloadTables(stats);},Boolean(data.trusted),module];
+        preparationArgs=[version,status,stats=>{postMessage({...stats,type:'preparationStats'});preloadTables(stats);},Boolean(data.trusted),module,refused];
         // A prepared map is itself a disk-backed File from a second
         // worker. In streaming mode build it directly in the engine.
         if (!data.streaming) {
@@ -551,7 +605,11 @@ function beginFrames(initialPreferences) {
             }
             const audio=client.audio_commands().map(([metadata,bytes])=>[JSON.parse(metadata),bytes]);
             if (audio.length) postMessage({type:'audio',commands:audio},audio.flatMap(([,bytes])=>bytes?[bytes.buffer]:[]));
-            try { lobbyActions(); flush(); } catch (error) { disconnected(error); }
+            try {
+                const lost=client.map_failure?.();
+                if (lost) throw new Error(lost);
+                lobbyActions(); flush();
+            } catch (error) { disconnected(error); }
             const current = client.preferences();
             if (current !== preferences) { preferences = current; postMessage({type:'preferences',text:current}); }
             const revision = client.settings_revision();

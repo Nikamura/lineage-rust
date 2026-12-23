@@ -318,9 +318,8 @@ impl Client {
         let (package, _) = name.split_once('.')?;
         if !package.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') { return None; }
         if self.catalog.package_status(package) == crate::PackageStatus::Missing {
-            let file = format!("{package}.uax");
-            let sounds = self.root.join("sounds").join(&file);
-            let path = if fs::exists(&sounds).unwrap_or(false) { sounds } else { self.root.join("voice").join(&file) };
+            let sounds = killer_platform::client_path(&self.root, &format!("sounds/{package}.uax"));
+            let path = if fs::exists(&sounds).unwrap_or(false) { sounds } else { killer_platform::client_path(&self.root, &format!("voice/{package}.uax")) };
             self.catalog.register_package(package, &path);
         }
         self.catalog.sound(name)
@@ -431,7 +430,7 @@ impl Client {
         {
             return Err(AssetError::NotFound("caminho HTML fora de L2text".into()));
         }
-        let path = self.root.join("L2text").join(name);
+        let path = killer_platform::client_path(&self.root, &format!("l2text/{name}"));
         let raw = fs::read(&path)?;
         let file = l2_crypto::decrypt(&raw, &path).map_err(|e| AssetError::Crypto(e.to_string()))?;
         Ok(decode_text(&file))
@@ -846,12 +845,13 @@ fn find_file(dir: &Path, stem: &str, extension: &str) -> Option<PathBuf> {
     })
 }
 
+/// The file whose name is written exactly like that comes first, as in `client_path`: whatever is saved is read again.
 pub fn find_file_by_name(dir: &Path, name: &str) -> Option<PathBuf> {
-    fs::read_dir(dir)
-        .ok()?
-        .flatten()
-        .map(|e| e.path())
-        .find(|p| p.file_name().is_some_and(|n| n.eq_ignore_ascii_case(name)))
+    if name.contains(['/', '\\']) {
+        return None;
+    }
+    let path = killer_platform::client_path(dir, name);
+    if fs::exists(&path).unwrap_or(false) { Some(path) } else { None }
 }
 
 #[cfg(test)]

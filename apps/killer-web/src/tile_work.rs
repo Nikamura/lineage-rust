@@ -12,6 +12,7 @@ use killer_assets::scene::MeshDraw;
 use killer_assets::scene::actor_lighting::LightMap;
 use killer_assets::scene::emitters;
 use killer_assets::tiles::TileId;
+use killer_platform::lost_reads::REFUSED;
 use killer_platform::slices;
 use killer_platform::time::Duration;
 use killer_render::renderer::Renderer;
@@ -83,7 +84,9 @@ impl TileWork {
 
     pub fn advance(&mut self, renderer: &mut Renderer) -> Poll<Result<Done, String>> {
         let Some(install) = &mut self.install else { return Poll::Pending };
-        let result = install.advance(renderer, BUDGET);
+        let mut result = install.advance(renderer, BUDGET);
+        // A tile with holes is worse than none.
+        if install.lost() { result = Poll::Ready(Err(REFUSED.into())); }
         if result.is_ready() { self.install = None; }
         result
     }
