@@ -213,7 +213,7 @@ impl Installer {
                 if waiting.len() % TOGETHER == 0 && waiting[0].missing.is_none() { break; }
             }
             deferred_io::dispatch();
-            if waiting.is_empty() { return Ok(self); }
+            if waiting.is_empty() { return Ok(self.pack(stage).await); }
             let (mut batch, mut size, mut pictures, mut picture_size) = (Vec::new(), 0, Vec::<Arc<TextureData>>::new(), 0);
             let mut other = None;
             while other.is_none() && batch.len() < TOGETHER && size < TOGETHER_BYTES && picture_size < TOGETHER_PICTURE_BYTES && let Some(first) = waiting.front_mut() {
@@ -255,6 +255,16 @@ impl Installer {
             if !there { return Err(GONE.into()); }
             self.library.bank.trim_over(BANK_BYTES);
             slices::breathe().await;
+        }
+    }
+
+    /// Puts the draws of one material next to each other, a few at a time.
+    async fn pack(mut self, stage: &Stage) -> Self {
+        loop {
+            slices::breathe().await;
+            let more;
+            (self, more) = stage.with(move |renderer| { let more = renderer.pack_draws(&mut self.tile); (self, more) }).await;
+            if !more { return self; }
         }
     }
 }

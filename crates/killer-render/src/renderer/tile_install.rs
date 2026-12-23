@@ -11,6 +11,7 @@ pub struct TileInstall {
     projectors: rustc_hash::FxHashMap<usize, usize>,
     drawn: usize,
     turns: Turns,
+    packing: Packing,
 }
 
 impl Renderer {
@@ -40,12 +41,12 @@ impl Renderer {
         });
         self.update_projector_visibility();
         let projectors = scene.projectors.iter().enumerate().flat_map(|(projector, state)| state.draws.iter().map(move |&draw| (draw, projector))).collect();
-        TileInstall { name: name.to_owned(), projectors, drawn: 0, turns: Turns::default() }
+        TileInstall { name: name.to_owned(), projectors, drawn: 0, turns: Turns::default(), packing: Packing::default() }
     }
 
     /// Prepares draws for a tile that is there already, to take the place of others with `exchange_draws`.
     pub fn begin_exchange(&self, name: &str) -> TileInstall {
-        TileInstall { name: name.to_owned(), projectors: Default::default(), drawn: 0, turns: Turns::default() }
+        TileInstall { name: name.to_owned(), projectors: Default::default(), drawn: 0, turns: Turns::default(), packing: Packing::default() }
     }
 
     fn installing(&self, install: &TileInstall) -> Option<usize> {
@@ -66,16 +67,23 @@ impl Renderer {
     /// The next draws of the scene, in its order.
     pub fn install_draws(&mut self, install: &mut TileInstall, draws: &[MeshDraw], textures: &mut dyn TextureSource) -> bool {
         let Some(tile) = self.installing(install) else { return false };
+        let largest = self.device.limits().max_buffer_size;
         for (draw, geometry) in draws.iter().zip(self.shared_geometry(draws)) {
             if let Some(mut gpu) = self.gpu_draw_geometry(draw, textures, tile, geometry) {
-                gpu.loose = Some(draw.indices.as_slice().into());
                 install.turns.take(&mut gpu, draw);
+                install.packing.add(&gpu, &draw.indices, largest);
                 gpu.projector = install.projectors.get(&install.drawn).copied();
                 self.draws.prepare(gpu);
             }
             install.drawn += 1;
         }
         true
+    }
+
+    /// Moves some of the draws next to those of the same material, once all of them are there. Returns whether there are more.
+    /// Whoever leaves this out gets the same picture with more work in every frame.
+    pub fn pack_draws(&mut self, install: &mut TileInstall) -> bool {
+        self.installing(install).is_some() && install.packing.step(&self.device, &self.queue, self.draws.coming_mut())
     }
 
     pub fn install_emitters(&mut self, install: &TileInstall, assets: &[killer_assets::scene::emitters::EmitterAsset], textures: &mut dyn TextureSource) -> bool {
@@ -116,7 +124,6 @@ impl Renderer {
         self.terrain_range = scene.terrain_range;
         self.global_fog = scene.global_fog;
         self.fog_level = scene.global_fog.level;
-        self.pack_coming();
         true
     }
 
@@ -134,7 +141,6 @@ impl Renderer {
         let Some(tile) = self.tiles.iter().position(|tile| tile.name == name) else { return false };
         let old = self.draws.remove_shown(|draw| draw.tile == tile && draw.kind == kind && !draw.is_decoration());
         self.release_draws(old);
-        self.pack_coming();
         self.draws.show();
         true
     }
@@ -151,6 +157,7 @@ impl Renderer {
             self.install_lightmap(&install, group);
         }
         self.install_draws(&mut install, &scene.draws, textures);
+        while self.pack_draws(&mut install) {}
         self.install_emitters(&install, &scene.emitters, textures);
         self.install_movers(&install, &scene.moving, textures);
         self.finish_tile(install, scene, textures);

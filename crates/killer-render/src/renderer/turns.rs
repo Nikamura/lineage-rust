@@ -120,5 +120,9 @@ fn surfaces(draw: &MeshDraw, piece: u32) -> Vec<Surface> {
             None => found.push(Surface { normal, at: a, low, high, piece }),
         }
     }
+    // One that is seen from behind as well can cover what faces the other way.
+    if draw.material.passes.iter().any(|pass| pass.two_sided) {
+        found.extend(found.clone().into_iter().map(|surface| Surface { normal: -surface.normal, ..surface }));
+    }
     found
 }

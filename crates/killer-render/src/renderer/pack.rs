@@ -1,8 +1,7 @@
 //! Puts the pieces of the map that have the same material next to each other, so that one draw covers all of them.
 
-use super::{GpuDraw, Renderer};
+use super::{GpuDraw, MaterialId};
 use killer_assets::scene::Vertex;
-use wgpu::util::DeviceExt;
 
 /// Side of the squares that decide which pieces are neighbours, in world units.
 const SQUARE: f32 = 128.0;
@@ -20,82 +19,112 @@ impl GpuDraw {
     }
 }
 
-/// The pieces that go into one pair of buffers.
+/// The most indices and pieces that one step moves, so that a frame has room for it.
+const STEP_INDICES: usize = 1 << 16;
+const STEP_PIECES: usize = 512;
+
+/// One pair of buffers.
 struct Group {
-    /// The buffers their vertices came in, and where each one goes.
+    /// The buffers the vertices came in, and where each one goes.
     sources: Vec<(wgpu::Buffer, u64)>,
     /// How many bytes there are of each.
     vertices: u64,
     indices: u64,
-    /// The number of the piece, and that of the first vertex of its old buffer in the new one.
-    pieces: Vec<(usize, u32)>,
+    /// How many indices are in their new place.
+    moved: u32,
+    buffers: Option<(wgpu::Buffer, wgpu::Buffer)>,
 }
 
-impl Renderer {
-    pub(super) fn pack_coming(&mut self) {
-        let mut draws = std::mem::take(&mut self.draws);
-        self.pack(draws.coming_mut());
-        self.draws = draws;
+struct Piece {
+    group: usize,
+    /// What the pieces are sorted by.
+    key: (u32, MaterialId, u32),
+    number: u64,
+    /// They count from the first vertex of the new buffer.
+    indices: Box<[u32]>,
+    /// Where the vertices of the piece begin there.
+    first: u32,
+}
+
+/// Moves pieces into shared buffers in steps. They can be drawn at any time, before it as well as after.
+#[derive(Default)]
+pub(super) struct Packing {
+    groups: Vec<Group>,
+    pieces: Vec<Piece>,
+    next: usize,
+}
+
+impl Packing {
+    /// Pieces that came in one buffer follow each other. All of them go into one group, unless that would be `largest`.
+    pub fn add(&mut self, draw: &GpuDraw, indices: &[u32], largest: u64) {
+        let known = self.groups.last().and_then(|group| group.sources.last()).filter(|(source, _)| *source == draw.vertices).map(|(_, start)| *start);
+        let vertices = if known.is_some() { 0 } else { draw.vertices.size() };
+        let bytes = size_of_val(indices) as u64;
+        let full = self.groups.last().is_none_or(|group| group.vertices + vertices > largest || group.indices + bytes > largest);
+        if full {
+            self.groups.push(Group { sources: Vec::new(), vertices: 0, indices: 0, moved: 0, buffers: None });
+        }
+        let number = self.groups.len() - 1;
+        let group = &mut self.groups[number];
+        let start = match known.filter(|_| !full) {
+            Some(start) => start,
+            None => {
+                group.sources.push((draw.vertices.clone(), group.vertices));
+                group.vertices += draw.vertices.size();
+                group.vertices - draw.vertices.size()
+            }
+        };
+        group.indices += bytes;
+        let first = (start / size_of::<Vertex>() as u64) as u32 + draw.base_vertex as u32;
+        self.pieces.push(Piece { group: number, key: (draw.turn, draw.material, draw.place()), number: draw.number, indices: indices.into(), first });
     }
 
-    /// Moves the pieces with `loose` indices into shared buffers: all of them into one, unless that would be too large.
-    pub(super) fn pack(&self, draws: &mut [GpuDraw]) {
-        let largest = self.device.limits().max_buffer_size;
-        let mut groups: Vec<Group> = Vec::new();
-        for (index, draw) in draws.iter().enumerate() {
-            let Some(loose) = &draw.loose else { continue };
-            let indices = size_of_val(&**loose) as u64;
-            // Pieces that came in one buffer follow each other.
-            let known = groups.last().and_then(|group| group.sources.last()).filter(|(source, _)| *source == draw.vertices);
-            let first = known.map_or_else(|| groups.last().map_or(0, |group| group.vertices), |(_, start)| *start);
-            let added = if known.is_some() { 0 } else { draw.vertices.size() };
-            if groups.last().is_none_or(|group| group.vertices + added > largest || group.indices + indices > largest) {
-                groups.push(Group { sources: vec![(draw.vertices.clone(), 0)], vertices: draw.vertices.size(), indices, pieces: vec![(index, 0)] });
-                continue;
+    /// The next step, after the last `add`. `draws` are in the order of their numbers, and some may have gone. Returns
+    /// whether there is more to do.
+    pub fn step(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, draws: &mut [GpuDraw]) -> bool {
+        if self.groups.iter().any(|group| group.buffers.is_none()) {
+            self.pieces.sort_by_key(|piece| (piece.group, piece.key));
+            let mut encoder = device.create_command_encoder(&Default::default());
+            for group in &mut self.groups {
+                let buffer = |label, size, usage| device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size, usage: usage | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+                let vertices = buffer("malhas do mapa", group.vertices, wgpu::BufferUsages::VERTEX);
+                for (source, start) in group.sources.drain(..) {
+                    encoder.copy_buffer_to_buffer(&source, 0, &vertices, start, source.size());
+                }
+                group.buffers = Some((vertices, buffer("índices do mapa", group.indices, wgpu::BufferUsages::INDEX)));
             }
-            let Some(group) = groups.last_mut() else { continue };
-            if added > 0 {
-                group.sources.push((draw.vertices.clone(), first));
-                group.vertices += added;
+            queue.submit([encoder.finish()]);
+            return true;
+        }
+        let Some(number) = self.pieces.get(self.next).map(|piece| piece.group) else { return false };
+        let group = &mut self.groups[number];
+        let Some((vertices, buffer)) = &group.buffers else { return false };
+        let start = group.moved;
+        let mut together: Vec<u32> = Vec::with_capacity(STEP_INDICES);
+        for piece in self.pieces[self.next..].iter_mut().take_while(|piece| piece.group == number).take(STEP_PIECES) {
+            let indices = std::mem::take(&mut piece.indices);
+            if !together.is_empty() && together.len() + indices.len() > STEP_INDICES {
+                piece.indices = indices;
+                break;
             }
-            group.indices += indices;
-            group.pieces.push((index, (first / size_of::<Vertex>() as u64) as u32));
+            if let Ok(index) = draws.binary_search_by_key(&piece.number, |draw| draw.number) {
+                let draw = &mut draws[index];
+                (draw.vertices, draw.indices) = (vertices.clone(), buffer.clone());
+                (draw.base_vertex, draw.first_index) = (0, start + together.len() as u32);
+            }
+            together.extend(indices.iter().map(|vertex| piece.first + vertex));
+            self.next += 1;
         }
-        for group in groups {
-            self.pack_group(draws, group);
-        }
-    }
-
-    fn pack_group(&self, draws: &mut [GpuDraw], mut group: Group) {
-        if group.indices == 0 {
-            return;
-        }
-        group.pieces.sort_by_cached_key(|&(index, _)| (draws[index].turn, draws[index].material, draws[index].place()));
-        let mut indices: Vec<u32> = Vec::with_capacity(group.indices as usize / size_of::<u32>());
-        for &(index, first) in &group.pieces {
-            let draw = &mut draws[index];
-            let first = first + draw.base_vertex as u32;
-            draw.first_index = indices.len() as u32;
-            draw.base_vertex = 0;
-            indices.extend(draw.loose.take().iter().flatten().map(|vertex| first + vertex));
-        }
-        let vertices = self.device.create_buffer(&wgpu::BufferDescriptor { label: Some("malhas do mapa"), size: group.vertices, usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
-        let indices = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("índices do mapa"), contents: bytemuck::cast_slice(&indices), usage: wgpu::BufferUsages::INDEX });
-        let mut encoder = self.device.create_command_encoder(&Default::default());
-        for (source, start) in &group.sources {
-            encoder.copy_buffer_to_buffer(source, 0, &vertices, *start, source.size());
-        }
-        self.queue.submit([encoder.finish()]);
-        for &(index, _) in &group.pieces {
-            draws[index].vertices = vertices.clone();
-            draws[index].indices = indices.clone();
-        }
+        queue.write_buffer(buffer, u64::from(start) * size_of::<u32>() as u64, bytemuck::cast_slice(&together));
+        group.moved += together.len() as u32;
+        self.next < self.pieces.len()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::renderer::Renderer;
     use crate::camera::Camera;
     use crate::environment::Environment;
     use crate::headless::Headless;
@@ -148,7 +177,7 @@ mod tests {
 
     fn joined_draws(renderer: &Renderer) -> usize {
         let draws = renderer.ordered(renderer.draws.iter(), Vec3::ZERO);
-        draws.chunk_by(|a, b| a.material == b.material && b.first_index == a.first_index + a.index_count).count()
+        draws.chunk_by(|a, b| a.material == b.material && b.base_vertex == a.base_vertex && b.first_index == a.first_index + a.index_count).count()
     }
 
     #[test]
@@ -250,6 +279,84 @@ mod tests {
             headless.render(&camera(), &Environment::default()).unwrap()
         };
         assert!(picture(true) == picture(false));
+    }
+
+    #[test]
+    fn every_pass_of_a_piece_comes_before_the_next_piece() {
+        use l2_catalog::BlendFactor;
+        let picture = |shines: bool, alike: bool| {
+            let mut headless = Headless::new(64, 64).unwrap();
+            // A shine added to an opaque base: the base of the second piece hides the shine of the first.
+            let mut draw = piece(0.0, 0.0, "green");
+            for vertex in &mut draw.vertices { vertex.color = [0.1; 4]; }
+            let plain = draw.clone();
+            let shine = l2_catalog::Pass { src: BlendFactor::One, dst: BlendFactor::One, alpha_blend: true, z_write: false, ..draw.material.passes[0].clone() };
+            draw.material.passes.push(shine);
+            let mut second = if shines { draw.clone() } else { plain.clone() };
+            if !shines { draw = plain; }
+            // A name that nothing reads gives it a material of its own.
+            if !alike { second.material.color_modifier = Some("second".into()); }
+            headless.upload(&Scene { zones: vec![ZoneLighting::default()], draws: vec![draw, second], ..Default::default() }, &mut Colours);
+            assert_eq!(headless.renderer_mut().shared.len(), if alike { 1 } else { 2 });
+            headless.render(&Camera { eye: Vec3::new(0.0, -20.0, 0.0), ..camera() }, &Environment::default()).unwrap()
+        };
+        assert!(picture(true, true) == picture(true, false));
+        assert!(picture(true, true) != picture(false, true), "the shine can be seen");
+    }
+
+    #[test]
+    fn a_two_sided_piece_covers_one_that_faces_the_other_way() {
+        let picture = |names: [&str; 3], reversed: usize| {
+            let mut draws: Vec<_> = names.map(|name| piece(0.0, 0.0, name)).into();
+            for draw in &mut draws { draw.material.passes[0].two_sided = true; }
+            draws[reversed].indices.reverse();
+            let mut headless = Headless::new(64, 64).unwrap();
+            headless.upload(&Scene { zones: vec![ZoneLighting::default()], draws, ..Default::default() }, &mut Colours);
+            headless.render(&Camera { eye: Vec3::new(0.0, -20.0, 0.0), ..camera() }, &Environment::default()).unwrap()
+        };
+        for reversed in 0..3 {
+            let [red, green] = ["red", "green"].map(|name| picture([name; 3], reversed));
+            assert!(red != green);
+            assert!(picture(["red", "green", "red"], reversed) == red, "{reversed}");
+            assert!(picture(["green", "red", "green"], reversed) == green, "{reversed}");
+        }
+    }
+
+    #[test]
+    fn a_tile_is_packed_in_small_steps_while_another_one_goes() {
+        let scene = || {
+            let mut scene = wall();
+            let row = scene.draws.clone();
+            for depth in 1..30 {
+                scene.draws.extend(row.iter().cloned().map(|mut draw| { for vertex in &mut draw.vertices { vertex.position[1] += depth as f32; } draw }));
+            }
+            scene
+        };
+        let picture = |packed: bool| {
+            let mut headless = Headless::new(64, 64).unwrap();
+            let (renderer, scene) = (headless.renderer_mut(), scene());
+            renderer.add_tile("22_21", &wall(), &mut Colours);
+            let mut install = renderer.begin_tile("22_22", &scene, Default::default());
+            assert!(renderer.install_draws(&mut install, &scene.draws, &mut Colours));
+            let mut steps = 0;
+            while packed && renderer.pack_draws(&mut install) {
+                steps += 1;
+                if steps == 2 { renderer.remove_tile("22_21"); }
+            }
+            renderer.remove_tile("22_21");
+            assert!(!packed || steps >= scene.draws.len() / STEP_PIECES, "{steps}");
+            assert!(renderer.finish_tile(install, &scene, &mut Colours) && renderer.show_tile("22_22"));
+            assert_eq!(joined_draws(renderer) == 3, packed);
+            headless.render(&camera(), &Environment::default()).unwrap()
+        };
+        assert!(picture(true) == picture(false));
+        // One that goes itself is left alone.
+        let mut headless = Headless::new(64, 64).unwrap();
+        let renderer = headless.renderer_mut();
+        let mut install = renderer.begin_tile("22_22", &scene(), Default::default());
+        assert!(renderer.install_draws(&mut install, &scene().draws, &mut Colours) && renderer.pack_draws(&mut install));
+        renderer.remove_tile("22_22");
+        assert!(!renderer.pack_draws(&mut install));
     }
 
     #[test]

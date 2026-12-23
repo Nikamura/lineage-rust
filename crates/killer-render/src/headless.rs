@@ -4,6 +4,8 @@ use crate::pipeline::{COLOR_FORMAT, DEPTH_FORMAT};
 use crate::renderer::Renderer;
 use crate::textures::TextureSource;
 use killer_assets::scene::Scene;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use thiserror::Error;
 
 pub const CLEAR_RGBA: [u8; 4] = [0, 0, 0, 255];
@@ -33,6 +35,7 @@ pub(crate) struct Gpu {
     pub adapter: wgpu::Adapter,
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
+    lost: Arc<AtomicBool>,
 }
 
 impl Gpu {
@@ -41,7 +44,23 @@ impl Gpu {
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).map_err(|_| RenderError::NoAdapter)?;
         let required_features = adapter.features() & wgpu::Features::TEXTURE_COMPRESSION_BC;
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor { required_features, ..Default::default() })).map_err(|e| RenderError::Device(e.to_string()))?;
-        Ok(Self { adapter, device, queue })
+        Ok(Self::of(adapter, device, queue))
+    }
+
+    fn of(adapter: wgpu::Adapter, device: wgpu::Device, queue: wgpu::Queue) -> Self {
+        let lost = Arc::new(AtomicBool::new(false));
+        let mark = lost.clone();
+        device.set_device_lost_callback(move |_, _| mark.store(true, Ordering::Relaxed));
+        Self { adapter, device, queue, lost }
+    }
+
+    /// The one that was kept, unless the driver has taken it away since.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    fn kept(slot: &mut Option<Self>, open: impl FnOnce() -> Result<Self, RenderError>) -> Result<Self, RenderError> {
+        match slot {
+            Some(gpu) if !gpu.lost.load(Ordering::Relaxed) => Ok(gpu.clone()),
+            _ => Ok(slot.insert(open()?).clone()),
+        }
     }
 
     /// The one everybody in the process shares. NVIDIA's driver can lock up when several threads open and close it at the
@@ -50,10 +69,7 @@ impl Gpu {
     pub fn shared() -> Result<Self, RenderError> {
         static SHARED: std::sync::Mutex<Option<Gpu>> = std::sync::Mutex::new(None);
         let mut shared = SHARED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(gpu) = &*shared {
-            return Ok(gpu.clone());
-        }
-        Ok(shared.insert(Self::open()?).clone())
+        Self::kept(&mut shared, Self::open)
     }
 
     #[cfg(target_arch = "wasm32")]
@@ -263,6 +279,19 @@ mod tests {
 
     fn camera() -> Camera {
         Camera { eye: vec3(0.0, -300.0, 0.0), target: vec3(0.0, 0.0, 0.0), fov_x_deg: 60.0, near: 1.0, far: 5000.0 }
+    }
+
+    #[test]
+    fn a_lost_card_is_opened_again() {
+        let shared = Gpu::shared().unwrap();
+        // One of its own on the same card, which nobody else loses.
+        let (device, queue) = pollster::block_on(shared.adapter.request_device(&Default::default())).unwrap();
+        let mut slot = Some(Gpu::of(shared.adapter.clone(), device.clone(), queue));
+        let kept = Gpu::kept(&mut slot, || panic!("it is still there")).unwrap();
+        assert!(kept.device == device);
+        device.destroy();
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        assert!(Gpu::kept(&mut slot, || Ok(shared.clone())).unwrap().device == shared.device);
     }
 
     #[test]

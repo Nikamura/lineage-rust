@@ -41,6 +41,7 @@ mod shared_materials;
 mod spawned;
 mod turns;
 use shared_materials::{Look, MaterialId, SharedMaterials};
+use pack::Packing;
 use turns::Turns;
 use material_upload::MaterialUpload;
 mod radar_pass;
@@ -120,8 +121,8 @@ struct GpuDraw {
     base_vertex: i32,
     first_index: u32,
     index_count: u32,
-    /// The indices, until `pack` puts the piece next to those of the same material.
-    loose: Option<Box<[u32]>>,
+    /// A later piece has a higher one.
+    number: u64,
     material: MaterialId,
     kind: DrawKind,
     fade: Option<[f32; 2]>,
@@ -388,6 +389,8 @@ pub struct Renderer {
     keep_min_frame_rate: bool,
     materials: MaterialSlots,
     shared: SharedMaterials,
+    /// How many pieces there have been.
+    made: u64,
     material_upload: MaterialUpload,
     time: f32,
     terrain_range: f32,
@@ -492,6 +495,7 @@ impl Renderer {
             keep_min_frame_rate: false,
             materials,
             shared: SharedMaterials::default(),
+            made: 0,
             material_upload: MaterialUpload::default(),
             time: 0.0,
             terrain_range: f32::INFINITY,
@@ -1031,15 +1035,15 @@ impl Renderer {
     fn add_draws(&mut self, tile: usize, draws: &[MeshDraw], textures: &mut dyn TextureSource) {
         self.reserve_materials(draws.iter().map(|draw| draw.material.passes.len() as u32).sum());
         let mut added = Vec::with_capacity(draws.len());
-        let mut turns = Turns::default();
+        let (mut turns, mut packing, largest) = (Turns::default(), Packing::default(), self.device.limits().max_buffer_size);
         for (draw, geometry) in draws.iter().zip(self.shared_geometry(draws)) {
             if let Some(mut gpu) = self.gpu_draw_geometry(draw, textures, tile, geometry) {
-                gpu.loose = Some(draw.indices.as_slice().into());
                 turns.take(&mut gpu, draw);
+                packing.add(&gpu, &draw.indices, largest);
                 added.push(gpu);
             }
         }
-        self.pack(&mut added);
+        while packing.step(&self.device, &self.queue, &mut added) {}
         for draw in added { self.draws.push(draw); }
     }
 
@@ -1278,7 +1282,8 @@ impl Renderer {
                 views.len() - 1
             })
         });
-        Some(GpuDraw { instances, instance_count: draw.instances.len().max(1) as u32, projector: None, source: 0, moving: None, spawned: None, vertices, indices, base_vertex, first_index, index_count: draw.indices.len() as u32, loose: None, material, kind: draw.kind, fade: draw.fade, solid, turn: 0, pass: draw.pass, sort_level: draw.material.sorting_level, center, radius, zone, sector: draw.sector, actor: draw.actor, view, tile })
+        self.made += 1;
+        Some(GpuDraw { instances, instance_count: draw.instances.len().max(1) as u32, projector: None, source: 0, moving: None, spawned: None, vertices, indices, base_vertex, first_index, index_count: draw.indices.len() as u32, number: self.made, material, kind: draw.kind, fade: draw.fade, solid, turn: 0, pass: draw.pass, sort_level: draw.material.sorting_level, center, radius, zone, sector: draw.sector, actor: draw.actor, view, tile })
     }
 
     pub fn upload_character(&mut self, mesh: &CharacterMesh, textures: &mut dyn TextureSource) -> CharacterId {
@@ -1880,11 +1885,12 @@ impl Renderer {
         let mut rest = draws;
         while let Some((&draw, after)) = rest.split_first() {
             let fade = Self::fade_slot(&self.tiles, draw);
-            // Pieces of one material that follow each other in the buffer are drawn as one.
+            // Pieces of one material that follow each other in the buffer are drawn as one. With several passes each piece
+            // stays alone, since all of them come before the next piece.
             let mut end = draw.first_index + draw.index_count;
-            let joined = if fade.is_none() && draw.joins() {
+            let joined = if fade.is_none() && draw.joins() && self.shared.get(draw.material).passes.len() == 1 {
                 after.iter().take_while(|next| {
-                    let joins = next.first_index == end && next.material == draw.material && next.joins() && next.indices == draw.indices && next.vertices == draw.vertices && Self::fade_slot(&self.tiles, next).is_none();
+                    let joins = next.first_index == end && next.base_vertex == draw.base_vertex && next.material == draw.material && next.joins() && next.indices == draw.indices && next.vertices == draw.vertices && Self::fade_slot(&self.tiles, next).is_none();
                     if joins { end += next.index_count; }
                     joins
                 }).count()
