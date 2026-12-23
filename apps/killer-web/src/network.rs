@@ -3,6 +3,13 @@ use killer_world::session::SessionEvent;
 use killer_world::NetCommand;
 use serde_json::{Value, json};
 
+/// How the login server turned somebody away.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Refused {
+    pub code: Option<u8>,
+    pub blocked: Option<(Option<u32>,Vec<String>)>,
+}
+
 #[derive(Default)]
 pub struct Network {
     login: Option<Login>,
@@ -18,6 +25,7 @@ pub struct Network {
     pub disconnect_pending: bool,
     /// Watching somebody else play (`Game::replaying`).
     pub spectating: bool,
+    refused: Option<Refused>,
 }
 
 impl Network {
@@ -29,6 +37,22 @@ impl Network {
 
     pub fn spectate(&mut self) {
         *self=Self {game:Some(Game::replaying(crate::protocol::chronicle())),spectating:true,..Default::default()};
+    }
+
+    /// Ends the connection. Why the login was refused stays known until `take_refused`.
+    pub fn disconnect(&mut self) {
+        let refused=self.take_refused();
+        *self=Self {refused,..Default::default()};
+    }
+
+    pub fn take_refused(&mut self) -> Option<Refused> {
+        if let Some(login)=&mut self.login {
+            let (code,blocked)=(login.refusal.take(),login.blocked.take());
+            if code.is_some() || blocked.is_some() {
+                self.refused=Some(Refused {code,blocked});
+            }
+        }
+        self.refused.take()
     }
 
     pub fn login_receive(&mut self,bytes: &[u8]) -> Result<Value,String> {
@@ -90,9 +114,51 @@ impl Network {
         Ok(())
     }
 
-    pub fn take_refusal(&mut self) -> Option<u8> {self.login.as_mut().and_then(|login|login.refusal.take())}
-
-    pub fn take_blocked(&mut self) -> Option<(Option<u32>,Vec<String>)> {self.login.as_mut().and_then(|login|login.blocked.take())}
-
     pub fn drain(&mut self) -> Vec<Vec<u8>> {std::mem::take(&mut self.outgoing)}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use l2_net::login::LoginCipher;
+    use l2_net::transport::frame::encode;
+
+    /// A login whose account and password the server is about to judge.
+    fn asking() -> Network {
+        let login=Login::new_for(l2_dat::Chronicle::C4,"tilda","secret").unwrap();
+        let mut network=Network {login:Some(login),account:"tilda".into(),..Default::default()};
+        network.login_receive(&encode(&[0;9])).unwrap();
+        network
+    }
+
+    fn answer(network: &mut Network,body: &[u8]) -> Result<Value,String> {network.login_receive(&encode(&LoginCipher::c4().seal(body)))}
+
+    #[test]
+    fn a_refusal_outlives_the_connection_it_came_with() {
+        let mut network=asking();
+        assert!(answer(&mut network,&[1,3]).is_err());
+        network.disconnect();
+        assert_eq!(network.take_refused(),Some(Refused {code:Some(3),blocked:None}));
+        assert_eq!(network.take_refused(),None,"told once");
+    }
+
+    #[test]
+    fn a_blocked_account_outlives_the_connection_too() {
+        let mut network=asking();
+        assert!(answer(&mut network,&[2,0x20,0,0,0]).is_err());
+        network.disconnect();
+        assert_eq!(network.take_refused().unwrap().blocked,Some((Some(0x20),Vec::new())));
+    }
+
+    #[test]
+    fn a_lost_connection_and_the_next_login_leave_no_refusal() {
+        let mut network=asking();
+        network.disconnect();
+        assert_eq!(network.take_refused(),None);
+        let mut network=asking();
+        assert!(answer(&mut network,&[1,3]).is_err());
+        network.disconnect();
+        network.start("tilda".into(),"other").unwrap();
+        assert_eq!(network.take_refused(),None);
+    }
 }

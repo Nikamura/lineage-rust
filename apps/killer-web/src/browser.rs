@@ -226,7 +226,7 @@ impl WebClient {
         self.loading_art=false;
         self.pending_events.clear();
         if let Some(runtime)=&mut self.runtime {runtime.audio.stop();}
-        self.network=Default::default();
+        self.network.disconnect();
         self.entry_events.clear();
         if let Some(runtime)=&mut self.runtime {runtime.online=false;}
         self.boot_lobby.back_to_login(String::new());
@@ -410,9 +410,10 @@ impl WebClient {
 
     pub fn lobby_error(&mut self, message: String) {
         if self.network.disconnect_pending {return;}
-        let refusal=self.network.take_refusal();
-        let blocked=self.network.take_blocked();
-        if refusal.is_some() || blocked.is_some() {
+        let refused=self.network.take_refused();
+        let was_refused=refused.is_some();
+        let (refusal,blocked)=refused.map_or((None,None),|refused|(refused.code,refused.blocked));
+        if was_refused {
             match self.lobby.as_mut() {
                 Some(lobby)=>lobby.forget_login(),
                 None=>crate::saved_login::store(&crate::saved_login::LoginStore::Forget),

@@ -18,8 +18,7 @@ mod texture_queue;
 mod grass_queue;
 #[cfg(target_arch = "wasm32")]
 mod crest_file;
-#[cfg(target_arch = "wasm32")]
-mod network;
+pub mod network;
 pub mod protocol;
 #[cfg(any(target_arch = "wasm32", test))]
 mod director;
