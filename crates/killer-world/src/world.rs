@@ -1357,6 +1357,10 @@ impl World {
                 let dest = Vec3::new(m.to_x as f32, m.to_y as f32, m.to_z as f32);
                 let me = self.is_me(m.object_id) && !self.spectating;
                 self.update(m.object_id, |e| {
+                    // the server goes on with a walk ashore after somebody has boarded
+                    if e.vehicle.is_some() {
+                        return;
+                    }
                     if !me {
                         movement::adjust_pawn_location(e, origin);
                     }
@@ -1368,7 +1372,8 @@ impl World {
                 let position = Vec3::new(s.x as f32, s.y as f32, s.z as f32);
                 let me = self.is_me(s.object_id) && !self.spectating;
                 self.update(s.object_id, |e| {
-                    if !me && !e.dead {
+                    // aboard, the coordinates are the ship's own
+                    if !me && !e.dead && e.vehicle.is_none() {
                         movement::adjust_pawn_location(e, position);
                         movement::rest_at(e, position);
                     }
@@ -1378,7 +1383,9 @@ impl World {
             }
             WorldEvent::ValidateLocation(v) => {
                 let position = Vec3::new(v.x as f32, v.y as f32, v.z as f32);
-                if self.is_me(v.object_id) && !self.spectating {
+                if self.entity(v.object_id).is_some_and(|e| e.vehicle.is_some()) {
+                    // the ship's own coordinates, as above
+                } else if self.is_me(v.object_id) && !self.spectating {
                     if let Some(me) = self.me.as_mut()
                         && let Some(delta) = movement::validate_me(me, position, v.heading)
                     {
@@ -4043,6 +4050,29 @@ mod tests {
             world.apply_world(&WorldEvent::ChangeWaitType(ChangeWaitType { object_id: 2, kind, sitting, x, y, z }));
             assert_eq!(world.entities[&2].position, place);
             assert!(world.entities[&2].rest.is_none());
+        }
+    }
+
+    /// The server only ends a walk ashore after somebody has boarded, and has passengers at the ship's own place.
+    #[test]
+    fn nothing_about_a_walk_ashore_moves_a_passenger() {
+        let mut world = a_ferry_with_passengers(32768);
+        let me = world.me.as_ref().unwrap().object_id;
+        for object_id in [me, 2] {
+            let walk = world.entity(object_id).unwrap().position + Vec3::Y * 90.0;
+            let state = |world: &World| world.entity(object_id).map(|e| (e.position, e.dest, e.rest.is_some())).unwrap();
+            if object_id == me {
+                world.me.as_mut().unwrap().dest = Some(walk);
+            } else {
+                world.entities.get_mut(&object_id).unwrap().dest = Some(walk);
+            }
+            let before = state(&world);
+            let [x, y, z] = [-96622, 261660, -3610];
+            world.apply_world(&WorldEvent::MoveToLocation(MoveToLocation { object_id, to_x: -96762, to_y: 261380, to_z: -3620, x, y, z }));
+            world.apply_world(&WorldEvent::ValidateLocation(ValidateLocation { object_id, x, y, z, heading: 0 }));
+            assert_eq!(state(&world), before);
+            world.apply_world(&WorldEvent::StopMove(StopMove { object_id, x, y, z, heading: 0 }));
+            assert_eq!(state(&world), (before.0, None, false));
         }
     }
 
