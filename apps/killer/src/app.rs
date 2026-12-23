@@ -5252,10 +5252,15 @@ mod tests {
     #[test]
     fn the_option_ini_written_is_the_one_the_client_reads_whatever_its_case() {
         let root = std::env::temp_dir().join(format!("killer-option-ini-{}", std::process::id()));
+        // A run that failed left its files, and process numbers come back.
+        let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("system")).unwrap();
         assert_eq!(option_ini_path(&root).file_name().unwrap(), "option.ini");
         std::fs::write(root.join("system/Option.INI"), b"[Video]\n").unwrap();
-        assert_eq!(option_ini_path(&root).file_name().unwrap(), "Option.INI");
+        // On the usual disk of a Mac both names are one file, which is then there under the name that was asked for.
+        if !root.join("system/option.ini").exists() {
+            assert_eq!(option_ini_path(&root).file_name().unwrap(), "Option.INI");
+        }
         for (name, text) in [("Option.INI", "[Video]\nOther=1\n"), ("option.ini", "[Video]\nMine=1\n"), ("aption.ini", "")] { std::fs::write(root.join("system").join(name), text).unwrap(); }
         let mut client = Client::open(&root).unwrap();
         crate::ui_option_config::save(&option_ini_path(&root), &[crate::ui_option_config::ConfigEdit::new("Video", "Saved", "7")]).unwrap();
