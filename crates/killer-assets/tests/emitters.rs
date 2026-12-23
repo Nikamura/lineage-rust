@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 #[test]
 #[ignore]
-fn particle_emitter_105ce750_all_143_tiles() {
+fn particle_emitter_105ce750_all_153_tiles() {
     let root = PathBuf::from(std::env::var_os("KILLER_CLIENT_DIR").expect("KILLER_CLIENT_DIR obrigatório"));
     let mut client = Client::open(&root).unwrap();
     let mut classes = BTreeMap::<String, usize>::new();
@@ -69,11 +69,12 @@ fn particle_emitter_105ce750_all_143_tiles() {
         }
     }
     eprintln!("tiles={tiles}; classes={classes:?}; exports={exports:?}; missing_mesh={missing_mesh}; styles={styles:?}; directions={directions:?}; coordinates={coordinates:?}; features={features:?}");
-    assert_eq!(tiles, 143);
-    assert_eq!(classes.get("SpriteEmitter"), Some(&5588));
-    assert_eq!(classes.get("MeshEmitter"), Some(&415));
-    assert_eq!(classes.get("BeamEmitter"), Some(&70));
-    assert_eq!(missing_mesh, 4);
+    // The Interlude files. 21 of the mesh emitters that are switched on name no mesh in the maps themselves.
+    assert_eq!(tiles, 153);
+    assert_eq!(classes.get("SpriteEmitter"), Some(&6046));
+    assert_eq!(classes.get("MeshEmitter"), Some(&516));
+    assert_eq!(classes.get("BeamEmitter"), Some(&74));
+    assert_eq!(missing_mesh, 21);
     assert_eq!(classes.get("VertMeshEmitter"), Some(&39));
     assert_eq!(vertex_meshes.values().sum::<usize>(), 39);
     eprintln!("VertMeshEmitter: {vertex_meshes:?}; indisponíveis={missing_vertex_meshes:?}");
@@ -107,7 +108,7 @@ fn vertex_mesh_references_in_all_lineage_effect_classes() {
     eprintln!("{total} VertMeshEmitter em LineageEffect.u: {references:?}");
     eprintln!("classes={class_count}; ilegíveis={unreadable:?}");
     assert!(unreadable.is_empty());
-    assert_eq!(total, 7);
+    assert_eq!(total, 36, "the Interlude files");
 }
 
 #[test]
