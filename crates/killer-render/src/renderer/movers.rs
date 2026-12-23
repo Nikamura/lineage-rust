@@ -63,7 +63,7 @@ impl Renderer {
                         if grade.is_some() {
                             draw.index_count = 0;
                         }
-                        self.draws.push(draw);
+                        self.draws.prepare(draw);
                     }
                 }
             }

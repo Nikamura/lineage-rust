@@ -1,11 +1,14 @@
 import {Preparation} from './preparation-cache.mjs';
 import {FramePacer} from './frame-pacer.mjs';
+import {TileBuilder} from './tile-builder.mjs';
+import {enterWorld} from './world-load.mjs';
 
 Error.stackTraceLimit=200;
 let client;
 const pacer=new FramePacer();
 let mobileView, keyboardRects;
 let preparation;
+let tiles;
 let mountedFiles=[];
 let mountedIndex=new Map();
 function setMounted(files) {
@@ -64,6 +67,7 @@ const stage = (op,key,detail) => postMessage({type:'stage',op,key,detail});
 const failure = error => {
     if (failed) return;
     failed = true;
+    tiles?.cancel();
     cancelPreparation();
     const previous = socket;
     socket = null;
@@ -251,7 +255,10 @@ async function loadWorld(tile) {
         if (epoch!==loadEpoch || failed) return;
         stage('complete','world-prepare',prepared?(prepared.hit?'warm cache':'cold cache'):'no cache');
         status(prepared?.hit?'Installing map from cache…':'Installing map and interface…');
-        const entered=JSON.parse(client.finish_world(prepared?.scene,prepared?.trace));
+        const current=()=>epoch===loadEpoch && !failed;
+        const world=await enterWorld(client,prepared,current);
+        if (!current()) return;
+        const entered=JSON.parse(world);
         await shadersReady();
         if (epoch!==loadEpoch || failed) return;
         applyResult(entered);
@@ -338,6 +345,8 @@ async function start(data) {
         // worker. In streaming mode build it directly in the engine.
         if (!data.streaming) {
             preparation=new Preparation(mountedFiles,...preparationArgs);
+            tiles=new TileBuilder(client,()=>preparation,idle);
+            client.enable_tile_worker();
             setInterval(reportStale,1000);
         }
         setInterval(()=>idle(reportLoading),250);
@@ -425,6 +434,7 @@ function beginFrames(initialPreferences) {
         try {
             const frameStarted=performance.now();
             client.frame(time / 1000);
+            tiles?.poll();
             if (mobileView) {
                 const rects=client.keyboard_targets();
                 if (rects.toString()!==keyboardRects) {

@@ -71,6 +71,8 @@ pub struct WebClient {
     loading_stats: String,
     background_loading: bool,
     pending_world: Option<(String,Vec3,i32)>,
+    loading_world: Option<crate::stage::Staged<Result<crate::world_load::World,String>>>,
+    tile_worker: bool,
     /// Another feed is on its way: the last picture stays until the first position in it arrives.
     recast: bool,
     loading_art: bool,
@@ -223,6 +225,7 @@ impl WebClient {
 
     pub fn disconnect(&mut self) {
         let loading = self.pending_world.take().is_some();
+        self.loading_world=None;
         self.loading_art=false;
         self.pending_events.clear();
         if let Some(runtime)=&mut self.runtime {runtime.audio.stop();}
@@ -291,6 +294,7 @@ impl WebClient {
         self.network.spectate();
         self.entry_events.clear();
         self.pending_world=None;
+        self.loading_world=None;
         self.pending_events.clear();
         self.validate=Default::default();
         self.recast=self.runtime.is_some();
@@ -372,7 +376,7 @@ impl WebClient {
                     result["entered"] = serde_json::json!(false);
                     break;
                 }
-                self.load_world(&tile,Some((spawn,info.heading)),None,None)?;
+                self.load_world(&tile,Some((spawn,info.heading)),None)?;
             }
             if !self.recast && let Some(runtime)=&mut self.runtime {
                 runtime.spectating=self.network.spectating;
@@ -548,7 +552,7 @@ impl WebClient {
         Ok(Self { renderer, adapter, surface, config, depth, environment: Environment::default(),timeenv:None,
             free_camera: FreeCamera { position: Vec3::new(81000.0,146000.0,-2200.0), yaw: direction.y.atan2(direction.x), pitch: direction.z.asin() },
             movement: Movement::default(),
-            touch_input: Default::default(), runtime: None, lobby:None, lobby_ui, boot_lobby:crate::lobby::Lobby::new(Default::default()), lobby_ui_enabled:true, paste_refused:false, lobby_shift:false, lobby_actions:Vec::new(), table_cache:Default::default(), audio_enabled:false, parked_audio:None, entry_events:Default::default(), loading_stats:String::new(), background_loading:false, pending_world:None, recast:false, loading_art:false, progress:None, pending_events:Vec::new(), render_ms:0.0,hud_ms:0.0,render_frames:0,scale: scale.max(0.1), click: Default::default(), ui_drag: false, right_pressed_at: None,
+            touch_input: Default::default(), runtime: None, lobby:None, lobby_ui, boot_lobby:crate::lobby::Lobby::new(Default::default()), lobby_ui_enabled:true, paste_refused:false, lobby_shift:false, lobby_actions:Vec::new(), table_cache:Default::default(), audio_enabled:false, parked_audio:None, entry_events:Default::default(), loading_stats:String::new(), background_loading:false, pending_world:None,loading_world:None,tile_worker:false, recast:false, loading_art:false, progress:None, pending_events:Vec::new(), render_ms:0.0,hud_ms:0.0,render_frames:0,scale: scale.max(0.1), click: Default::default(), ui_drag: false, right_pressed_at: None,
             show_interface:false,direct:false,network: Default::default(),
             validate: Default::default(),
             camera: Camera { eye: Vec3::new(81000.0,146000.0,-2200.0), target: Vec3::new(83400.0,148000.0,-3400.0),
@@ -640,7 +644,7 @@ impl WebClient {
 
     pub fn loading_stats(&self) -> String {self.loading_stats.clone()}
 
-    pub fn load_tile(&mut self, name: &str) -> Result<(), JsValue> {self.load_world(name,None,None,None)}
+    pub fn load_tile(&mut self, name: &str) -> Result<(), JsValue> {self.load_world(name,None,None)}
 
     /// Opens a lobby screen with synthetic data and no server, like the desktop `--lobby`.
     pub fn lobby_demo(&mut self, name: &str) -> bool {
@@ -657,17 +661,45 @@ impl WebClient {
 
     pub fn set_demo_crowd(&mut self, crowd: u32, varied: bool) { self.demo_crowd = (crowd as usize,varied); }
 
+    /// Brings the player into the world without a picture in between.
     pub fn finish_world(&mut self, scene: Option<web_sys::Blob>, trace: Option<web_sys::Blob>) -> Result<String,JsValue> {
+        self.begin_world(scene,trace)?;
+        let work=self.loading_world.take().ok_or_else(|| error("no pending load"))?;
+        let world=work.finish(&mut self.renderer).map_err(error)?;
+        self.arrive(world)
+    }
+
+    /// Starts to bring the player into the world. `step_world` goes on with it.
+    pub fn begin_world(&mut self, scene: Option<web_sys::Blob>, trace: Option<web_sys::Blob>) -> Result<(),JsValue> {
         let (tile,spawn,heading) = self.pending_world.clone().ok_or_else(|| error("no pending load"))?;
-        self.load_world(&tile,Some((spawn,heading)),scene,trace)?;
-        self.pending_world = None;
-        self.loading_art=false;
-        self.network.events = std::mem::take(&mut self.pending_events);
-        self.apply_network_events(serde_json::json!({"entered":true}))
+        let order=self.world_order(&tile,Some((spawn,heading)),scene.zip(trace));
+        self.loading_world=Some(crate::world_load::load(order));
+        Ok(())
+    }
+
+    /// Goes on for about so many milliseconds. Returns what `finish_world` does once the player is there.
+    pub fn step_world(&mut self, milliseconds: u32) -> Result<Option<String>,JsValue> {
+        let work=self.loading_world.as_mut().ok_or_else(|| error("no pending load"))?;
+        let std::task::Poll::Ready(world)=work.advance(&mut self.renderer,killer_platform::time::Duration::from_millis(milliseconds.into())) else {return Ok(None);};
+        self.loading_world=None;
+        self.arrive(world.map_err(error)?).map(Some)
+    }
+
+    /// From now on somebody prepares the tiles that `take_tile_order` asks for.
+    pub fn enable_tile_worker(&mut self) {self.tile_worker=true;}
+
+    pub fn take_tile_order(&mut self) -> Option<String> {self.runtime.as_mut()?.take_tile_order()}
+
+    pub fn tile_prepared(&mut self,id: u32,scene: web_sys::Blob,trace: web_sys::Blob) {
+        if let Some(runtime)=&mut self.runtime {runtime.tile_prepared(id,Ok((scene,trace)),&mut self.renderer);}
+    }
+
+    pub fn tile_failed(&mut self,id: u32,reason: String) {
+        if let Some(runtime)=&mut self.runtime {runtime.tile_prepared(id,Err(reason),&mut self.renderer);}
     }
 
     pub fn load_prepared_tile(&mut self, name: &str, scene: web_sys::Blob, trace: web_sys::Blob) -> Result<(),JsValue> {
-        self.load_world(name,None,Some(scene),Some(trace))
+        self.load_world(name,None,Some((scene,trace)))
     }
 }
 
@@ -678,14 +710,7 @@ impl WebClient {
         else {self.parked_audio.as_mut()}
     }
 
-    fn load_world(&mut self, name: &str, spawn: Option<(Vec3,i32)>, prepared: Option<web_sys::Blob>, trace: Option<web_sys::Blob>) -> Result<(), JsValue> {
-        let started = killer_platform::time::Instant::now();
-        let progress = self.progress.clone();
-        let report = move |stage: &str, ms: f64| if let Some(callback) = &progress { let _ = callback.call2(&JsValue::NULL, &JsValue::from_str(&format!("world-{stage}")), &JsValue::from_f64(ms)); };
-        use killer_assets::client::Client;
-        use killer_assets::options::ClientOptions;
-        use killer_assets::scene::{Neighbours, build_scene_with, sky};
-        use killer_assets::textures::{BankSource, TextureBank};
+    fn world_order(&mut self, name: &str, spawn: Option<(Vec3,i32)>, prepared: Option<crate::world_load::Prepared>) -> crate::world_load::Order {
         if let Some(mut lobby)=self.lobby.take() {lobby.release(&mut self.renderer);self.parked_audio=Some(lobby.audio);}
         if let Some(mut runtime)=self.runtime.take() {
             if std::mem::take(&mut self.recast) {
@@ -695,45 +720,46 @@ impl WebClient {
             }
             self.parked_audio=Some(runtime.audio);
         }
-        let mut client = Client::open(std::path::Path::new("/client")).map_err(error)?;
-        let loaded = client.load_level(name).map_err(error)?;
-        let options = ClientOptions::load(&mut client).map_err(error)?;
-        let environment = Weather::load(&mut client).map_err(error)?;
-        self.environment = Environment::from_time(environment.base(), 12.0);
-        self.timeenv=Some(environment);
-        let video = crate::runtime::options::Video::load(&mut client,&options,&self.renderer,&self.adapter,(self.config.width,self.config.height)).map_err(error)?;
-        let read_ms = started.elapsed().as_secs_f64() * 1000.0;
-        report("read", read_ms);
-        let mut scene = if let Some(file) = prepared {
-            let reader = std::io::BufReader::with_capacity(1 << 20, killer_platform::fs::File::from_blob(file));
-            let mut scene = decode(lz4_flex::frame::FrameDecoder::new(reader), &crate::preparation::STAMP).map_err(|e| error(format!("scene cache: {e:?}")))?.scene;
-            scene.emitters = killer_assets::scene::emitters::build(&mut client,&loaded.level,&options);
-            scene
-        } else { build_scene_with(&mut client, &loaded.level, &options, Neighbours::default()) };
-        let scene_ms = started.elapsed().as_secs_f64() * 1000.0;
-        report("scene", scene_ms);
-        let mut bank = TextureBank::new();
-        self.renderer.upload_with_texture_detail(&scene, &mut BankSource { bank: &mut bank, catalog: client.catalog() }, video.texture_detail());
-        if let Some(scene) = options.shared_sky.then(|| sky::load_shared(&mut client, &options)).flatten() {
-            self.renderer.add_tile("sky", &scene, &mut BankSource { bank: &mut bank, catalog: client.catalog() });
+        let progress = self.progress.clone();
+        crate::world_load::Order {
+            tile:name.to_owned(),prepared,adapter:self.adapter.clone(),tables:self.table_cache.clone(),
+            page:crate::runtime::Page {format:self.config.format,size:(self.config.width,self.config.height),scale:self.scale,spawn,crowd:self.demo_crowd,layout:self.touch_input.layout},
+            report:Box::new(move |stage: &str, ms: f64| if let Some(callback) = &progress { let _ = callback.call2(&JsValue::NULL, &JsValue::from_str(&format!("world-{stage}")), &JsValue::from_f64(ms)); }),
         }
-        drop(bank);
-        scene.lightmaps = Vec::new();
-        client.catalog().release_files();
-        let upload_ms = started.elapsed().as_secs_f64() * 1000.0;
-        report("upload", upload_ms);
-        let mut runtime = crate::runtime::Runtime::new(client,loaded.level,scene,&self.renderer,self.config.format,(self.config.width,self.config.height),self.scale,spawn,trace,&mut self.table_cache,self.demo_crowd,self.touch_input.layout).map_err(error)?;
-        let runtime_ms = started.elapsed().as_secs_f64() * 1000.0;
-        report("runtime", runtime_ms);
+    }
+
+    fn arrive(&mut self, world: crate::world_load::World) -> Result<String, JsValue> {
+        self.enter_world(world)?;
+        self.pending_world = None;
+        self.loading_art=false;
+        self.network.events = std::mem::take(&mut self.pending_events);
+        self.apply_network_events(serde_json::json!({"entered":true}))
+    }
+
+    fn enter_world(&mut self, world: crate::world_load::World) -> Result<(), JsValue> {
+        let crate::world_load::World {mut runtime,tables,weather,video,stats}=world;
+        self.environment = Environment::from_time(weather.base(), 12.0);
+        self.timeenv=Some(weather);
+        self.table_cache.keep(&mut runtime.client,tables);
+        for tile in ["","sky"] {self.renderer.set_tile_visible(tile,true);}
+        // The page may have changed its size meanwhile.
+        runtime.layout=self.touch_input.layout;
+        runtime.resize((self.config.width,self.config.height),self.scale);
         runtime.initialize_video(&mut self.renderer,&self.adapter,video).map_err(error)?;
         if let Some(audio)=self.parked_audio.take() {runtime.audio.inherit(audio,false);}
         if let Some(console)=&mut runtime.audio.console {console.state_38=6;}
         runtime.audio.set_available(self.audio_enabled);
-        self.loading_stats=serde_json::json!({"tile":name,"read_ms":read_ms,"scene_ms":scene_ms-read_ms,"upload_ms":upload_ms-scene_ms,"runtime":runtime.loading_profile,"video_ms":started.elapsed().as_secs_f64()*1000.0-runtime_ms,"total_ms":started.elapsed().as_secs_f64()*1000.0}).to_string();
+        runtime.tile_work.enabled=self.tile_worker;
+        self.loading_stats=stats.to_string();
         self.runtime=Some(runtime);
         Ok(())
     }
 
+    fn load_world(&mut self, name: &str, spawn: Option<(Vec3,i32)>, prepared: Option<crate::world_load::Prepared>) -> Result<(), JsValue> {
+        let order=self.world_order(name,spawn,prepared);
+        let world=crate::world_load::load_now(order,&mut self.renderer).map_err(error)?;
+        self.enter_world(world)
+    }
 }
 
 #[wasm_bindgen]

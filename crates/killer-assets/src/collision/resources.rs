@@ -107,6 +107,21 @@ pub struct Tile {
     pub terrains: Vec<super::terrain::Vertices>,
 }
 
+/// A tile that another worker has read, with the bounds of its meshes.
+pub struct PreparedTile {
+    pub tile: Tile,
+    pub bounds: Vec<(String,Bounds)>,
+}
+
+impl PreparedTile {
+    pub fn read(client: &mut Client, name: &str, level: &Arc<Level>) -> Result<Self,String> {
+        let mut resources = Resources::default();
+        drop(resources.tile(client,name,level)?);
+        let tile = resources.tiles.pop().and_then(|(_,tile)| Arc::into_inner(tile)).ok_or("the tile is still in use")?;
+        Ok(Self { tile,bounds:resources.bounds.into_iter().collect() })
+    }
+}
+
 struct CachedMesh {
     mesh: Arc<StaticCollision>,
     used: u64,
@@ -273,6 +288,12 @@ impl Resources {
         let tile = Arc::new(Tile { actors,volumes,default_volume,music_volumes,terrains });
         self.tiles.push((Arc::downgrade(level),tile.clone()));
         Ok(tile)
+    }
+
+    pub fn install(&mut self, level: &Arc<Level>, prepared: PreparedTile) {
+        self.tiles.retain(|(level,_)| level.strong_count() > 0);
+        self.tiles.push((Arc::downgrade(level),Arc::new(prepared.tile)));
+        for (path,bounds) in prepared.bounds { self.bounds.entry(path).or_insert(bounds); }
     }
 
     pub fn class_collision(&mut self, client: &mut Client, class: &str) -> Result<Option<ClassCollision>,String> {

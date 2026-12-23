@@ -7,6 +7,8 @@ mod cafef00d;
 mod ffedface;
 mod ver413;
 
+pub use ver413::Ver413;
+
 use std::borrow::Cow;
 use std::fmt;
 use std::io::{self, Read, Seek, SeekFrom};
@@ -89,6 +91,14 @@ pub fn decrypt<'a>(data: &'a [u8], path: &Path) -> Result<Cow<'a, [u8]>, Error> 
         Scheme::CafeF00d => cafef00d::decrypt(data)?,
         Scheme::FfEdFaCe => ffedface::decrypt(data)?,
     }))
+}
+
+/// A client file to open some blocks at a time. `None` for the schemes that are quick enough to `decrypt` at once.
+pub fn in_blocks(data: &[u8]) -> Result<Option<Ver413<'_>>, Error> {
+    match detect(data)? {
+        Scheme::Ver413 => Ver413::new(data.get(HEADER_LEN..).ok_or(Error::Truncated)?).map(Some),
+        _ => Ok(None),
+    }
 }
 
 /// Decrypts a client file in place, without a second copy of it. `Ver413` files are decrypted whole.

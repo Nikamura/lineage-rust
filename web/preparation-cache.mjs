@@ -60,7 +60,8 @@ export class Preparation {
         this.reject?.(new DOMException('Preparation cancelled','AbortError'));
         this.reject=null;
     }
-    run(tile,settings) {
+    // `neighbour` says what is around a tile that is loaded beside others: {seam,ground}.
+    run(tile,settings,neighbour) {
         this.cancel();
         return new Promise((resolve,reject)=>{
             const url=new URL('./prepare-worker.js',import.meta.url);
@@ -83,7 +84,7 @@ export class Preparation {
                 else if (data.type==='error') finish(new Error(data.text));
             };
             worker.onerror=event=>{event.preventDefault();finish(new Error(event.message || 'Preparation worker failed'));};
-            worker.postMessage({files:this.files,settings,tile,trusted:this.trusted,module:this.module});
+            worker.postMessage({files:this.files,settings,tile,trusted:this.trusted,module:this.module,neighbour});
         });
     }
 }

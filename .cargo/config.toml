@@ -1,2 +1,4 @@
 [target.wasm32-unknown-unknown]
-rustflags = ["-C", "target-feature=+simd128"]
+# The interface and the world are large values. While they are being loaded in steps, several copies are on the stack at once,
+# which is more than the usual 1 MB.
+rustflags = ["-C", "target-feature=+simd128", "-C", "link-arg=-zstack-size=4194304"]

@@ -2,6 +2,7 @@ use killer_world::NetCommand;
 use crate::characters::{LABEL_ALLY_CREST_WIDTH, LABEL_CREST_HEIGHT, LABEL_CREST_V, LABEL_PLEDGE_CREST_WIDTH, Label};
 use crate::ui_keys::{EffectResult, KeyWindows, UiCommand};
 use killer_assets::client::{AssetError, Client, DatTables};
+use killer_platform::slices;
 use killer_ui::abnormal::{
     ABNORMAL_DEFAULT_POS, ABNORMAL_SIZE, AbnormalView, BuffIcon, GRIP_SIZE as ABNORMAL_GRIP, paint_abnormal,
 };
@@ -992,6 +993,10 @@ impl GameUi {
     }
 
     pub fn load_with_touch(client: &mut Client, size: (i32,i32), touch_layout: bool) -> Result<GameUi, Box<dyn std::error::Error + Send + Sync>> {
+        slices::finish(Self::load_in_slices(client, size, touch_layout))
+    }
+
+    pub async fn load_in_slices(client: &mut Client, size: (i32,i32), touch_layout: bool) -> Result<GameUi, Box<dyn std::error::Error + Send + Sync>> {
         let localization = parse_ini(&client.read_system_text(LOCALIZATION_INI)?);
         let fonts = FontSet::from_localization(&localization)
             .ok_or_else(|| AssetError::NotFound(format!("{LOCALIZATION_INI}: language fonts")))?;
@@ -1000,6 +1005,7 @@ impl GameUi {
         } else {
             (load_font(client, &fonts.small)?, load_font(client, &fonts.large)?, Vec::new())
         };
+        slices::breathe().await;
         let mut windows_info = WindowsInfo::from_ini(&optional_ini(client, WINDOWS_INFO_INI));
         let option_ini = optional_ini(client, OPTION_INI);
         let mut options = Options::from_ini(&option_ini);
@@ -1009,21 +1015,24 @@ impl GameUi {
         windows_info.discard_off_screen(options.viewport.unwrap_or(size));
         let filter = ChatFilter::from_ini(&optional_ini(client, CHAT_FILTER_INI));
         let mut ui = GameUi::new(small, large, options, windows_info, filter, size)?;
+        slices::breathe().await;
         ui.touch_layout = touch_layout;
         for atlas in gfx_atlases {
             let data = killer_assets::textures::TextureData { width: atlas.width, height: atlas.height, format: killer_assets::textures::TextureFormatKind::Rgba8, mips: vec![atlas.rgba()] };
             ui.texture_bank.insert(&atlas.name, data);
         }
         if l2_dat::Chronicle::forced() == Some(l2_dat::Chronicle::Interlude) {
-            match crate::ui_interlude::InterludeUi::load(client, &mut ui.texture_bank, ui.shortcut.vertical, &ui.windows_info, touch_layout) {
+            match crate::ui_interlude::InterludeUi::load(client, &mut ui.texture_bank, ui.shortcut.vertical, &ui.windows_info, touch_layout).await {
                 Ok(interlude) => ui.interlude = Some(interlude),
                 Err(error) => log::warn!("interface.xdat: {error}"),
             }
         }
         log::debug!("interface: {} registros instalados em {} raízes", ui.window_registry.manager.count, ui.window_registry.manager.roots.len());
+        slices::breathe().await;
         let font_table = killer_ui::true_font::TrueFontTable::from_ini(&optional_ini(client, TTFONTINFO_INI));
         ui.zone_title_font = TrueTypeFont::zone_title(&optional_ini(client, TTFONTINFO_INI));
         ui.true_fonts = killer_ui::true_font::TrueFonts::load(font_table, |name| client.read_system_file(name).ok());
+        slices::breathe().await;
         ui.keys.broadcast.true_fonts = ui.true_fonts.clone();
         ui.loading_texture = loading_texture(&localization);
         ui.keys.set_petition_categories(killer_ui::petition_begin::categories(&localization));
@@ -1035,6 +1044,7 @@ impl GameUi {
         ui.shortcut.joypad_visible = runtime.state.can_use_joystick != 0 && runtime.state.using_joystick != 0;
         ui.option_game_runtime = Some(runtime);
         for path in [killer_ui::option::HEADER, killer_ui::option::BACK, killer_ui::option::AUDIO_BACK, killer_ui::option::GAME_BACK] {
+            slices::breathe().await;
             ui.texture_bank.texture(client.catalog(), path);
         }
         Ok(ui)

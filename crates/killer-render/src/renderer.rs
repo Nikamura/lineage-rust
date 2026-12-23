@@ -23,6 +23,7 @@ use killer_assets::textures::TextureData;
 use killer_assets::tiles::tile_name;
 use std::sync::Arc;
 use killer_ui::draw::DrawList;
+use killer_assets::cache::DrawSummary;
 use l2_catalog::{Material, StageSource};
 use std::num::NonZeroU64;
 use wgpu::util::DeviceExt;
@@ -31,6 +32,8 @@ mod particles;
 pub use particles::{EffectId, EffectPlacement, RibbonInput};
 mod movers;
 mod draws;
+mod tile_install;
+pub use tile_install::TileInstall;
 use draws::Draws;
 mod material_upload;
 mod spawned;
@@ -194,6 +197,8 @@ struct GpuTile {
     lightmap_base: usize,
     lightmap_count: usize,
     visible: bool,
+    /// Whether everything of it is here. Until then nobody is on it.
+    complete: bool,
     fog_infos: Vec<L2FogInfo>,
     views: Vec<ActorState>,
     view_ids: rustc_hash::FxHashMap<u32, usize>,
@@ -1013,7 +1018,12 @@ impl Renderer {
     }
 
     fn remove_draws(&mut self, leaves: impl FnMut(&GpuDraw) -> bool) {
-        for draw in self.draws.remove(leaves) {
+        let removed = self.draws.remove(leaves);
+        self.release_draws(removed);
+    }
+
+    fn release_draws(&mut self, draws: Vec<GpuDraw>) {
+        for draw in draws {
             for pass in draw.material.passes {
                 self.textures.release_material(pass.slot);
                 self.materials.free.push(pass.slot);
@@ -1053,68 +1063,6 @@ impl Renderer {
         self.clear();
         self.reload_texture_detail(detail, textures);
         self.add_tile("", scene, textures);
-    }
-
-    pub fn add_tile(&mut self, name: &str, scene: &Scene, textures: &mut dyn TextureSource) {
-        self.remove_tile(name);
-        self.reserve_materials(scene.draws.iter().map(|draw| draw.material.passes.len() as u32).sum());
-        self.terrain_range = scene.terrain_range;
-        let highest_zone = scene.draws.iter().map(|draw| usize::from(draw.zone)).max().unwrap_or(0);
-        let zone_count = scene.zones.len().max(highest_zone + 1);
-        let zone_base = self.zones.len() as u32;
-        self.zones.extend((0..zone_count).map(|id| scene.zones.get(id).copied().unwrap_or_default()));
-        self.zone_buffer = zone_buffer(&self.device, &self.zones, 0);
-        self.uniform_slots.get_mut().groups.clear();
-        let lightmap_base = self.lightmaps.len();
-        for (index, group) in scene.lightmaps.iter().enumerate() {
-            let layers: Vec<Arc<TextureData>> = group
-                .slices
-                .iter()
-                .map(|mips| Arc::new(TextureData { width: group.width, height: group.height, format: group.format, mips: mips.clone() }))
-                .collect();
-            let view = self.textures.data_array_view(&self.device, &self.queue, &format!("{name}#lightmap{index}"), &layers);
-            self.lightmaps.push((view, layers.len() as u32));
-        }
-        let tile = self.tiles.len();
-        self.global_fog = scene.global_fog;
-        self.fog_level = scene.global_fog.level;
-        self.tiles.push(GpuTile { projectors: scene.projectors.clone(), visible_projectors: Vec::new(), moving: Vec::new(), name: name.to_owned(), zone_base, zone_count, lightmap_base, lightmap_count: scene.lightmaps.len(), visible: true, fog_infos: scene.fog_infos.clone(), views: Vec::new(), view_ids: rustc_hash::FxHashMap::default() });
-        self.update_projector_visibility();
-        let mut projector_indices = vec![None; scene.draws.len()];
-        for (projector, state) in scene.projectors.iter().enumerate() {
-            for &draw in &state.draws {
-                if let Some(index) = projector_indices.get_mut(draw) { *index = Some(projector); }
-            }
-        }
-        let geometries = self.shared_geometry(&scene.draws);
-        for ((draw, projector), geometry) in scene.draws.iter().zip(projector_indices).zip(geometries) {
-            if let Some(mut gpu) = self.gpu_draw_geometry(draw, textures, tile, geometry) {
-                gpu.projector = projector;
-                self.draws.push(gpu);
-            }
-        }
-        let sky_zone = scene.sky_bodies.first().map_or(0, |body| zone_base + u32::from(body.zone));
-        for light in &scene.coronas {
-            let context = DrawContext { ambient: Default::default(), kind: DrawKind::Sprite, sun_affect: false, zone: zone_base, has_mask: false, lightmap_slices: 0, modulate_2x: false, fade: None, tint: None };
-            let Some(material) = self.gpu_material(&light.material, context, None, None, textures, Vertices::Static) else { continue };
-            let (vertices, indices) = self.quad_buffers();
-            self.coronas.push(GpuCorona { light: light.clone(), state: crate::coronas::CoronaState::default(), vertices, indices, material, tile });
-        }
-        for body in &scene.sky_bodies {
-            let zone = zone_base + u32::from(body.zone);
-            let context = DrawContext { ambient: Default::default(), kind: DrawKind::Sprite, sun_affect: false, zone, has_mask: false, lightmap_slices: 0, modulate_2x: false, fade: None, tint: None };
-            let Some(material) = self.gpu_material(&body.material, context, None, None, textures, Vertices::Static) else { continue };
-            let (vertices, indices) = self.quad_buffers();
-            self.bodies.push(GpuBody { body: body.clone(), vertices, indices, material, zone, tile });
-        }
-        for flare in &scene.flares {
-            let context = DrawContext { ambient: Default::default(), kind: DrawKind::Sprite, sun_affect: false, zone: sky_zone, has_mask: false, lightmap_slices: 0, modulate_2x: false, fade: None, tint: None };
-            let Some(material) = self.gpu_material(&flare_material(&flare.texture), context, None, None, textures, Vertices::Static) else { continue };
-            let (vertices, indices) = self.quad_buffers();
-            self.flares.push(GpuFlare { flare: flare.clone(), vertices, indices, material, tile });
-        }
-        self.upload_particles(&scene.emitters, textures, tile);
-        self.upload_movers(&scene.moving, textures, tile);
     }
 
     fn quad_buffers(&self) -> (wgpu::Buffer, wgpu::Buffer) {
@@ -1513,7 +1461,7 @@ impl Renderer {
     /// `GetCurrentSWLevel`: the tile that contains the point when it is loaded, else the main one.
     fn zone_base_at(&self, position: glam::Vec3) -> u32 {
         let name = tile_name(position.x, position.y);
-        self.tiles.iter().find(|tile| tile.name == name).or(self.tiles.first()).map_or(0, |tile| tile.zone_base)
+        self.tiles.iter().find(|tile| tile.name == name && tile.complete).or(self.tiles.first()).map_or(0, |tile| tile.zone_base)
     }
 
     fn tile_visible(&self, draw: &GpuDraw) -> bool {

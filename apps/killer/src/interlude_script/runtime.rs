@@ -67,9 +67,10 @@ impl Runtime {
         Runtime { host: ScriptHost::default(), scripts, vm: None, loaded: false, errors: Vec::new() }
     }
 
-    pub fn load_packages(system: &Path) -> Result<Vm, String> {
+    pub async fn load_packages(system: &Path) -> Result<Vm, String> {
         let mut packages = Vec::new();
         for name in SCRIPT_PACKAGES {
+            killer_platform::slices::breathe().await;
             let file = format!("{name}.u");
             let path = killer_assets::client::find_file_by_name(system, &file).unwrap_or_else(|| system.join(file));
             let raw = std::fs::read(&path).map_err(|error| format!("{}: {error}", path.display()))?;
@@ -77,6 +78,7 @@ impl Runtime {
             let script = l2_uscript::Script::parse(&plain).map_err(|error| format!("{}: {error}", path.display()))?;
             packages.push((name.to_string(), script));
         }
+        killer_platform::slices::breathe().await;
         Ok(Vm::load(packages))
     }
 
@@ -240,7 +242,7 @@ mod tests {
     #[test]
     fn the_bytecode_backend_runs_the_real_status_and_chat_scripts_through_the_same_host() {
         let Some(dir) = packages_dir() else { return };
-        let vm = Runtime::load_packages(&dir).unwrap();
+        let vm = killer_platform::slices::finish(Runtime::load_packages(&dir)).unwrap();
         let windows = vec![("StatusWnd".to_string(), "StatusWnd".to_string()), ("ChatWnd".to_string(), "ChatWnd".to_string())];
         let mut runtime = Runtime::from_vm(vm, &windows);
         assert!(runtime.errors.is_empty(), "{:?}", runtime.errors);

@@ -1,4 +1,4 @@
-use super::Runtime;
+use super::{Runtime,WINDOWS_SAVE_SECONDS};
 use crate::texture_queue::TextureQueue;
 use crate::ui_option_config::{ConfigEdit,edit_ini};
 use crate::ui_video::{DisplayBackend,RendererVideoCapabilities,VideoOptionRuntime};
@@ -207,6 +207,7 @@ impl Runtime {
 
     pub fn apply_options(&mut self,renderer: &mut Renderer,adapter: &wgpu::Adapter,close: Option<bool>) -> Result<(),String> {
         let applied=self.apply_video(renderer,adapter);
+        self.restart_tile(renderer);
         self.client.catalog().release_files();
         let mut edits=applied?;
         if let Some(close)=close {
@@ -244,7 +245,12 @@ impl Runtime {
 
     pub fn save_windows_info(&mut self) {
         if self.layout.is_some() {return;}
-        let current=self.client.read_system_text("WindowsInfo.ini").unwrap_or_default();
+        // The game goes on while the file arrives. Without it nothing is saved: its other sections would be lost.
+        let Ok(current)=self.client.attempt(|client|client.read_system_text("WindowsInfo.ini").unwrap_or_default()) else {
+            killer_platform::deferred_io::dispatch();
+            self.windows_age=WINDOWS_SAVE_SECONDS-1.0;
+            return;
+        };
         let saved=crate::ui_option_config::edit_ini(&current,&crate::ui_windows_info::edits(&self.ui));
         if self.windows_saved.as_deref()==Some(saved.as_str()) || saved==current {
             self.windows_saved=Some(saved);

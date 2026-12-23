@@ -1,5 +1,6 @@
 pub mod preferences;
 pub mod calendar;
+pub mod slices;
 
 pub use web_time as time;
 

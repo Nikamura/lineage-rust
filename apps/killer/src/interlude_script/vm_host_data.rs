@@ -256,12 +256,14 @@ fn macro_value(info: &MacroData) -> Value {
 }
 
 impl ScriptHost {
-    pub fn load_data(&mut self, client: &mut Client) {
+    pub async fn load_data(&mut self, client: &mut Client) {
+        killer_platform::slices::breathe().await;
         if let Some(body) = read_dat(client, SYSTEMMSG_FILE)
             && let Ok(rows) = l2_dat::systemmsg::read_interlude(&body)
         {
             self.own_systemmsg = rows.into_iter().map(|(message, _)| (message.id, message.text)).collect();
         }
+        killer_platform::slices::breathe().await;
         if let Some(body) = read_dat(client, QUESTNAME_FILE)
             && let Ok(rows) = l2_dat::questname::read_interlude(&body)
         {
@@ -270,12 +272,14 @@ impl ScriptHost {
                 self.own_quests.insert((quest.id, quest.level), quest);
             }
         }
+        killer_platform::slices::breathe().await;
         if let Some(body) = read_dat(client, HUNTINGZONE_FILE) {
             match l2_dat::huntingzone::read(&body) {
                 Ok(rows) => self.hunting_zones = rows.into_iter().map(|zone| (zone.id, zone)).collect(),
                 Err(error) => log::warn!("{HUNTINGZONE_FILE}: {error}"),
             }
         }
+        killer_platform::slices::breathe().await;
         if let Some(body) = read_dat(client, RAIDDATA_FILE) {
             match l2_dat::raiddata::read(&body) {
                 Ok(rows) => self.raids = rows.into_iter().map(|raid| (raid.id, raid)).collect(),

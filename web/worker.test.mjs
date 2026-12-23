@@ -3,12 +3,14 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
 import {FramePacer} from './frame-pacer.mjs';
+import {TileBuilder} from './tile-builder.mjs';
+import {enterWorld} from './world-load.mjs';
 
 const source = readFileSync(new URL('./worker.js', import.meta.url), 'utf8').replace(/^(import .*;\n)+/,'').replaceAll('import.meta.url', '"http://localhost/worker.js"');
 function worker() {
     const messages = [];
     const state = {disconnects:0,closed:0,inputs:0};
-    const context = vm.createContext({postMessage:message=>messages.push(message),console:{error(){},warn(){}},WebAssembly,state,performance:{now:()=>0},FramePacer,requestAnimationFrame:callback=>{state.nextFrame=callback;}});
+    const context = vm.createContext({postMessage:message=>messages.push(message),console:{error(){},warn(){}},WebAssembly,state,performance:{now:()=>0},FramePacer,TileBuilder,enterWorld,requestAnimationFrame:callback=>{state.nextFrame=callback;}});
     vm.runInContext(source+`\nclient={lobby_error(text){state.lobbyError=text;},disconnect(){state.disconnects++;},pointer(){state.inputs++;},compiling(){return false;}};socket={close(){state.closed++;}};`,context);
     return {messages,state,run:code=>vm.runInContext(code,context)};
 }
@@ -50,7 +52,7 @@ test('disconnect cancels preparation and discards queued packets',()=>{
 
 test('late preparation cannot install a world after disconnect',async()=>{
     const {state,run}=worker();
-    const task=run('client.settings=()=>"{}";client.finish_world=()=>{state.installed=true;};preparation={run:()=>new Promise(resolve=>{state.resolve=resolve;}),cancel(){}};loadWorld("23_24");');
+    const task=run('client.settings=()=>"{}";client.begin_world=()=>{state.installed=true;};preparation={run:()=>new Promise(resolve=>{state.resolve=resolve;}),cancel(){}};loadWorld("23_24");');
     run('disconnected(new Error("closed"));state.resolve({scene:{},trace:{}});');
     await task;
     assert.equal(state.installed,undefined);
@@ -61,7 +63,8 @@ test('prepared entry installs before draining packets in arrival order',async()=
     const task=run(`
         state.order=[];
         client.settings=()=>"{}";
-        client.finish_world=(scene,trace)=>{state.order.push(["install",scene,trace]);return '{"entered":true}';};
+        client.begin_world=(scene,trace)=>{state.order.push(["install",scene,trace]);};
+        client.step_world=()=>'{"entered":true}';
         client.loading_stats=()=>"{}";
         client.game_receive=bytes=>{state.order.push(["packet",bytes[0]]);return "{}";};
         preparation={run:()=>new Promise(resolve=>{state.resolve=resolve;}),cancel(){}};

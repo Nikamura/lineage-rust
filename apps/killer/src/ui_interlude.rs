@@ -1,5 +1,6 @@
 use killer_assets::client::Client;
 use killer_assets::textures::TextureBank;
+use killer_platform::slices;
 use killer_ui::chat::ChatEntry;
 use killer_ui::color::Argb;
 use killer_ui::detail_status::DetailStatusView;
@@ -344,7 +345,7 @@ fn entry<'a>(
 }
 
 impl InterludeUi {
-    pub fn load(
+    pub async fn load(
         client: &mut Client,
         bank: &mut TextureBank,
         vertical_shortcut: bool,
@@ -352,10 +353,12 @@ impl InterludeUi {
         touch_layout: bool,
     ) -> Result<InterludeUi, String> {
         let body = client.read_system_file(XDAT_FILE).map_err(|error| error.to_string())?;
+        slices::breathe().await;
         let mut xdat = l2_xdat::read(&body).map_err(|error| error.to_string())?;
         for window in &mut xdat.windows {
             xdat_view::resolve_extends(window);
         }
+        slices::breathe().await;
         let script = Script::detect(client);
         log::info!("interface.u: script {script:?}");
         let option = client.read_system_text(OPTION_FILE).map(|text| killer_ui::ini::parse_ini(&text)).ok();
@@ -370,9 +373,11 @@ impl InterludeUi {
                 .and_then(|level| CHAT_TRANSPARENT_ALPHA.get(level).copied()),
             Script::Stock => None,
         };
+        slices::breathe().await;
         let sysstrings = own_sysstrings(client);
-        let mut runtime = match crate::interlude_script::runtime::Runtime::load_packages(&client.root().join("system")) {
+        let mut runtime = match crate::interlude_script::runtime::Runtime::load_packages(&client.root().join("system")).await {
             Ok(vm) => {
+                slices::breathe().await;
                 let scripted: Vec<(String, String)> = xdat
                     .windows
                     .iter()
@@ -392,7 +397,8 @@ impl InterludeUi {
             }
         };
         runtime.host.sysstrings = sysstrings.clone();
-        runtime.host.load_data(client);
+        runtime.host.load_data(client).await;
+        slices::breathe().await;
         runtime.host.options = client.read_system_text(OPTION_FILE).map(|text| killer_ui::ini::parse_ini(&text)).ok();
         for (_, name) in WINDOWS {
             if let Some(window) = xdat.window(name) {
@@ -411,9 +417,11 @@ impl InterludeUi {
                 }
             }
         }
+        slices::breathe().await;
         let world_map_package = font_package(client, bank, &format!("{}1", xdat_view::world_map_prefix()));
         let town_probe = own_town_maps(client, FONT_PACKAGE).values().next().map(|town| town.texture.trim_start_matches("L2Font.").to_string());
         let town_package = town_probe.map_or(FONT_PACKAGE, |probe| font_package(client, bank, &probe));
+        slices::breathe().await;
         let town_maps = own_town_maps(client, town_package);
         log::info!("interface: mapa-múndi em {world_map_package}, mapas de cidade em {town_package}");
         let font_package = world_map_package;
@@ -458,6 +466,7 @@ impl InterludeUi {
             let textures = textures_of(window);
             register_system_packages(client, &textures);
             for file in textures {
+                slices::breathe().await;
                 bank.texture(client.catalog(), &file);
                 if bank.texture_available(&file) == Some(false) {
                     log::warn!("interface.xdat: {name} usa a textura {file}, que não existe neste cliente");
@@ -488,6 +497,7 @@ impl InterludeUi {
         let native: Vec<String> = NATIVE_TEXTURES.iter().map(|name| name.to_string()).collect();
         register_system_packages(client, &native);
         for file in native {
+            slices::breathe().await;
             bank.texture(client.catalog(), &file);
             if bank.texture_available(&file) == Some(false) {
                 log::warn!("janela do NPC: textura {file} não existe neste cliente");
@@ -504,6 +514,7 @@ impl InterludeUi {
             let textures = textures_of(window);
             register_system_packages(client, &textures);
             for file in textures {
+                slices::breathe().await;
                 bank.texture(client.catalog(), &file);
                 if bank.texture_available(&file) == Some(false) {
                     missing.push(file);
@@ -528,6 +539,7 @@ impl InterludeUi {
             let textures = textures_of(window);
             register_system_packages(client, &textures);
             for file in textures {
+                slices::breathe().await;
                 bank.texture(client.catalog(), &file);
                 if bank.texture_available(&file) == Some(false) {
                     missing.push(file);

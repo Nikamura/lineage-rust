@@ -1,4 +1,5 @@
 use glam::{Mat4, Vec3};
+use killer_platform::slices;
 use ue2_level::{BspTree, Level};
 
 use super::lights::{PointLight, select};
@@ -108,12 +109,18 @@ pub fn box_leaves(tree: &BspTree, bounds: Bounds) -> Vec<usize> {
 
 impl LightMap {
     pub fn new(level: &Level, lights: &[PointLight]) -> Self {
-        let leaves = level.bsp_render.leaves.iter().map(|leaf| {
+        slices::finish(Self::new_in_slices(level, lights))
+    }
+
+    pub async fn new_in_slices(level: &Level, lights: &[PointLight]) -> Self {
+        let mut leaves = Vec::with_capacity(level.bsp_render.leaves.len());
+        for (count, leaf) in level.bsp_render.leaves.iter().enumerate() {
+            if count % 16 == 0 { slices::breathe().await; }
             let names: std::collections::HashSet<_> = usize::try_from(leaf.permeating).ok().into_iter()
                 .flat_map(|start| level.bsp_render.lights.iter().skip(start).take_while(|name| name.is_some()).flatten()).collect();
             let lights = lights.iter().filter(|light| level.lights.get(light.source).is_some_and(|source| names.contains(&source.name))).copied().collect();
-            (usize::try_from(leaf.zone).unwrap_or(0), lights)
-        }).collect();
+            leaves.push((usize::try_from(leaf.zone).unwrap_or(0), lights));
+        }
         let zones = super::zone_lighting(level).iter().map(|zone| (Vec3::from(zone.ambient_vector.unwrap_or([0.0; 3])), zone.sun_affect)).collect();
         Self { tree: level.bsp_tree.clone(), leaves, zones }
     }

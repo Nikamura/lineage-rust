@@ -234,6 +234,14 @@ pub mod abnormal_host;
 
 #[cfg(target_arch = "wasm32")]
 mod preparation;
+#[cfg(any(target_arch = "wasm32", test))]
+mod stage;
+#[cfg(target_arch = "wasm32")]
+mod scene_install;
+#[cfg(target_arch = "wasm32")]
+mod tile_work;
+#[cfg(target_arch = "wasm32")]
+mod world_load;
 
 #[cfg(target_arch = "wasm32")]
 #[path = "../../killer/src/cursor.rs"]
