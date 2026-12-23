@@ -2034,6 +2034,8 @@ impl GameUi {
         button_map.clear();
         let style = |id: WindowId| killer_ui::window_owner::original_registration(id).map(|registration| registration.flags_argument);
         let front = self.desktop.windows.iter().rev().find(|w| w.visible && style(w.id).is_some_and(|flags| flags & 0x800000 != 0)).or_else(|| self.desktop.windows.iter().rev().find(|w| w.visible)).map(|w| w.id);
+        // a new target, a buff or a click on the chat raises those, and must not fade the window in use
+        let in_use = self.desktop.windows.iter().rev().find(|w| w.visible && killer_ui::window_back::is_solid(w.id)).map(|w| w.id);
         let chat_open = self.touch_layout && self.desktop.window(WindowId::CHAT).is_some_and(|w| w.visible);
         if chat_open || self.touch_layout && self.desktop.windows.iter().any(|w| w.visible && matches!(w.id, WindowId::MAIN
             | WindowId::INVENTORY | WindowId::SYSTEM_MENU | WindowId::MAP_COVER | WindowId::BOARD | WindowId::OPTION)) {
@@ -2049,14 +2051,20 @@ impl GameUi {
             if !window.visible { continue; }
             if self.shortcut.modern.is_some() && (matches!(window.id, WindowId::STATUS | WindowId::CHAT | WindowId::SYSTEM_MSG | WindowId::SHORTCUT) || crate::ui_modern_windows::supports(window.id)) { continue; }
             let first = list.buttons.len();
-            list.transparent = !self.touch_layout && self.options.transparency && front != Some(window.id) && style(window.id).is_some_and(|flags| flags & 0x80000 == 0);
+            list.transparent = !self.touch_layout && self.options.transparency && front != Some(window.id) && in_use != Some(window.id) && style(window.id).is_some_and(|flags| flags & 0x80000 == 0);
+            let quads = list.quads.len();
             self.paint_window(&mut list,window,world,chat,target,views);
+            if !list.transparent && killer_ui::window_back::is_solid(window.id) {
+                list.solid_backs_from(quads);
+            }
             list.transparent = false;
             button_map.extend(list.buttons[first..].iter().map(|button| (window.id, *button)));
         }
         drop(button_map);
         if let Some(interlude) = self.interlude.as_ref().filter(|interlude| interlude.scripts_on_screen()) {
+            let quads = list.quads.len();
             interlude.paint_generic(&mut list, self.cursor, world, &views.party, &self.keys.inventory, &self.shortcut, &views.abnormal, killer_ui::xdat_view::MinimapState { town: None, player: world.me.as_ref().map(|me| (me.position.x as i32, me.position.y as i32)), yaw: views.radar.camera_yaw, targets: world.windows.radar.map_points.iter().map(|p| (p[0], p[1])).collect(), party: Vec::new() }, &self.chat.lists, &self.system_msg.list, &self.chat.input.text, self.html_tables.as_deref().map(|tables| &tables.sysstring), &self.small, self.alpha);
+            list.solid_backs_from(quads);
         }
         if self.shortcut.modern.is_none() && let Some(window) = self.desktop.window(WindowId::CHAT).filter(|w| w.visible) {
             self.chat.paint_filter(&mut list, window.rect.x, window.rect.y, &self.small);
@@ -5373,7 +5381,7 @@ pub(crate) mod tests {
         assert_eq!(quads.len(), 2);
         assert_eq!([quads[0].x, quads[0].y, quads[0].w, quads[0].h], [31.0, 67.0, 120.0, 28.0]);
         assert_eq!([quads[1].x, quads[1].y, quads[1].w, quads[1].h], [31.0, 95.0, 120.0, 152.0]);
-        assert!(quads.iter().all(|q| q.color[3] == 1.0));
+        assert!(quads.iter().all(|q| q.color[3] == SOLID_ALPHA));
     }
 
     #[test]
@@ -5435,6 +5443,7 @@ pub(crate) mod tests {
     use killer_ui::font::Glyphs;
     use killer_ui::frame::SMALLBAR_1;
     use killer_ui::npc_viewer::NPC_HTML_BACK;
+    use killer_ui::window_back::SOLID_ALPHA;
     use killer_ui::pet_status::{FATIGUE_BAR, FATIGUE_BAR_BACK, PET_BUTTON_DOWN};
     use killer_ui::shortcut::SHORTCUT_BACKV;
     use killer_ui::status::{PS_HPBAR, PS_LEVELBACK};
@@ -8304,7 +8313,7 @@ pub(crate) mod tests {
         assert_eq!(viewer.lines[0].spans[0].text, "Pet Manager Cooper:");
         let list = ui.frame(&world(), &[], &[], None, &WorldViews::default());
         let back = with_texture(&list.quads, NPC_HTML_BACK);
-        assert_eq!((back[0].x, back[0].y, back[0].color[3]), (987.0, 514.0, killer_ui::draw::TRANSPARENT_ALPHA));
+        assert_eq!((back[0].x, back[0].y, back[0].color[3]), (987.0, 514.0, SOLID_ALPHA));
         let mut item_tables = tables();
         item_tables.itemname.insert(57, l2_dat::itemname::ItemName { id: 57, name: "Adena".into(), add_name: String::new(), description: String::new(), popup: -1 });
         ui.open_npc_html_with(&npc_html("<html><body>x</body></html>", 57), Some(&item_tables));
@@ -8321,6 +8330,34 @@ pub(crate) mod tests {
             (1280, 720),
         ).unwrap();
         assert_eq!(bare.desktop.window(WindowId::NPC_HTML).unwrap().rect, Rect::new(0, 360 - 252, 310, 401));
+    }
+
+    #[test]
+    fn the_window_in_use_is_solid_those_behind_it_follow_the_option_and_the_chat_stays_as_it_is() {
+        use killer_ui::draw::TRANSPARENT_ALPHA;
+        let mut ui = game_ui((1558, 933));
+        let page = |id| npc_html("<html><body>x</body></html>", id);
+        ui.open_npc_html(&page(57));
+        ui.desktop.raise_newly_shown();
+        ui.open_npc_html(&page(0));
+        ui.desktop.raise_newly_shown();
+        let strength = |ui: &GameUi| {
+            let list = ui.frame(&world(), &[], &[], None, &WorldViews::default());
+            let chat = list.quads.iter().filter(|quad| quad.texture.to_lowercase().contains("chatting_back")).map(|quad| quad.color[3]).fold(0.0, f32::max);
+            // in the order they are painted, the front one last
+            let pages: Vec<f32> = with_texture(&list.quads, NPC_HTML_BACK).iter().map(|quad| quad.color[3]).collect();
+            (pages, chat)
+        };
+        ui.options.transparency = true;
+        assert_eq!(strength(&ui), (vec![TRANSPARENT_ALPHA, SOLID_ALPHA], 1.0));
+        // also with the chat or the target in front
+        for part in [WindowId::CHAT, WindowId::TARGET] {
+            ui.desktop.window_mut(part).unwrap().visible = true;
+            ui.desktop.bring_to_front(part);
+            assert_eq!(strength(&ui), (vec![TRANSPARENT_ALPHA, SOLID_ALPHA], 1.0));
+        }
+        ui.options.transparency = false;
+        assert_eq!(strength(&ui), (vec![SOLID_ALPHA; 2], 1.0));
     }
 
     #[test]

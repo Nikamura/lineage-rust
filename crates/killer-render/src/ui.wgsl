@@ -42,5 +42,6 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
     let middle = (input.uv_rect.xy + input.uv_rect.zw) * 0.5;
     let uv = clamp(input.uv, min(input.uv_rect.xy + half, middle), max(input.uv_rect.zw - half, middle));
     let texel = textureSample(ui_texture, ui_sampler, uv);
-    return vec4<f32>(texel.rgb * input.color.rgb, texel.a * input.color.a);
+    // above one, the colour's alpha makes a see-through texture solid
+    return vec4<f32>(texel.rgb * input.color.rgb, min(texel.a * input.color.a, 1.0));
 }

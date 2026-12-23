@@ -5470,6 +5470,84 @@ mod tests {
         assert_eq!(app.world.inventory.items[0].count, 5);
     }
 
+    // Each window over a town by day and by night, as it was before its background became
+    // solid (left) and as it is now (right): docs/renders/window-<name>-<day|night>.png.
+    #[test]
+    #[ignore]
+    fn windows_over_bright_and_dark_scenery_with_client_data() {
+        std::thread::Builder::new().stack_size(16 << 20).spawn(windows_over_scenery).unwrap().join().unwrap();
+    }
+
+    fn windows_over_scenery() {
+        use killer_ui::window::WindowId;
+        const SIZE: (u32, u32) = (1024, 768);
+        let root = std::env::var_os("KILLER_CLIENT_DIR").map(PathBuf::from).expect("KILLER_CLIENT_DIR");
+        let mut client = Client::open(&root).unwrap();
+        let mut loaded = load_tile(&root, "22_22", Some((Vec3::new(83400.0, 148000.0, -3400.0), 16384)), true, Some((SIZE.0 as i32, SIZE.1 as i32))).unwrap();
+        let tables = loaded.tables.take().unwrap().unwrap();
+        let mut ui = loaded.ui.take().unwrap().unwrap();
+        ui.set_tab_names(&tables);
+        ui.options.transparency = true;
+        let camera = loaded.camera.camera();
+        let mut world = characters::demo_world(camera.target, 0, 0);
+        crate::ui_keys::demo_fill(&mut world);
+        let mut headless = killer_render::headless::Headless::new(SIZE.0, SIZE.1).unwrap();
+        headless.upload(&loaded.scene, &mut BankSource { bank: &mut loaded.bank, catalog: client.catalog() });
+        if let Some(sky) = &loaded.sky {
+            headless.renderer_mut().add_tile("sky", sky, &mut BankSource { bank: &mut loaded.bank, catalog: client.catalog() });
+        }
+        let page = |item_id| l2_net::game::packets::NpcHtmlMessage {
+            npc_object_id: 2,
+            item_id,
+            html: "<html><body>Greetings, traveller.<br>The letters of this page should be easy to read, whatever stands behind the window.<br><a action=\"bypass -h x\">Ask about the road</a></body></html>".into(),
+        };
+        let renders = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/renders");
+        for name in ["npc", "item", "shop", "inventory", "skills", "quests", "board", "options"] {
+            for window in &mut ui.desktop.windows { window.visible = false; }
+            ui.sync_windows(&world, Some(&tables), Instant::now());
+            match name {
+                "npc" => ui.open_npc_html(&page(0)),
+                "item" => ui.open_npc_html_with(&page(57), Some(&tables)),
+                "shop" => ui.shop_event(&crate::ui_shop::ShopWindow::demo_event(false), Some(&tables)),
+                "board" => ui.show_board(Some((&[], "<html><body><center>Community Board<br>The letters of this page should be easy to read, whatever stands behind the window.</center></body></html>"))),
+                name => ui.keys.open_demo_windows(&mut ui.desktop, if name == "options" { "option" } else { name }),
+            }
+            let shown = match name {
+                "npc" => WindowId::NPC_HTML,
+                "item" => WindowId::ITEM_HTML,
+                "shop" => WindowId::SHOP,
+                "inventory" => WindowId::INVENTORY,
+                "board" => WindowId::BOARD,
+                "options" => WindowId::OPTION,
+                _ => WindowId::MAIN,
+            };
+            for window in &mut ui.desktop.windows { window.visible = window.id == shown; }
+            ui.sync_windows(&world, Some(&tables), Instant::now());
+            let rect = { let window = ui.desktop.window_mut(shown).unwrap(); window.rect.x = 60; window.rect.y = 60; window.rect };
+            let list = ui.frame(&world, &[], &[], None, &ui2d::WorldViews::default());
+            let mut before = list.clone();
+            for quad in &mut before.quads { quad.color[3] = quad.color[3].min(1.0); }
+            for quad in &list.quads { ui.texture_bank.texture(client.catalog(), &quad.texture); }
+            for (time, hour) in [("day", 12.0), ("night", 0.0)] {
+                loaded.weather.state.update(hour);
+                let environment = Environment::from_weather(&loaded.weather, hour);
+                let (w, h) = ((rect.w + 120).min(SIZE.0 as i32) as usize, (rect.h + 120).min(SIZE.1 as i32) as usize);
+                let mut picture = vec![255u8; (w * 2 + 8) * h * 4];
+                for (side, list) in [&before, &list].into_iter().enumerate() {
+                    headless.renderer_mut().set_ui(list, &mut BankSource { bank: &mut ui.texture_bank, catalog: client.catalog() });
+                    headless.render(&camera, &environment).unwrap();
+                    let rgba = headless.render(&camera, &environment).unwrap();
+                    for y in 0..h {
+                        let from = y * SIZE.0 as usize * 4;
+                        let to = (y * (w * 2 + 8) + side * (w + 8)) * 4;
+                        picture[to..to + w * 4].copy_from_slice(&rgba[from..from + w * 4]);
+                    }
+                }
+                killer_assets::textures::write_png(&renders.join(format!("window-{name}-{time}.png")), (w * 2 + 8) as u32, h as u32, &picture).unwrap();
+            }
+        }
+    }
+
     #[test]
     #[ignore]
     fn installed_user_ini_drives_zoom_through_the_world_ui_at_both_scales() {
