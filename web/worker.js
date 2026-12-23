@@ -32,6 +32,7 @@ let loadEpoch=0;
 let pendingPackets=[];
 let pendingBytes=0;
 let refusedSince=null;   // When the server first refused a file of the world that is loading.
+let refusedEnd;
 const REFUSED="The server can't send a game file right now. The game goes on once it does.";
 const GIVEN_UP="The server still can't send a game file. Log in again to retry, or reload the page.";
 const REFUSED_PAUSE=5000;
@@ -43,9 +44,25 @@ function keepForLater(packet) {
     pendingPackets.push(packet);pendingBytes+=packet.byteLength;
 }
 
+// Some minutes after the first refusal the world is given up, before too much has piled up of what happens in it meanwhile.
+// Once the file has come, loading may take its time. Should the attempt fail after all, the minutes count from the first refusal.
+function refused(on) {
+    clearTimeout(refusedEnd);
+    if (!on || !loading) return;
+    refusedSince??=Date.now();
+    const epoch=loadEpoch;
+    refusedEnd=setTimeout(()=>idle(()=>{if (loading && epoch===loadEpoch) disconnected(new Error(GIVEN_UP));}),refusedSince+REFUSED_LIMIT-Date.now());
+}
+
+function endRefusals() {
+    refused(false);
+    refusedSince=null;
+}
+
 function cancelPreparation() {
     loadEpoch++;
     loading=false;
+    endRefusals();
     pendingPackets=[];
     pendingBytes=0;
     preparation?.cancel();
@@ -305,15 +322,14 @@ async function shadersReady() {
     while (!failed && client?.compiling() && performance.now()<limit) await new Promise(resolve=>setTimeout(resolve,10));
 }
 
-// Tries again while the server refuses some of the game files, rather than show a world with holes. After some minutes it gives
-// up, before too much has piled up of what happens in the world meanwhile. A file that is missing for good is no reason to wait.
+// Tries again while the server refuses some of the game files, rather than show a world with holes, until `refused` gives up.
+// A file that is missing for good is no reason to wait.
 // Returns nothing if `current` turned false.
 async function whileRefused(current,attempt) {
     for (;;) {
         try {return await attempt();}
         catch (error) {if (!error?.refused || !current()) throw error;}
-        refusedSince??=Date.now();
-        if (Date.now()-refusedSince>REFUSED_LIMIT) throw Object.assign(new Error(GIVEN_UP),{givenUp:true});
+        refused(true);
         status(REFUSED);
         await new Promise(resolve=>setTimeout(resolve,REFUSED_PAUSE));
         if (!current()) return;
@@ -339,7 +355,6 @@ async function installed(tile,prepared,current,install) {
     let fresh;
     try {fresh=await whileRefused(current,()=>preparation.run(tile,client.settings(),undefined,true));}
     catch (error) {
-        if (error.givenUp) throw error;
         if (current()) postMessage({type:'warning',text:`Background preparation unavailable: ${error.message}. Loading from the original files.`});
     }
     await settled();
@@ -349,7 +364,7 @@ async function installed(tile,prepared,current,install) {
 async function loadWorld(tile) {
     const epoch=++loadEpoch;
     loading=true;
-    refusedSince=null;
+    endRefusals();
     reportLoading();
     let prepared;
     const current=()=>epoch===loadEpoch && !failed;
@@ -359,10 +374,9 @@ async function loadWorld(tile) {
         try {prepared=await prepare();}
         catch (error) {
             if (epoch!==loadEpoch || failed) return;
-            if (error.givenUp) throw error;
             if (staleError(error) && await refreshAll()) {
                 try {prepared=await prepare();}
-                catch (retry) {if (retry.givenUp) throw retry;postMessage({type:'warning',text:`Background preparation unavailable: ${retry.message}. Loading from the original files.`});}
+                catch (retry) {if (!current()) return;postMessage({type:'warning',text:`Background preparation unavailable: ${retry.message}. Loading from the original files.`});}
             }
             else postMessage({type:'warning',text:`Background preparation unavailable: ${error.message}. Loading from the original files.`});
         }
@@ -381,6 +395,7 @@ async function loadWorld(tile) {
         applyResult(result);
         postMessage({type:'loadingStats',...JSON.parse(client.loading_stats()),cacheHit:prepared?.hit || false,prepareMs:prepared?.prepareMs || 0});
         loading=false;
+        endRefusals();
         const queued=pendingPackets;
         pendingPackets=[];pendingBytes=0;
         for (const packet of queued) {
@@ -434,7 +449,7 @@ async function start(data) {
     const module=await compiled(wasmUrl);
     await init({module_or_path:module || fetch(wasmUrl)});
     if (data.chronicle && !set_chronicle(data.chronicle)) throw new Error(`Unknown chronicle: ${data.chronicle}`);
-    report_refusals(refused=>{if (refused && loading) refusedSince??=Date.now();if (loading) status(refused?REFUSED:'Loading the map…');});
+    report_refusals(on=>{refused(on);if (loading) status(on?REFUSED:'Loading the map…');});
     canvas = data.canvas;
     client = guarded(await WebClient.create(canvas, data.scale));
     mobileView=data.mobileView;
@@ -468,7 +483,7 @@ async function start(data) {
         setMounted(data.files);
         startingOptions(data);
         startingSound(data);
-        preparationArgs=[version,status,stats=>{postMessage({...stats,type:'preparationStats'});preloadTables(stats);},Boolean(data.trusted),module];
+        preparationArgs=[version,status,stats=>{postMessage({...stats,type:'preparationStats'});preloadTables(stats);},Boolean(data.trusted),module,refused];
         // A prepared map is itself a disk-backed File from a second
         // worker. In streaming mode build it directly in the engine.
         if (!data.streaming) {
@@ -590,7 +605,11 @@ function beginFrames(initialPreferences) {
             }
             const audio=client.audio_commands().map(([metadata,bytes])=>[JSON.parse(metadata),bytes]);
             if (audio.length) postMessage({type:'audio',commands:audio},audio.flatMap(([,bytes])=>bytes?[bytes.buffer]:[]));
-            try { lobbyActions(); flush(); } catch (error) { disconnected(error); }
+            try {
+                const lost=client.map_failure?.();
+                if (lost) throw new Error(lost);
+                lobbyActions(); flush();
+            } catch (error) { disconnected(error); }
             const current = client.preferences();
             if (current !== preferences) { preferences = current; postMessage({type:'preferences',text:current}); }
             const revision = client.settings_revision();

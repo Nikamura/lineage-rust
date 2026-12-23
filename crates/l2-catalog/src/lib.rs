@@ -657,7 +657,11 @@ impl Catalog {
         if let Some(known) = self.engine_classes.get(&key) {
             return *known;
         }
+        let lost = killer_platform::lost_reads::count_all();
         let known = self.object(&format!("engine.{class}"), "Class").is_some();
+        if killer_platform::lost_reads::count_all() != lost {
+            return known;
+        }
         if let Some(attempt) = &mut self.attempt {
             attempt.engine_classes.push(key.clone());
         }
@@ -838,7 +842,12 @@ impl<'a> Watched<'a> {
 impl Read for Watched<'_> {
     fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
         #[cfg(test)]
-        let result = if tests::OFFLINE.get() { Err(io::ErrorKind::ConnectionAborted.into()) } else { self.file.read(bytes) };
+        let result = if tests::OFFLINE.get() {
+            killer_platform::lost_reads::note();
+            Err(io::ErrorKind::ConnectionAborted.into())
+        } else {
+            self.file.read(bytes)
+        };
         #[cfg(not(test))]
         let result = self.file.read(bytes);
         if result.as_ref().is_err_and(|error| error.kind() == io::ErrorKind::ConnectionAborted) {
@@ -932,6 +941,24 @@ mod tests {
         assert!(catalog.package("absent").is_none());
         assert_eq!(killer_platform::lost_reads::count(), lost + 1, "no other try would bring these");
         assert!(matches!((catalog.packages.get("broken"), catalog.packages.get("absent")), (Some(None), Some(None))));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn what_was_looked_up_in_a_refused_engine_package_is_looked_up_again() {
+        let (root, _) = client("engine-refused", &[1, 2, 3]);
+        let mut catalog = Catalog::open(&root);
+        catalog.register_package("Engine", &root.join("Textures/alpha.utx"));
+        OFFLINE.set(true);
+        assert!(!catalog.engine_defines("Foo"));
+        catalog.class_defaults("Foo");
+        OFFLINE.set(false);
+        assert!(catalog.engine_classes.is_empty() && catalog.class_defaults.is_empty());
+        catalog.lost.clear();
+        assert!(catalog.engine_defines("Foo"));
+        assert!(!catalog.engine_defines("Bar"));
+        catalog.class_defaults("Foo");
+        assert_eq!((catalog.engine_classes.len(), catalog.class_defaults.len()), (2, 1));
         fs::remove_dir_all(root).unwrap();
     }
 

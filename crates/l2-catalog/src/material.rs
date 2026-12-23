@@ -1515,11 +1515,12 @@ impl Catalog {
         Some(node)
     }
 
-    fn class_defaults(&mut self, class: &str) -> std::sync::Arc<Vec<ClassDefault>> {
+    pub(crate) fn class_defaults(&mut self, class: &str) -> std::sync::Arc<Vec<ClassDefault>> {
         let key = class.to_ascii_lowercase();
         if let Some(cached) = self.class_defaults.get(&key) {
             return cached.clone();
         }
+        let lost = killer_platform::lost_reads::count_all();
         let mut chain: Vec<ClassDefault> = Vec::new();
         let mut next = Some(class.to_owned());
         let mut hops = 0;
@@ -1554,6 +1555,10 @@ impl Catalog {
             };
         }
         let chain = std::sync::Arc::new(chain);
+        // Not for keeps when the server refused some of it.
+        if killer_platform::lost_reads::count_all() != lost {
+            return chain;
+        }
         if let Some(attempt) = &mut self.attempt {
             attempt.class_defaults.push(key.clone());
         }

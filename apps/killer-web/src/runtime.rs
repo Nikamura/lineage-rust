@@ -86,6 +86,10 @@ pub struct Runtime {
     neighbours: crate::tiles::NeighbourSet,
     /// The map the player is on, while the server refuses its files.
     held: Option<Held>,
+    /// The server is still to hear where the player stands, once there is ground.
+    pub place_owed: bool,
+    /// Why the player's map can never be shown.
+    pub map_failure: Option<String>,
     /// Nothing is drawn of any map, because the player's came without some of its pictures.
     picture_gone: bool,
     moving_trace: crate::trace::MovingTrace,
@@ -224,7 +228,7 @@ impl Runtime {
         slices::breathe().await;
         let abnormal=crate::abnormal_host::AbnormalStates::prepared(&mut client);
         slices::breathe().await;
-        Ok(Self { layout,mobile:Default::default(),joystick:Default::default(),joystick_sent:None,surface_size:size,client,audio,audio_frame:None,audio_time:0.0,world,ui,orbit,ground,trace,tables,cache:{let mut cache=CharacterCache::default();cache.set_sound_config(sound_config);cache},items:Default::default(),fences:Default::default(),sound_bank:Default::default(),interface_sounds:Default::default(),shakes:Default::default(),fade:Default::default(),fade_shown:false,effects:Default::default(),flying_classes:Default::default(),abnormal,shared,walk_warned:Default::default(),walk_state:Default::default(),marks:Default::default(),level,zones,neighbours,held:None,picture_gone:false,moving_trace:Default::default(),options,video:None,labels:Vec::new(),lights,display,
+        Ok(Self { layout,mobile:Default::default(),joystick:Default::default(),joystick_sent:None,surface_size:size,client,audio,audio_frame:None,audio_time:0.0,world,ui,orbit,ground,trace,tables,cache:{let mut cache=CharacterCache::default();cache.set_sound_config(sound_config);cache},items:Default::default(),fences:Default::default(),sound_bank:Default::default(),interface_sounds:Default::default(),shakes:Default::default(),fade:Default::default(),fade_shown:false,effects:Default::default(),flying_classes:Default::default(),abnormal,shared,walk_warned:Default::default(),walk_state:Default::default(),marks:Default::default(),level,zones,neighbours,held:None,place_owed:false,map_failure:None,picture_gone:false,moving_trace:Default::default(),options,video:None,labels:Vec::new(),lights,display,
             bank:TextureBank::new(),radar_toggle:false,binds,modern,context:egui::Context::default(),painter:egui_wgpu::Renderer::new(&device,format,Default::default()),chat:Vec::new(),crest_inbox:Default::default(),scale,tile:killer_assets::tiles::tile_name(anchor.x,anchor.y),online:spawn.is_some(),spectating:false,show_interface:false,camera_rest:0.0,camera_turn:0.0,camera_check:0.0,director:None,disconnect_accepted:false,leave_requested:false,exit_requested:false,keyboard_moving:false,walk_keys:Default::default(),keyboard_sent:None,turn_keys:0.0,cursor:None,hovered:None,loading_profile:[setup_ms,ui_ms-setup_ms,started.elapsed().as_secs_f64()*1000.0-ui_ms],profile:[0.0;4],profile_frames:0,load_worst:0.0,load_total:0.0,loads:0,inflight:Default::default(),item_queue:Default::default(),texture_queue:Default::default(),grass_queue:Default::default(),tile_work:Default::default(),banks_age:0.0,zone_music:Default::default(),music_zone:None,music_times,fishing_host:Default::default(),fishing_target:None,appendix:Default::default(),windows_age:0.0,unseen_age:0.0,windows_saved:None,console_mark:Default::default() })
     }
 
@@ -442,6 +446,7 @@ impl Runtime {
         for entity in self.world.me.iter_mut().chain(self.world.entities.values_mut()) {
             self.neighbours.ground_at(entity.position,&self.ground).place(entity);
         }
+        if std::mem::take(&mut self.place_owed) {self.report_place();}
     }
 
     /// Whoever came here before the ground did now gets onto it.
@@ -459,6 +464,7 @@ impl Runtime {
             self.push_chat(line);
         }
         log::warn!("the map {} waits: {}",tile.name(),lost_reads::REFUSED);
+        self.world.still=true;
         self.held=Some(Held {tile,tries,again:Instant::now()+HELD_PAUSE*tries.min(6)});
         if self.neighbours.reaches(tile) {self.neighbours.postpone(crate::tiles::Job::Load(tile));}
     }
@@ -488,13 +494,18 @@ impl Runtime {
     }
 
     pub fn teleported(&mut self) {
-        let Some(me)=&self.world.me else {return;};
-        let server=me.position-Vec3::Z*(me.collision_height+crate::input::TELEPORT_RAISE);
-        let (object_id,heading)=(me.object_id,me.heading);
-        self.ui.keys.send(killer_world::NetCommand::Validate {position:server.to_array().map(|v|v as i32),heading});
+        let Some(object_id)=self.world.me.as_ref().map(|me|me.object_id) else {return;};
+        // Without ground the place isn't final, but the server waits for the other answer.
+        if self.held.is_some() {self.place_owed=true;} else {self.report_place();}
         self.ui.keys.send(killer_world::NetCommand::Appearing);
         self.zone_music.reset();
         self.walk_state.forget(object_id);
+    }
+
+    fn report_place(&mut self) {
+        let Some(me)=&self.world.me else {return;};
+        let server=me.position-Vec3::Z*(me.collision_height+crate::input::TELEPORT_RAISE);
+        self.ui.keys.send(killer_world::NetCommand::Validate {position:server.to_array().map(|v|v as i32),heading:me.heading});
     }
 
     fn interface_sound(&mut self,name: &str) {
@@ -772,7 +783,7 @@ impl Runtime {
                 UiCommand::Net(killer_world::NetCommand::AutoSoulShot {item_id,enable}) if !self.online && self.layout.is_some()=>{
                     self.world.apply_world(&killer_world::WorldEvent::AutoSoulShot(l2_net::game::AutoSoulShot {values:[item_id,i32::from(enable)]}));
                 }
-                UiCommand::Net(killer_world::NetCommand::MoveTo {..}) if self.held.is_some()=>{},
+                UiCommand::Net(killer_world::NetCommand::MoveTo {..}|killer_world::NetCommand::Validate {..}) if self.held.is_some()=>{},
                 UiCommand::Net(command)=>outgoing.push(command),
                 UiCommand::ServerTransfer {..}=>outgoing.push(killer_world::NetCommand::Logout),
                 UiCommand::ReplayRecord(_)=>{},
@@ -976,11 +987,10 @@ impl Runtime {
         for op in std::mem::take(&mut self.ui.keys.broadcast.marks) {self.world.apply_appendix(op);}
         if let Some(done)=self.fade.update(dt) && done.id==killer_world::observer::TELEPORT_FADE_ID {
             if self.world.observer_fade_done() {
-                if std::mem::take(&mut self.world.teleport_announce) {
-                    if let Some(me)=self.world.me.as_mut() {self.neighbours.ground_at(me.position,&self.ground).place(me);}
-                    self.teleported();
-                }
-                if let Err(error)=self.follow_tile(renderer,false) {log::error!("tile do teleporte: {error}");}
+                let announce=std::mem::take(&mut self.world.teleport_announce);
+                if announce && let Some(me)=self.world.me.as_mut() {self.neighbours.ground_at(me.position,&self.ground).place(me);}
+                if let Err(error)=self.follow_tile(renderer,false) {self.no_map(error);}
+                if announce {self.teleported();}
             }
             self.fade.fade_in(killer_world::observer::FADE_MS,0);
         }
@@ -1193,9 +1203,7 @@ impl Runtime {
 
     fn advance_neighbours(&mut self,renderer: &mut Renderer) {
         if self.held.is_some() && let Err(error)=self.follow_tile(renderer,false) {
-            log::error!("the map the player is on: {error}");
-            // Letting go without any ground would drop everybody.
-            if let Some(at)=self.world.me.as_ref().map(|me|me.position) {self.hold(killer_assets::tiles::TileId::of(at.x,at.y));}
+            self.no_map(error);
         }
         let Some(position)=self.world.me.as_ref().map(|me|me.position) else {return;};
         if self.picture_gone {return;}
@@ -1206,6 +1214,14 @@ impl Runtime {
         for name in self.neighbours.tiles.keys().chain(std::iter::once(&self.tile)) {
             renderer.set_tile_visible(if name==&self.tile {""}else{name},drawn.contains(name));
         }
+    }
+
+    /// The player's map is missing or broken for good, so waiting won't help. The page ends the game and says why.
+    fn no_map(&mut self,reason: String) {
+        log::error!("the map the player is on: {reason}");
+        // Until then nobody may fall.
+        if let Some(at)=self.world.me.as_ref().map(|me|me.position) {self.hold(killer_assets::tiles::TileId::of(at.x,at.y));}
+        self.map_failure=Some(format!("This map can't be loaded: {reason}"));
     }
 
     /// Builds a tile at once, for a page without a worker for it.

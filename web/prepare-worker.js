@@ -3,7 +3,7 @@ import {config} from './config.mjs';
 let label='',refused=false;
 const REFUSED="The server can't send a game file right now. The game goes on once it does.";
 const status=text=>{label=text;if (!refused) postMessage({type:'status',text});};
-const refusal=on=>{refused=on;postMessage({type:'status',text:on?REFUSED:label});};
+const refusal=on=>{refused=on;postMessage({type:'status',text:on?REFUSED:label,refused:on});};
 // `refused` says that the same work may succeed later.
 const failed=async error=>postMessage({type:'error',text:String(error?.message || error),refused:loaded?(await loaded.catch(()=>null))?.files_refused() || false:false});
 const read=async(directory,name)=>(await directory.getFileHandle(name)).getFile();

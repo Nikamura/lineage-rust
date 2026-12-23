@@ -235,6 +235,9 @@ impl WebClient {
         Ok(())
     }
 
+    /// Why the player's map can't be shown, once.
+    pub fn map_failure(&mut self) -> Option<String> { self.runtime.as_mut().filter(|runtime| runtime.online)?.map_failure.take() }
+
     pub fn preferences(&self) -> String { killer_platform::hud_preferences() }
 
     pub fn disconnect(&mut self) {
@@ -482,7 +485,8 @@ impl WebClient {
                 }
                 if teleported && !runtime.world.teleport_announce {runtime.teleported();}
                 if entering && matches!(event,killer_world::session::SessionEvent::UserInfo(_)) {
-                    if let Some(me)=&runtime.world.me {
+                    if runtime.world.still {runtime.place_owed=true;}
+                    else if let Some(me)=&runtime.world.me {
                         self.network.command(killer_world::NetCommand::Validate {position:me.position.to_array().map(|v|v as i32),heading:me.heading}).map_err(error)?;
                     }
                     self.network.command(killer_world::NetCommand::Appearing).map_err(error)?;

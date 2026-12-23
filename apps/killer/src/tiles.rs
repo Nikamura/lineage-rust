@@ -213,6 +213,7 @@ impl NeighbourSet {
 
     pub fn fail(&mut self, tile: TileId) {
         self.failed.insert(tile);
+        self.postponed.retain(|(_, job)| *job != Job::Load(tile));
         self.window.cancel();
     }
 
@@ -398,6 +399,9 @@ mod tests {
         assert!(set.jobs.pop_front() == Some(Job::Load(west)));
         set.attach(tile("21_22"), at_west);
         assert!(set.postponed.is_empty());
+        set.postpone(Job::Load(north));
+        set.fail(north);
+        assert!(!set.expects(north, Instant::now()), "nobody waits for what is missing after all");
     }
 
     #[test]

@@ -1376,8 +1376,12 @@ impl World {
             WorldEvent::StopMove(s) => {
                 let position = Vec3::new(s.x as f32, s.y as f32, s.z as f32);
                 let me = self.is_me(s.object_id) && !self.spectating;
+                let still = self.still;
                 self.update(s.object_id, |e| {
-                    if !me && !e.dead {
+                    if me && still && !e.dead {
+                        // Without ground they didn't walk there themselves.
+                        movement::settle(e, position);
+                    } else if !me && !e.dead {
                         movement::adjust_pawn_location(e, position);
                         movement::rest_at(e, position);
                     }
@@ -3775,6 +3779,26 @@ mod tests {
         world.still = false;
         world.tick(1.0);
         assert!(world.me.as_ref().unwrap().position.x > 100.0);
+    }
+
+    #[test]
+    fn a_walk_that_ended_while_there_was_no_ground_leaves_me_where_the_server_stopped_me() {
+        for still in [true, false] {
+            let mut world = World::default();
+            world.apply(&SessionEvent::UserInfo(Box::new(head())));
+            let me = world.me.as_ref().unwrap();
+            let (id, start) = (me.object_id, me.position);
+            let there = start + Vec3::new(90.0, 0.0, 5.0);
+            let [x, y, z] = there.to_array().map(|v| v as i32);
+            world.still = still;
+            let [from_x, from_y, from_z] = start.to_array().map(|v| v as i32);
+            world.apply_world(&WorldEvent::MoveToLocation(MoveToLocation { object_id: id, to_x: from_x + 5000, to_y: from_y, to_z: from_z, x: from_x, y: from_y, z: from_z }));
+            world.apply_world(&WorldEvent::StopMove(StopMove { object_id: id, x, y, z, heading: 0 }));
+            let me = world.me.as_ref().unwrap();
+            assert!(me.dest.is_none());
+            // With ground they walk on their own, and the server follows.
+            assert_eq!(me.position, if still { Vec3::new(x as f32, y as f32, z as f32) } else { start });
+        }
     }
 
     #[test]
