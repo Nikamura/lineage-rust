@@ -1697,6 +1697,10 @@ impl H5Hud {
                 let message = killer_ui::chat::chat_message(&typed, self.chat.tab)?;
                 Some(HudAction::Say { text: message.text, kind: message.kind, target: message.target })
             }
+            InputKey::Char(c) => {
+                self.chat.input.chat_char(c, false);
+                None
+            }
             other => {
                 self.chat.input.key(other);
                 None

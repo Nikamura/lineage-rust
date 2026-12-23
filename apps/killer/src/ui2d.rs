@@ -4536,10 +4536,6 @@ impl GameUi {
             return;
         }
         for c in killer_ui::text_edit::pasted_chars(text.trim_end_matches(['\r', '\n'])) {
-            let line = &self.chat.input;
-            if self.chat_holds_keyboard() && line.selection().is_none() && line.text.chars().count() >= killer_ui::chat::MAX_PASTED_LINE {
-                return;
-            }
             self.key(InputKey::Char(c));
         }
     }
@@ -7779,7 +7775,7 @@ pub(crate) mod tests {
         ui.paste("pasted words\n");
         assert_eq!(ui.chat.input.text, "abpasted words");
         ui.paste(&"x".repeat(500));
-        assert_eq!(ui.chat.input.text.chars().count(), killer_ui::chat::MAX_PASTED_LINE);
+        assert_eq!(ui.chat.input.text.chars().count(), killer_ui::chat::MAX_MESSAGE);
         ui.chat.input.click(0, true);
         ui.paste("Sold: ");
         assert!(ui.chat.input.text.starts_with("Sold: "));

@@ -479,6 +479,8 @@ pub struct PartyRoomView {
 
 impl PartyRoomView {
     pub fn new(labels: RoomLabels) -> Self {
+        let mut edit = crate::edit_box::EditBox::from_contract(&ROOM_EDIT);
+        edit.set_max_len(crate::chat::MAX_MESSAGE as i32);
         Self {
             id: WindowId::PARTY_ROOM,
             frame: ROOM_FRAME.build(|_| labels.title.clone()),
@@ -489,7 +491,7 @@ impl PartyRoomView {
             members: Vec::new(),
             list: ListCtrl::from_contract(&ROOM_LIST),
             chat: crate::text_list::TextList::new(ROOM_CHAT_ID, ROOM_CHAT_RECT, ROOM_CHAT_MAX_LINES, ROOM_CHAT_VISIBLE, true),
-            edit: crate::edit_box::EditBox::from_contract(&ROOM_EDIT),
+            edit,
             pressed: None,
         }
     }
@@ -961,7 +963,7 @@ mod tests {
         assert_eq!(ROOM_HEADER_HEIGHT + ROOM_VISIBLE_ROWS as i32 * ROOM_ROW_HEIGHT, ROOM_LIST_RECT.h);
         assert_eq!(view.chat.rect, Rect::new(7, 302, 586, 72));
         assert_eq!((view.chat.id, view.chat.max_lines, view.chat.visible, view.chat.bar), (0xffa0_f020, 40, 4, true));
-        assert_eq!((view.edit.id, view.edit.rect, view.edit.kind, view.edit.extra_width, view.edit.max_len), (0xffa0_f021, Rect::new(7, 377, 436, 17), 1, 0x83, 0));
+        assert_eq!((view.edit.id, view.edit.rect, view.edit.kind, view.edit.extra_width, view.edit.max_len), (0xffa0_f021, Rect::new(7, 377, 436, 17), 1, 0x83, crate::chat::MAX_MESSAGE as i32));
         assert_eq!(view.labels.columns, ["s393", "s391", "s392", "s1029", "s1031"]);
         assert_eq!(view.labels.buttons, ["s1032", "s1033", "s396", "s908"]);
         assert_eq!(view.buttons.each_ref().map(|button| button.rect), ROOM_BUTTON_RECTS);
@@ -1153,6 +1155,10 @@ mod tests {
         }
         assert_eq!(view.key(crate::chat::InputKey::Enter, &font), Some(vec![RoomAction::Say { text: "oi".into() }]));
         assert_eq!(view.edit.get_text(), None);
+        for _ in 0..300 {
+            view.key(crate::chat::InputKey::Char('i'), &font);
+        }
+        assert_eq!(view.enter(), vec![RoomAction::Say { text: "i".repeat(crate::chat::MAX_MESSAGE) }]);
         view.edit.set_text("//admin");
         assert_eq!(view.enter(), vec![RoomAction::Bypass("admin".into())]);
         view.edit.set_text("/target x");
