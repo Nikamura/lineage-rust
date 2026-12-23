@@ -324,8 +324,43 @@ pub fn read_system_message(body: &[u8]) -> Result<SystemMessage> {
     Ok(SystemMessage { id, args })
 }
 
+pub const EX_GET_BOSS_RECORD: u16 = 0x33;
 pub const EX_CURSED_WEAPON_LIST: u16 = 0x45;
 pub const EX_CURSED_WEAPON_LOCATION: u16 = 0x46;
+
+/// My raid points. The one argument is always 0.
+pub fn request_get_boss_record() -> Vec<u8> {
+    vec![0xd0, 0x18, 0x00, 0, 0, 0, 0]
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BossRecord {
+    /// 0 without points.
+    pub rank: i32,
+    pub points: i32,
+    pub bosses: Vec<BossPoints>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BossPoints {
+    pub npc_id: i32,
+    /// The two numbers the packet has per boss. Our server fills only the first.
+    pub points: i32,
+    pub total: i32,
+}
+
+pub fn read_ex_get_boss_record(body: &[u8]) -> Result<BossRecord> {
+    let mut r = Reader::new(body);
+    r.read_c()?;
+    r.read_h()?;
+    let (rank, points) = (r.read_d()?, r.read_d()?);
+    let count = usize::try_from(r.read_d()?).map_err(|_| WireError::Short)?;
+    if count > r.remaining() / 12 {
+        return Err(WireError::Short);
+    }
+    let bosses = (0..count).map(|_| Ok(BossPoints { npc_id: r.read_d()?, points: r.read_d()?, total: r.read_d()? })).collect::<Result<_>>()?;
+    Ok(BossRecord { rank, points, bosses })
+}
 
 pub fn request_cursed_weapon_list() -> Vec<u8> {
     vec![0xd0, 0x22, 0x00]
@@ -754,6 +789,23 @@ mod tests {
         assert_eq!((info.title.as_str(), info.clan_id, info.heading), ("Title", 5, 4096));
         assert_eq!((info.active_class_id, info.mount_npc_id, info.enchant_effect), (12, 0, 3));
         assert_eq!(info.name_color, 0x00ff_ffff);
+    }
+
+    #[test]
+    fn the_boss_record_has_rank_points_and_three_ints_per_boss() {
+        let packet = |values: &[i32]| {
+            let mut w = Writer::new();
+            w.write_c(0xfe);
+            w.write_h(EX_GET_BOSS_RECORD);
+            values.iter().for_each(|value| w.write_d(*value));
+            w.into_bytes()
+        };
+        let record = read_ex_get_boss_record(&packet(&[3, 150, 2, 25325, 100, 0, 25001, 50, 0])).unwrap();
+        assert_eq!((record.rank, record.points), (3, 150));
+        assert_eq!(record.bosses, [BossPoints { npc_id: 25325, points: 100, total: 0 }, BossPoints { npc_id: 25001, points: 50, total: 0 }]);
+        // without any points the server pads the empty list
+        assert_eq!(read_ex_get_boss_record(&packet(&[0, 0, 0, 0, 0, 0])).unwrap(), BossRecord::default());
+        assert!(read_ex_get_boss_record(&packet(&[1, 1, 2, 25325, 100, 0])).is_err());
     }
 
     #[test]

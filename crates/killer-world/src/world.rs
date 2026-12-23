@@ -951,6 +951,7 @@ pub enum WorldEvent {
     PrivateStoreListSell(PrivateStoreListSell),
     PrivateStoreMsgSell(PrivateStoreMsg),
     ShowMinimap(ShowMinimap),
+    BossRecord(l2_net::game::interlude::BossRecord),
     CursedWeaponList(Vec<i32>),
     CursedWeaponLocation(Vec<l2_net::game::interlude::CursedWeaponLocation>),
     TutorialShowHtml(TutorialShowHtml),
@@ -2130,7 +2131,7 @@ impl World {
                 self.stores.buy_messages.insert(msg.object_id, msg.message.clone());
             }
             WorldEvent::ShowMinimap(map) => self.windows.minimap = Some(*map),
-            WorldEvent::CursedWeaponList(_) | WorldEvent::CursedWeaponLocation(_) => {}
+            WorldEvent::BossRecord(_) | WorldEvent::CursedWeaponList(_) | WorldEvent::CursedWeaponLocation(_) => {}
             WorldEvent::TutorialShowHtml(html) => self.tutorial.html = Some(html.html.clone()),
             WorldEvent::TutorialShowQuestionMark(mark) => self.tutorial.question_mark = Some(mark.mark_id),
             WorldEvent::TutorialEnableClientEvent(event) => self.tutorial.client_event = Some(event.event_id),

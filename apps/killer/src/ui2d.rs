@@ -2332,6 +2332,7 @@ impl GameUi {
                 }
             }
             if raid_record {
+                self.keys.send(killer_world::NetCommand::BossRecord);
                 interlude.script_event(crate::ui_interlude::EVENT_RAID_RECORD, crate::ui_interlude::EMPTY_RAID_RECORD);
             }
         }
@@ -2504,6 +2505,7 @@ impl GameUi {
                 return;
             }
             ScriptRequest::RaidRecord => {
+                self.keys.send(NetCommand::BossRecord);
                 if let Some(interlude) = self.interlude.as_mut() {
                     interlude.script_event(crate::ui_interlude::EVENT_RAID_RECORD, crate::ui_interlude::EMPTY_RAID_RECORD);
                 }
@@ -2543,6 +2545,9 @@ impl GameUi {
     pub fn world_event(&mut self, event: &killer_world::WorldEvent, world: &World) {
         self.keys.messenger.me_name = world.me.as_ref().map(|me| me.name.clone()).unwrap_or_default();
         self.keys.messenger.world_event(event, world, &mut self.desktop, &self.small);
+        if let (killer_world::WorldEvent::BossRecord(record), Some(interlude)) = (event, self.interlude.as_mut()) {
+            interlude.script_event(crate::ui_interlude::EVENT_RAID_RECORD, &crate::interlude_script::events::raid_record_param(record));
+        }
         if let killer_world::WorldEvent::ShowBoard(board) = event {
             self.show_board(board.as_ref().map(|board| (board.links.as_slice(), board.html.as_str())));
         }

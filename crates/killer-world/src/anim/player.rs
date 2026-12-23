@@ -50,6 +50,7 @@ pub struct Magic {
     pub level: i32,
     pub target: i32,
     pub stages: Vec<Option<String>>,
+    pub hit_seconds: f32,
     pub timeline: SkillTimeline,
     pub elapsed: f32,
     pub stage: Option<usize>,
@@ -133,6 +134,7 @@ pub enum AnimEvent {
     ArrowReleased(Hit),
     MagicShot { skill_id: i32, level: i32, target: i32, shot_time: f32, associated: Vec<i32> },
     MagicPreShot { skill_id: i32, level: i32, target: i32, shot_time: f32 },
+    MagicChanneling { skill_id: i32, level: i32, target: i32 },
     Social { id: u32, duration: f32 },
     TransientEffect { skill_id: i32, level: i32, target: i32 },
     CastStart { skill_id: i32, level: i32, target: i32, shot_time: f32 },
@@ -263,6 +265,7 @@ impl AnimPlayer {
             match notify.kind {
                 NotifyKind::AttackShot => self.on_attack_shot(&mut events),
                 NotifyKind::AttackPreShot => self.on_attack_pre_shot(&mut events),
+                NotifyKind::Channeling => self.on_channeling(&mut events),
                 kind => events.push(AnimEvent::Notify(kind)),
             }
         }
@@ -570,6 +573,13 @@ impl AnimPlayer {
         }
     }
 
+    /// `UAnimNotify_Channeling::Notify` (Engine.dll). `CastLong` of every player class has one.
+    fn on_channeling(&self, events: &mut Vec<AnimEvent>) {
+        if let Action::Magic(magic) = &self.action {
+            events.push(AnimEvent::MagicChanneling { skill_id: magic.skill_id, level: magic.level, target: magic.target });
+        }
+    }
+
     fn on_attack_shot(&mut self, events: &mut Vec<AnimEvent>) {
         match &mut self.action {
             Action::Attack(attack) if attack.kind == AttackKind::Melee && attack.status == 3 => {
@@ -775,7 +785,7 @@ impl AnimPlayer {
                 };
                 events.push(AnimEvent::CastStart { skill_id, level, target, shot_time: timeline.shot_time });
                 self.action =
-                    Action::Magic(Magic { skill_id, level, target, stages: anim.stages, timeline, elapsed: 0.0, stage: None, associated: Vec::new() });
+                    Action::Magic(Magic { skill_id, level, target, stages: anim.stages, hit_seconds, timeline, elapsed: 0.0, stage: None, associated: Vec::new() });
             }
             Trigger::MagicSkillLaunched { skill_id, targets } => {
                 if view.dead {
@@ -1268,6 +1278,9 @@ mod tests {
         player.tick(0.0, &view, &set, &Mock, false, 0.0);
         player.on_attack_pre_shot(&mut events);
         assert!(matches!(events[..], [AnimEvent::MagicPreShot { skill_id: 1, target: 5, .. }]));
+        events.clear();
+        player.on_channeling(&mut events);
+        assert!(matches!(events[..], [AnimEvent::MagicChanneling { skill_id: 1, target: 5, .. }]));
         if let Action::Magic(magic) = &mut player.action {
             magic.target = 0;
         }

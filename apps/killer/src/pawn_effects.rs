@@ -48,7 +48,7 @@ pub struct Effects {
     active: HashMap<u64, EffectId>,
     spawned: HashMap<u64, TransientSpawn>,
     respawn: Vec<TransientSpawn>,
-    loose: Vec<EffectId>,
+    loose: Vec<(EffectId, characters::EffectModifiers)>,
     camera: Vec<EffectId>,
     viewer: Option<(glam::Vec3, [i32; 3], u8)>,
     flights: Vec<Flight>,
@@ -434,7 +434,7 @@ impl Effects {
                             renderer.remove_effect(id);
                             if let Poll::Ready(Some(boom)) = self.library.start(renderer, client, options, &format!("{FIRECRACKER_BOOM}{}", rocket.class), |_| {}) {
                                 renderer.place_effect(boom, EffectPlacement { location: glam::Vec3::new(position.x, position.y, rocket.z), rotation: [0, 0, 0], zone: 0, visible: true });
-                                self.loose.push(boom);
+                                self.loose.push((boom, Default::default()));
                             }
                             rocket.done = true;
                         }
@@ -524,7 +524,7 @@ impl Effects {
         self.waiting_enter.0.clear();
         self.waiting_arrows.clear();
         self.waiting_firecrackers.clear();
-        for id in self.loose.drain(..) {renderer.remove_effect(id);}
+        for (id, _) in self.loose.drain(..) {renderer.remove_effect(id);}
         if let Some(id) = self.quest_arrow.take() {renderer.remove_effect(id);}
         self.library.clear();
     }
@@ -594,8 +594,36 @@ fn stranded(flying_class: bool, has_flight: bool) -> bool {
     flying_class && !has_flight
 }
 
+/// Takes away what `MagicStop` destroys, also what still waits for its files.
+fn end_casts(renderer: &mut Renderer, cache: &mut CharacterCache, transients: &mut Effects) {
+    let over = cache.take_casts_over();
+    if over.is_empty() {
+        return;
+    }
+    let ended = |modifiers: &characters::EffectModifiers| over.iter().any(|over| over.ends(modifiers));
+    transients.waiting_world.0.retain(|(spawn, _)| !ended(&spawn.modifiers));
+    transients.loose.retain(|(id, modifiers)| {
+        let ended = ended(modifiers);
+        if ended {
+            renderer.remove_effect(*id);
+        }
+        !ended
+    });
+    let waiting = transients.waiting.0.iter().map(|(spawn, _)| spawn).chain(&transients.respawn).chain(transients.spawned.values());
+    let handles: Vec<u64> = waiting.filter(|spawn| ended(&spawn.modifiers)).map(|spawn| spawn.handle).collect();
+    for handle in handles {
+        if let Some(id) = transients.active.remove(&handle) {
+            renderer.remove_effect(id);
+        }
+        transients.spawned.remove(&handle);
+        // what waits or is to come back asks the cache whether it is still wanted
+        cache.forget_transient(handle);
+    }
+}
+
 fn sync_transients(renderer: &mut Renderer, cache: &mut CharacterCache, transients: &mut Effects, client: &mut Client, world: &World, options: &ClientOptions) {
     let exists = |object_id: i32| world.me.iter().any(|me| me.object_id == object_id) || world.entities.contains_key(&object_id);
+    end_casts(renderer, cache, transients);
     let respawn: Vec<TransientSpawn> = transients.respawn.drain(..).filter(|spawn| cache.transient_alive(spawn.handle, exists)).collect();
     for (spawn, since) in transients.waiting.take_with(respawn.into_iter().chain(cache.take_transient_spawns())) {
         // The status it belongs to may have ended in the meantime.
@@ -716,7 +744,7 @@ fn sync_transients(renderer: &mut Renderer, cache: &mut CharacterCache, transien
             continue;
         }
         renderer.place_effect(id, EffectPlacement { location: spawn.location, rotation: spawn.rotation, zone: spawn.zone, visible: true });
-        transients.loose.push(id);
+        transients.loose.push((id, spawn.modifiers));
     }
     for flight in &mut transients.flights {
         let Look::Waiting { class, modifiers } = &flight.look else { continue };
@@ -726,7 +754,7 @@ fn sync_transients(renderer: &mut Renderer, cache: &mut CharacterCache, transien
         }
         flight.look = Look::Shown(id);
     }
-    transients.loose.retain(|id| {
+    transients.loose.retain(|(id, _)| {
         let finished = renderer.effect_finished(*id);
         if finished {
             renderer.remove_effect(*id);
