@@ -3,7 +3,7 @@ use std::io::Write;
 use std::process::{Command, Stdio};
 
 #[test]
-#[ignore]
+#[ignore = "needs the reference script scripts/window_children_reference.py, which is not in this repository"]
 fn child_list_matches_original_insertion_and_first_identity_removal() {
     let mut seed = 0x3291137_u32;
     let mut cases = Vec::new();

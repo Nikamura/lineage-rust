@@ -34,7 +34,7 @@ fn compare(actual: [f32; 3], expected: [f32; 3], context: &str) {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the C4 client: Interlude's map 16_13 doesn't exist"]
 fn get_heightmap_106d2130_matches_native_formats_and_entire_rgba_heightmap() {
     use ue2_assets::TextureFormat;
     let root = PathBuf::from(std::env::var_os("KILLER_CLIENT_DIR").unwrap());
@@ -79,7 +79,7 @@ fn get_heightmap_106d2130_matches_native_formats_and_entire_rgba_heightmap() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the reference script scripts/projector_reference.py, which is not in this repository"]
 fn update_vertices_106d6df0_and_sector_normals_match_entire_projector_heightmaps() {
     let root = PathBuf::from(std::env::var_os("KILLER_CLIENT_DIR").unwrap());
     let mut client = Client::open(&root).unwrap();

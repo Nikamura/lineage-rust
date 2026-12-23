@@ -46,7 +46,7 @@ fn npc(object_id: i32, npc_id: u32) -> NpcInfo {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the C4 client: checks that client's rows"]
 fn every_row_of_the_client_entereventgrp_drives_the_spawn_enter_event() {
     let Some(root) = std::env::var_os("KILLER_CLIENT_DIR").map(PathBuf::from) else { return };
     let mut client = killer_assets::client::Client::open(&root).unwrap();

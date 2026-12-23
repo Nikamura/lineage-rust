@@ -9,7 +9,7 @@ use std::{
 };
 
 #[test]
-#[ignore]
+#[ignore = "needs the reference script scripts/ribbon_reference.py, which is not in this repository"]
 fn ribbon_update_10655f30_matches_native_sampling_decay_and_interpolation() {
     let root = PathBuf::from(std::env::var_os("KILLER_CLIENT_DIR").expect("KILLER_CLIENT_DIR"));
     let mut client = Client::open(&root).unwrap();

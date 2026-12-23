@@ -34,7 +34,7 @@ fn bounds(mesh: &SkeletalMesh) -> [[f32; 3]; 2] {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs KILLER_INTERLUDE_DIR, the Interlude client"]
 fn interlude_skeletal_meshes_read_to_the_last_byte_with_sane_geometry() {
     let root = PathBuf::from(std::env::var_os("KILLER_INTERLUDE_DIR").expect("KILLER_INTERLUDE_DIR"));
     let c4 = std::env::var_os("KILLER_CLIENT_DIR").map(PathBuf::from);
@@ -78,7 +78,7 @@ fn interlude_skeletal_meshes_read_to_the_last_byte_with_sane_geometry() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs KILLER_INTERLUDE_DIR, the Interlude client"]
 fn interlude_animations_read_to_the_last_byte_with_tracks_matching_the_bones() {
     let root = PathBuf::from(std::env::var_os("KILLER_INTERLUDE_DIR").expect("KILLER_INTERLUDE_DIR"));
     let mut failures = 0;
@@ -114,7 +114,7 @@ fn interlude_animations_read_to_the_last_byte_with_tracks_matching_the_bones() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs KILLER_INTERLUDE_DIR, the Interlude client"]
 fn interlude_class_census_of_the_character_packages() {
     let root = PathBuf::from(std::env::var_os("KILLER_INTERLUDE_DIR").expect("KILLER_INTERLUDE_DIR"));
     let mut classes: HashMap<String, (usize, usize)> = HashMap::new();
@@ -141,7 +141,7 @@ fn interlude_class_census_of_the_character_packages() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs KILLER_INTERLUDE_DIR, the Interlude client"]
 fn interlude_mesh_materials_resolve_to_decodable_textures() {
     let root = PathBuf::from(std::env::var_os("KILLER_INTERLUDE_DIR").expect("KILLER_INTERLUDE_DIR"));
     let mut client = killer_assets::client::Client::open(&root).unwrap();
@@ -161,7 +161,7 @@ fn interlude_mesh_materials_resolve_to_decodable_textures() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs KILLER_INTERLUDE_DIR, the Interlude client"]
 fn interlude_faces_and_hair_are_bound_to_the_head() {
     let root = PathBuf::from(std::env::var_os("KILLER_INTERLUDE_DIR").expect("KILLER_INTERLUDE_DIR"));
     let file = load(&root, "DarkElf").unwrap();

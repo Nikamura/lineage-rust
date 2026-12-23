@@ -3,7 +3,7 @@ use std::io::Write;
 use std::process::{Command, Stdio};
 
 #[test]
-#[ignore]
+#[ignore = "needs the reference script scripts/ini_value_reference.py, which is not in this repository"]
 fn msvcr70_digits_and_integer_conversion_match_original_instructions() {
     let mut cases: Vec<Vec<u16>> = ["", "1", "2", "True", "-1", "+01", "1tail", "1.5", "2147483648",
         "-2147483648", "4294967295", "4294967296", "4294967297", "-4294967295", "\t\r\n 1", "\u{a0}1",

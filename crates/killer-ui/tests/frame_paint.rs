@@ -5,7 +5,7 @@ use killer_ui::font::{BitmapFont, Glyphs};
 use killer_ui::frame::{FrameCtrl, FrameMode};
 
 #[test]
-#[ignore]
+#[ignore = "needs the reference script scripts/frame_paint_oracle.py, which is not in this repository"]
 fn frame_on_paint_10011d80_matches_native_slices_for_all_sampled_sizes() {
     let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/frame_paint_oracle.py");
     let output = Command::new(std::env::var("KILLER_ORACLE_PYTHON").unwrap_or_else(|_| "python3".into()))

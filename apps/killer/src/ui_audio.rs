@@ -748,7 +748,7 @@ mod runtime_tests {
     }
 
     #[test]
-    #[ignore]
+    #[ignore = "on Linux, needs a client with file names in C4's upper and lower case (Nikamura/l2c6-cn#88)"]
     fn entire_original_intro_stream_decodes_without_loading_pcm() {
         let root = std::env::var_os("KILLER_CLIENT_DIR").expect("KILLER_CLIENT_DIR");
         let file = std::fs::File::open(Path::new(&root).join("Music/intro.ogg")).unwrap();

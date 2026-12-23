@@ -130,6 +130,9 @@ cargo install wasm-bindgen-cli --version 0.2.128 --locked
 python3 scripts/web.py run            # builds the wasm and serves http://127.0.0.1:8080
 ```
 
+With rustup installed the script always builds with 1.95.0, whichever `cargo` comes first on the `PATH`. Without
+rustup it uses the `cargo` it finds, which needs the wasm target.
+
 Open `http://127.0.0.1:8080` in Chrome or Edge and pick your C4 client folder with the
 "open client folder" button. The files are read locally in the browser; nothing is uploaded.
 `/?mode=demo` opens the offline Giran preview; `/?mode=demo&crowd=300&varied=1` fills it with 300 equipped characters
@@ -253,6 +256,9 @@ The bot needs only the `.dat` tables and icons from the client. Point it at a lo
 `KILLER_CLIENT_DIR`, or at a bucket with `KILLER_CLIENT_URL`. Passwords are stored in the system
 keychain, or read from `KILLER_BOT_PASSWORD` when no keychain is available.
 
+Without `pnpm build` the bot still compiles, so the workspace builds and tests in a fresh checkout, but it
+shows a stand-in page. `tauri build` refuses to package it that way.
+
 ## Command line tools
 
 ```sh
@@ -319,11 +325,13 @@ cargo clippy --workspace --all-targets
 Tests that read real game data are marked `#[ignore]` and need the client:
 
 ```sh
-KILLER_CLIENT_DIR=/path/to/your/c4/client cargo test --workspace -- --ignored
+KILLER_CLIENT_DIR=/path/to/your/client cargo test --workspace --no-fail-fast -- --ignored
 ```
 
-Some of those ignored tests compare against reference scripts and capture folders that are not part
-of this repository and will fail without them.
+Many were written against the C4 client or against reference scripts that are not in this repository. Those say what
+they need, as in `#[ignore = "needs the C4 client: ..."]`, and fail without it. Set `KILLER_INTERLUDE_DIR` to the same
+folder to include the tests that ask for it. With the 2007 Interlude client, on Linux, every ignored test without a
+reason passes. If one fails, something broke.
 
 ## Contributing
 

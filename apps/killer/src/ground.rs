@@ -613,7 +613,7 @@ mod giran {
     use std::path::PathBuf;
 
     #[test]
-    #[ignore]
+    #[ignore = "needs the C4 client: checks what is in its map of Giran"]
     fn the_giran_player_start_hangs_84_units_above_its_floor() {
         let Some(root) = std::env::var_os("KILLER_CLIENT_DIR").map(PathBuf::from) else { return };
         let mut client = Client::open(&root).unwrap();

@@ -4,7 +4,7 @@ use std::{io::Write,path::PathBuf,process::{Command,Stdio}};
 use ue2_level::Placement;
 
 #[test]
-#[ignore]
+#[ignore = "needs the reference script scripts/collision_transform_reference.py, which is not in this repository"]
 fn collision_actor_matrix_preserves_native_trigonometry_and_pivot_rounding() {
     let mut cases = Vec::new();
     for location in [[0.0;3],[83400.25,148600.75,-3400.0]] {

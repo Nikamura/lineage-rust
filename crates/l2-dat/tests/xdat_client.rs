@@ -13,7 +13,7 @@ fn interface_file(root_var: &str) -> Option<Vec<u8>> {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the High Five client"]
 fn high_five_interface_xdat_is_consumed_exactly() {
     let bytes = interface_file("KILLER_CLIENT_DIR").expect("KILLER_CLIENT_DIR");
     let interface = xdat::read_interface(&bytes).unwrap();
@@ -58,7 +58,7 @@ fn high_five_interface_xdat_is_consumed_exactly() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the High Five client"]
 fn high_five_dump_of_known_windows() {
     let bytes = interface_file("KILLER_CLIENT_DIR").expect("KILLER_CLIENT_DIR");
     let interface = xdat::read_interface(&bytes).unwrap();
@@ -69,7 +69,7 @@ fn high_five_dump_of_known_windows() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs KILLER_INTERLUDE_DIR, an Interlude client whose Interface.xdat has 172 windows; the 2007 client has 140"]
 fn interlude_interface_xdat_header_decrypts() {
     let Some(bytes) = interface_file("KILLER_INTERLUDE_DIR") else { return };
     assert!(bytes.len() > 1_000_000);
@@ -77,7 +77,7 @@ fn interlude_interface_xdat_header_decrypts() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the High Five client"]
 fn high_five_dump_of_lobby_windows() {
     let bytes = interface_file("KILLER_CLIENT_DIR").expect("KILLER_CLIENT_DIR");
     let interface = xdat::read_interface(&bytes).unwrap();
@@ -89,7 +89,7 @@ fn high_five_dump_of_lobby_windows() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the High Five client"]
 fn high_five_window_states_table() {
     let bytes = interface_file("KILLER_CLIENT_DIR").expect("KILLER_CLIENT_DIR");
     let interface = xdat::read_interface(&bytes).unwrap();
@@ -118,7 +118,7 @@ fn high_five_dump_of_named_windows() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the High Five client"]
 fn high_five_root_window_anchor_targets() {
     let bytes = interface_file("KILLER_CLIENT_DIR").expect("KILLER_CLIENT_DIR");
     let interface = xdat::read_interface(&bytes).unwrap();
@@ -136,7 +136,7 @@ fn high_five_root_window_anchor_targets() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the High Five client"]
 fn high_five_dump_of_layouts() {
     let bytes = interface_file("KILLER_CLIENT_DIR").expect("KILLER_CLIENT_DIR");
     let interface = xdat::read_interface(&bytes).unwrap();
@@ -149,7 +149,7 @@ fn high_five_dump_of_layouts() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the High Five client"]
 fn high_five_dump_of_shortcut_keys() {
     let bytes = interface_file("KILLER_CLIENT_DIR").expect("KILLER_CLIENT_DIR");
     let interface = xdat::read_interface(&bytes).unwrap();
@@ -162,7 +162,7 @@ fn high_five_dump_of_shortcut_keys() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the High Five client"]
 fn high_five_item_window_props() {
     let bytes = interface_file("KILLER_CLIENT_DIR").expect("KILLER_CLIENT_DIR");
     let interface = xdat::read_interface(&bytes).unwrap();

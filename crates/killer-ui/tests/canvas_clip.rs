@@ -8,7 +8,7 @@ fn state(values: &[u32]) -> CanvasClip {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the reference script scripts/canvas_clip_reference.py, which is not in this repository"]
 fn canvas_clip_matches_native_bit_copies_conversion_and_repeated_state() {
     let edges = [0, 0x80000000, 0x7fffffff, 0xffffffff, 16777217, 0x7f800000, 0x7fc12345, 0x7f812345];
     let mut cases = Vec::new();

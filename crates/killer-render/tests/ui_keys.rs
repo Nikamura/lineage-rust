@@ -91,7 +91,7 @@ fn inventory_view(client: &mut Client, strings: &HashMap<u32, String>) -> Invent
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the C4 client: reads its tables in C4's layout"]
 fn captures_the_inventory_with_real_icons() {
     let Some(root) = std::env::var_os("KILLER_CLIENT_DIR").map(PathBuf::from) else { return };
     let mut client = Client::open(&root).unwrap();

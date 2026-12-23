@@ -101,7 +101,7 @@ fn skill_icon(client: &mut Client, id: u32, level: u32) -> String {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the C4 client: Interlude names two skill icons that its files don't include"]
 fn every_skillgrp_icon_exists_in_the_client_textures() {
     let Some(mut client) = client() else { return };
     let skills = skillgrp::read(&client.read_system_file("skillgrp.dat").unwrap()).unwrap();

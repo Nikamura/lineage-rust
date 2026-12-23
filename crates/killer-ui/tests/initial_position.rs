@@ -12,7 +12,7 @@ impl InitialPositionBackend for Backend {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the reference script scripts/initial_position_reference.py, which is not in this repository"]
 fn restore_initial_position_10036750_matches_all_defined_modes() {
     let mut cases = Vec::new();
     for horizontal_mode in [0, 1, 2, 5] {

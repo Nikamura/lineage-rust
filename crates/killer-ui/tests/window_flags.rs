@@ -5,7 +5,7 @@ use std::io::Write;
 use std::process::{Command, Stdio};
 
 #[test]
-#[ignore]
+#[ignore = "needs the reference script scripts/window_flags_reference.py, which is not in this repository"]
 fn every_installed_window_uses_original_base_flag_accessors() {
     let mut ids: Vec<_> = (0..84).map(WindowId).collect();
     ids.extend([WindowId::SYSTEM_MSG, WindowId::RADAR, WindowId::ZONE_TITLE, WindowId::RESTART_MENU, WindowId::OPTION, WindowId::SYSTEM_MENU]);

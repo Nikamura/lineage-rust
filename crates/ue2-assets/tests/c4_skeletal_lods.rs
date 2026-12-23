@@ -3,7 +3,7 @@ use ue2_assets::{Error, read_skeletal_mesh, read_skeletal_mesh_lod};
 use ue2_package::Package;
 
 #[test]
-#[ignore]
+#[ignore = "needs the C4 client: checks its mesh counts"]
 fn serialize_105a8550_preserves_lod_settings_across_all_core_c4_meshes() {
     let root = PathBuf::from(std::env::var_os("KILLER_CLIENT_DIR").expect("KILLER_CLIENT_DIR"));
     let mut total = 0;

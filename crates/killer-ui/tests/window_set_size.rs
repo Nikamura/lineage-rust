@@ -52,7 +52,7 @@ impl SetWindowSizeBackend for Backend {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the reference script scripts/window_set_size_reference.py, which is not in this repository"]
 fn set_window_size_matches_native_state_and_callback_order() {
     let mut cases = Vec::new();
     for h in [u32::MAX, 0, 1, 2, 3, 4, 5, 6] {

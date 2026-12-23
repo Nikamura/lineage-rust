@@ -53,7 +53,7 @@ fn check_state(light: &PawnLight, native: &[u32], label: &str) {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the reference script scripts/pawn_light_reference.py, which is not in this repository"]
 fn fnpawnlight_init_update_intensity_position_direction_match_engine_dll() {
     let root = PathBuf::from(std::env::var_os("KILLER_CLIENT_DIR").expect("KILLER_CLIENT_DIR"));
     let script = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../scripts/pawn_light_reference.py");

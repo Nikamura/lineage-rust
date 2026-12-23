@@ -2,7 +2,7 @@ use std::io::Write;
 use std::process::{Command, Stdio};
 
 #[test]
-#[ignore]
+#[ignore = "needs KILLER_ORACLE_PYTHON and the reference script scripts/skeletal_tangent_reference.py, which is not in this repository"]
 fn render_1069a860_host_tangent_agrees_on_camera_samples() {
     let mut inputs: Vec<f32> = (0..=7200).map(|index| index as f32 / 20.0).collect();
     for center in [50.0f32, 60.0, 90.0, 180.0] {

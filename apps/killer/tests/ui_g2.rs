@@ -100,7 +100,7 @@ fn captures_the_pledge_page_by_rights_and_residence() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the C4 client: Interlude has no ch4_worldmap textures"]
 fn captures_the_minimap_centred_on_giran() {
     let Some((mut client, font, strings)) = open() else { return };
     let (w, h) = MINIMAP_SIZE;
@@ -126,7 +126,7 @@ fn captures_the_minimap_centred_on_giran() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the C4 client: reads its tables in C4's layout"]
 fn captures_the_pledge_and_quest_pages() {
     let Some((mut client, font, strings)) = open() else { return };
     let (w, h) = MAIN_SIZE;
@@ -171,7 +171,7 @@ fn captures_the_pledge_and_quest_pages() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the C4 client: Interlude's tooltip background is as black as the empty picture"]
 fn captures_the_expanded_target_and_a_tooltip() {
     let Some((mut client, font, strings)) = open() else { return };
     let (w, _) = TARGET_SIZE;

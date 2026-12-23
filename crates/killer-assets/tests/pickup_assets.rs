@@ -2,7 +2,7 @@ use killer_assets::{client::Client, pickup::{self, Shape}};
 use std::{collections::HashSet, path::PathBuf};
 
 #[test]
-#[ignore]
+#[ignore = "needs the C4 client: Interlude's files lack some of the drop meshes they name"]
 fn every_item_drop_loads_original_mesh_slots_or_reports_unavailable_client_data() {
     let root = PathBuf::from(std::env::var_os("KILLER_CLIENT_DIR").expect("KILLER_CLIENT_DIR"));
     let mut client = Client::open(&root).unwrap();

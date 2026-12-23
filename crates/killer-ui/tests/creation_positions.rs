@@ -11,7 +11,7 @@ impl InitialPositionBackend for DisabledBackend {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the reference script scripts/creation_positions_reference.py, which is not in this repository"]
 fn creation_positions_and_descriptors_match_original_calls_and_set_window_size() {
     let edges = [i32::MIN, -16_777_217, -503, -1, 0, 1, 301, 501, 503, 504, 505, 933, 1558, 16_777_217, i32::MAX];
     let mut cases = Vec::new();

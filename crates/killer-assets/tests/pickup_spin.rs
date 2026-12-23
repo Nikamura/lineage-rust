@@ -3,7 +3,7 @@ use serde_json::{Value,json};
 use std::{io::Write,path::PathBuf,process::{Command,Stdio}};
 
 #[test]
-#[ignore]
+#[ignore = "needs the reference script scripts/pickup_spin_reference.py, which is not in this repository"]
 fn pickup_rotation_and_completion_match_native_tick() {
     let mut cases = Vec::new();
     for rotation in [[0;3],[-19000,131072,32768],[65535,4000,-16384]] {

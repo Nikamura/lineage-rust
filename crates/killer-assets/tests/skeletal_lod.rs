@@ -99,7 +99,7 @@ fn render_1069a520_rejects_invalid_adapter_state() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs KILLER_ORACLE_PYTHON and the reference script scripts/skeletal_lod_reference.py, which is not in this repository"]
 fn render_1069a520_lod_selection_matches_original_instructions() {
     let mut cases = Vec::new();
     let mut expected = Vec::new();

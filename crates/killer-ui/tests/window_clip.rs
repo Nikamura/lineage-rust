@@ -12,7 +12,7 @@ fn bits(r: PositioningRect) -> [u32; 4] {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the reference script scripts/window_clip_reference.py, which is not in this repository"]
 fn clipping_matches_original_geometry_offsets_output_and_hide() {
     let mut cases = Vec::new();
     for chain in 0..4 {

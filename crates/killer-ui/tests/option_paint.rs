@@ -31,7 +31,7 @@ impl OptionPaintBackend for Backend {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the reference script scripts/option_paint_reference.py, which is not in this repository"]
 fn option_paint_matches_original_guards_reloads_geometry_and_device_lifecycle() {
     let edges = [0, 1, 0x80000000, 0x7f800000, 0xff800000, 0x7fc12345, 0x7f812345, 0x4f000000, 0xcf000000, 256.0f32.to_bits(), 480.0f32.to_bits(), 48.5f32.to_bits()];
     let mut cases = Vec::new();

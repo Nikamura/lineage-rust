@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use ue2_assets::{find, object_properties};
 
 #[test]
-#[ignore]
+#[ignore = "needs the C4 client: checks what was counted in its 143 map tiles"]
 fn l2_game_event_of_every_actor_of_the_143_tiles() {
     let root = PathBuf::from(std::env::var_os("KILLER_CLIENT_DIR").expect("KILLER_CLIENT_DIR obrigatório"));
     let mut client = Client::open(&root).unwrap();

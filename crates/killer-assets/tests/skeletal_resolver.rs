@@ -138,7 +138,7 @@ fn second_getter_result_is_authoritative_and_negative_texture_index_is_rejected(
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs KILLER_ORACLE_PYTHON and the reference script scripts/skeletal_material_reference.py, which is not in this repository"]
 fn get_material_106799d0_and_slot118_1067ec80_match_native_result_writes_and_calls() {
     let arrays = [
         vec![],
@@ -224,7 +224,7 @@ fn get_material_106799d0_and_slot118_1067ec80_match_native_result_writes_and_cal
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs KILLER_ORACLE_PYTHON and the reference script scripts/skeletal_material_reference.py, which is not in this repository"]
 fn attached_weapon_texture_10676300_matches_all_slots_and_fallbacks() {
     let mut cases = Vec::new();
     let mut expected = Vec::new();

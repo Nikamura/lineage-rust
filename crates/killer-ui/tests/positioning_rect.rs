@@ -32,7 +32,7 @@ fn rect(row: [i64; 4]) -> PositioningRect {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the reference script scripts/positioning_rect_reference.py, which is not in this repository"]
 fn positioning_10036890_matches_original_pc53_bounds_and_owners() {
     let default = row(100, 100, 20.0_f32.to_bits(), 20.0_f32.to_bits());
     let mut cases = Vec::new();

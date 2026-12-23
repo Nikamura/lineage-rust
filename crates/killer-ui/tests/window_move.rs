@@ -56,13 +56,13 @@ impl RelativePositionBackend for Backend {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the reference script scripts/window_move_reference.py, which is not in this repository"]
 fn movement_100351c0_matches_original() {
     compare(false);
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the reference script scripts/window_move_reference.py, which is not in this repository"]
 fn relative_position_10035e30_matches_original_composed_moves() {
     compare(true);
 }

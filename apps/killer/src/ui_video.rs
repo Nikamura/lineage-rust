@@ -736,7 +736,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore]
+    #[ignore = "needs a client whose option.ini has the water effect off, as in C4"]
     fn video_apply_without_changes_rewrites_the_same_values_from_the_client_files() {
         use killer_ui::option_video_apply::{ConfigValue, VideoApplyBackend};
         struct Recorder { edits: Vec<(String, String, ConfigValue)>, resolution: Vec<ResolutionRequest>, textures: bool, params: ResolutionParams }

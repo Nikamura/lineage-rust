@@ -194,7 +194,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore]
+    #[ignore = "on Linux, needs a client with file names in C4's upper and lower case (Nikamura/l2c6-cn#88)"]
     fn the_real_credit_font_parses_with_absent_glyphs() {
         let Some(root) = std::env::var_os("KILLER_CLIENT_DIR") else { return };
         let bytes = std::fs::read(std::path::Path::new(&root).join("system/CreditFont.gly")).unwrap();

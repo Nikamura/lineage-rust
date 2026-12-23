@@ -43,7 +43,7 @@ fn sparse_skin_array_keeps_zeroed_gaps_without_large_allocations() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs KILLER_ORACLE_PYTHON and the reference script scripts/pawn_textures_reference.py, which is not in this repository"]
 fn set_texes_105e5fc0_matches_all_slots_resource_states_and_array_updates() {
     let mut cases = Vec::new();
     let mut expected = Vec::new();

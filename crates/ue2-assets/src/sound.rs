@@ -31,7 +31,7 @@ mod tests {
     use super::*;
 
     #[test]
-    #[ignore]
+    #[ignore = "on Linux, needs a client with file names in C4's upper and lower case (Nikamura/l2c6-cn#88)"]
     fn usound_10503b50_reads_every_sound_in_both_interface_packages() {
         let root = std::path::PathBuf::from(std::env::var("KILLER_CLIENT_DIR").unwrap());
         let mut total = 0;

@@ -4,7 +4,7 @@ use killer_assets::collision::{resources::Resources, transform, world::{View, mu
 use std::{path::PathBuf, sync::Arc};
 
 #[test]
-#[ignore]
+#[ignore = "needs the C4 client: Interlude's maps 19_11 and 20_11 name a height map that its files don't include"]
 fn physics_volumes_of_the_143_tiles_encompass_their_own_centers() {
     let root = PathBuf::from(std::env::var_os("KILLER_CLIENT_DIR").expect("KILLER_CLIENT_DIR"));
     let mut client = Client::open(&root).unwrap();
@@ -43,7 +43,7 @@ fn physics_volumes_of_the_143_tiles_encompass_their_own_centers() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the C4 client: Interlude's maps 19_11 and 20_11 name a height map that its files don't include"]
 fn immediately_stop_and_pushable_decorations_over_the_143_tiles() {
     let root = PathBuf::from(std::env::var_os("KILLER_CLIENT_DIR").expect("KILLER_CLIENT_DIR"));
     let mut client = Client::open(&root).unwrap();
@@ -93,7 +93,7 @@ fn deco_layer_instances_feed_the_grass_field() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the C4 client: Interlude's maps 19_11 and 20_11 name a height map that its files don't include"]
 fn music_volumes_of_the_143_tiles_resolve_to_their_own_music_at_the_center() {
     let root = PathBuf::from(std::env::var_os("KILLER_CLIENT_DIR").expect("KILLER_CLIENT_DIR"));
     let mut client = Client::open(&root).unwrap();

@@ -1067,7 +1067,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore]
+    #[ignore = "needs a client with skill.usk, which the 2007 Interlude client doesn't have"]
     fn the_real_client_spreads_1235_on_its_targets_and_flies_1237_for_its_0_4_seconds() {
         use std::path::PathBuf;
         let root = PathBuf::from(std::env::var_os("KILLER_CLIENT_DIR").expect("KILLER_CLIENT_DIR"));

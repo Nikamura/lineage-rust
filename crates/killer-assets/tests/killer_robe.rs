@@ -2,7 +2,7 @@ use killer_assets::{characters::load_part, client::Client, pawn::{Part, Placemen
 use std::{collections::BTreeSet, path::PathBuf};
 
 #[test]
-#[ignore]
+#[ignore = "needs the original project's own C4 client, with its custom items"]
 fn killer_robe_all_rows_resolve_meshes_and_materials() {
     let root = PathBuf::from(std::env::var_os("KILLER_CLIENT_DIR").expect("KILLER_CLIENT_DIR"));
     let path=root.join("system/Engine.u");

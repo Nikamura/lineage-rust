@@ -4,7 +4,7 @@ use killer_render::{camera::Camera, environment::Environment, headless::Headless
 use std::path::PathBuf;
 
 #[test]
-#[ignore]
+#[ignore = "needs the C4 client: Interlude has more effects with a vertex mesh, some too small for this picture"]
 fn original_vertex_effects_animate_and_reach_gpu() {
     let root = PathBuf::from(std::env::var_os("KILLER_CLIENT_DIR").expect("KILLER_CLIENT_DIR"));
     let mut client = Client::open(&root).unwrap();

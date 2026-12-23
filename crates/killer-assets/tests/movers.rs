@@ -15,7 +15,7 @@ fn name_to_array_10135250_preserves_legacy_movement_tags() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the reference script scripts/mover_reference.py, which is not in this repository"]
 fn phys_l2_movement_10603bf0_matches_original_x86_including_random_cycles() {
     use serde_json::{Value, json};
     use std::{
@@ -78,7 +78,7 @@ fn phys_l2_movement_10603bf0_matches_original_x86_including_random_cycles() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the C4 client: checks what was counted in its 143 map tiles"]
 fn phys_l2_movement_and_mover_parity_across_all_143_tiles() {
     let mut client = Client::open(&PathBuf::from(std::env::var_os("KILLER_CLIENT_DIR").expect("cliente"))).unwrap();
     let options = ClientOptions::load(&mut client).unwrap();

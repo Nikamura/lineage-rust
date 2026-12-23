@@ -4,7 +4,7 @@ use std::{io::Write, path::PathBuf, process::{Command, Stdio}};
 use ue2_level::Coords;
 
 #[test]
-#[ignore]
+#[ignore = "needs the reference script scripts/terrain_visit_reference.py, which is not in this repository"]
 fn terrain_grid_visit_matches_native_order_and_contact_stop() {
     let coords = [[0.0;3],[1.0,0.0,0.0],[0.0,1.0,0.0],[0.0,0.0,1.0]];
     let mut cases = Vec::new();

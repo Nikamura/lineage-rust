@@ -3,7 +3,7 @@ use serde_json::{Value, json};
 use std::{io::Write, path::PathBuf, process::{Command, Stdio}};
 
 #[test]
-#[ignore]
+#[ignore = "needs the reference script scripts/terrain_quad_reference.py, which is not in this repository"]
 fn terrain_quad_matches_original_for_diagonals_holes_inversion_and_extents() {
     let mut cases = Vec::new();
     for heights in [[0.0;4],[0.0,10.0,25.0,-20.0]] {

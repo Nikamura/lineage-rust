@@ -4,7 +4,7 @@ use serde_json::{Value,json};
 use std::{io::Write,path::PathBuf,process::{Command,Stdio}};
 
 #[test]
-#[ignore]
+#[ignore = "needs the reference script scripts/pickup_plan_reference.py, which is not in this repository"]
 fn every_drop_plan_branch_matches_original_spawn_and_mover_configuration() {
     let mut cases = Vec::new();
     for style in 0..=5 {

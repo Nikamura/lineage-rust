@@ -204,7 +204,7 @@ fn d3d_blend(blend: BlendFactor) -> u32 {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs KILLER_ORACLE_PYTHON and the reference script scripts/l2_color_stage_reference.py, which is not in this repository"]
 fn translated_catalog_passes_match_original_10009b0e_1000a0f9() {
     let mut input = String::new();
     let mut expected = Vec::new();

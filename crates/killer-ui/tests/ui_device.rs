@@ -3,7 +3,7 @@ use std::io::Write;
 use std::process::{Command, Stdio};
 
 #[test]
-#[ignore]
+#[ignore = "needs the reference script scripts/ui_device_reference.py, which is not in this repository"]
 fn texture_device_wrappers_match_original_arguments_alpha_and_bounds() {
     let mut cases = Vec::new();
     for kind in 0..2 {

@@ -4,7 +4,7 @@ use std::{io::Write, path::PathBuf, process::{Command, Stdio}};
 use ue2_level::{BspNode, BspTree, BspRender};
 
 #[test]
-#[ignore]
+#[ignore = "needs the reference script scripts/model_collision_reference.py, which is not in this repository"]
 fn model_box_check_matches_native_solid_leaf_hulls() {
     let planes = [[0.0,0.0,1.0,0.0], [0.0,0.0,-1.0,100.0], [1.0,0.0,0.0,10.0], [-1.0,0.0,0.0,10.0], [0.0,1.0,0.0,10.0], [0.0,-1.0,0.0,10.0]];
     let tree = BspTree { nodes: planes.into_iter().enumerate().map(|(i,plane)| BspNode { plane, front:-1, back:if i==5 {-1} else {i as i32+1}, flags:0,vertices:3, coplanar:-1,collision_bound:0,render_bound:-1,surface:0,zone_front:0,zone_back:0,leaf_front:-1,leaf_back:-1 }).collect() };

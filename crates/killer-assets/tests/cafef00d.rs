@@ -10,7 +10,7 @@ fn root() -> PathBuf {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the original project's own C4 client, with its custom items"]
 fn decoded_packages_have_consistent_tables_and_contiguous_exports() {
     for (name, relative) in PACKAGES {
         let path = root().join(relative);
@@ -36,7 +36,7 @@ fn decoded_packages_have_consistent_tables_and_contiguous_exports() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the original project's own C4 client, with its custom items"]
 fn decoded_meshes_and_textures_load_through_the_client() {
     let mut client = Client::open(&root()).unwrap();
     let mut meshes = 0;

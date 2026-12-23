@@ -125,7 +125,7 @@ fn c4_fighter_through_the_catalog() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs a C4 client with the texture c5MDwarf.MDwarf_m004_t1005_u"]
 fn c5_armor_final_blends_write_z_and_add_an_env_map_specular() {
     use l2_catalog::{AlphaOp, BlendFactor, ColorOp, CoordSource, FogMode};
     let Some(client) = client_dir() else { return };

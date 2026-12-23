@@ -4,7 +4,7 @@ use killer_ui::window::Rect;
 use std::process::Command;
 
 #[test]
-#[ignore]
+#[ignore = "needs the reference script scripts/html_form_paint_reference.py, which is not in this repository"]
 fn html_edit_10049890_and_multiedit_10048090_backgrounds_match_native_calls() {
     let client = std::env::var("KILLER_CLIENT_DIR").unwrap();
     let output = Command::new(std::env::var("KILLER_ORACLE_PYTHON").unwrap_or_else(|_| "python3".into()))

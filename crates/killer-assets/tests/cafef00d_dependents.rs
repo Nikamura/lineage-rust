@@ -78,7 +78,7 @@ fn items_meshes_and_icons_that_depend_on_the_cafef00d_packages_are_listed_and_sk
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the original project's own C4 client, with its custom items"]
 fn item_icons_of_the_decoded_cafef00d_packages_resolve_to_loadable_textures() {
     let root = PathBuf::from(std::env::var_os("KILLER_CLIENT_DIR").expect("KILLER_CLIENT_DIR"));
     let mut client = Client::open(&root).unwrap();

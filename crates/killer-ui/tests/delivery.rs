@@ -3,7 +3,7 @@ use killer_ui::window::Rect;
 use std::process::Command;
 
 #[test]
-#[ignore]
+#[ignore = "needs the reference script scripts/delivery_layout_reference.py, which is not in this repository"]
 fn delivery_layout_and_background_match_executed_c4_oncreate_and_onpaint() {
     let output = Command::new(std::env::var("KILLER_ORACLE_PYTHON").unwrap_or_else(|_| "python3".into()))
         .arg(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/delivery_layout_reference.py"))

@@ -27,7 +27,7 @@ impl TabRestoreBackend for Backend {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the reference script scripts/tab_restore_reference.py, which is not in this repository"]
 fn restore_detached_1002d980_matches_original_buttons_pages_and_notifications() {
     let mut cases = Vec::new();
     for count in 0..=5 {

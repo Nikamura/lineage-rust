@@ -38,7 +38,7 @@ fn walk(window: &str, controls: &[Control], client: &mut Client, counts: &mut BT
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the High Five client"]
 fn high_five_texture_values_against_real_sizes() {
     let root = PathBuf::from(std::env::var_os("KILLER_CLIENT_DIR").expect("KILLER_CLIENT_DIR"));
     let mut client = Client::open(&root).unwrap();
