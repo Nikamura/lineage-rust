@@ -781,6 +781,21 @@ pub fn read_ex_party_room_member(body: &[u8]) -> Result<c4::PartyRoomMember> {
     Ok(c4::PartyRoomMember { header, entries })
 }
 
+/// Interlude starts with the owner and their adena; C4 has the owner's MP there.
+pub fn read_recipe_shop_manage_list(body: &[u8]) -> Result<c4::RecipeShopManageList> {
+    let mut list = c4::read_recipe_shop_manage_list(body)?;
+    list.common = list.max_mp != 0;
+    (list.mp, list.max_mp) = (0, 0);
+    Ok(list)
+}
+
+/// C4 repeats the price at the end. Interlude doesn't, and the server takes it from the shop.
+pub fn read_recipe_shop_item_info(body: &[u8]) -> Result<c4::RecipeShopItemInfo> {
+    let mut body = body.to_vec();
+    body.extend([0; 4]);
+    c4::read_recipe_shop_item_info(&body)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -833,6 +848,23 @@ mod tests {
             let read: Vec<_> = room.entries.iter().map(|e| (e.id, e.name.as_str(), e.values)).collect();
             assert_eq!(read, [(11, "Anna", [2, 60, 5, 1]), (12, "Boris", [14, 60, 5, 0])]);
         }
+    }
+
+    #[test]
+    fn a_workshop_says_its_kind_and_shows_a_recipe_to_the_customer() {
+        let ints = |opcode: u8, values: &[i32]| {
+            let mut w = Writer::new();
+            w.write_c(opcode);
+            values.iter().for_each(|value| w.write_d(*value));
+            w.into_bytes()
+        };
+        for kind in [0, 1] {
+            let shop = read_recipe_shop_manage_list(&ints(0xd8, &[268435461, 100000, kind, 1, 1, 1, 1, 1, 0, 500])).unwrap();
+            assert_eq!((shop.common, shop.recipes, shop.items[0].cost), (kind == 1, vec![(1, 1)], 500));
+        }
+        let info = read_recipe_shop_item_info(&ints(0xda, &[268435461, 1, 900, 1018, -1])).unwrap();
+        assert_eq!((info.manufacturer_id, info.recipe_id, info.mp, info.max_mp, info.status), (268435461, 1, 900, 1018, -1));
+        assert!(read_recipe_shop_item_info(&ints(0xda, &[268435461, 1, 900, 1018])).is_err());
     }
 
     #[test]

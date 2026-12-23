@@ -363,6 +363,8 @@ impl Session {
             l2_net::game::packets::OP_SKILL_LIST if in_world => world(il::read_skill_list(body).map(WorldEvent::SkillList)),
             l2_net::game::packets::OP_SHORT_CUT_INIT if in_world => world(il::read_short_cut_init(body).map(WorldEvent::ShortCutInit)),
             l2_net::game::packets::OP_MULTI_SELL_LIST if in_world => world(il::read_multi_sell_list(body).map(WorldEvent::MultiSellList)),
+            OP_RECIPE_SHOP_MANAGE_LIST if in_world => world(il::read_recipe_shop_manage_list(body).map(WorldEvent::RecipeShopManageList)),
+            OP_RECIPE_SHOP_ITEM_INFO if in_world => world(il::read_recipe_shop_item_info(body).map(WorldEvent::RecipeShopItemInfo)),
             OP_WAREHOUSE_DEPOSIT_LIST if in_world => world(il::read_warehouse_list(body).map(WorldEvent::WarehouseDepositList)),
             OP_WAREHOUSE_WITHDRAW_LIST if in_world => world(il::read_warehouse_list(body).map(WorldEvent::WarehouseWithdrawList)),
             OP_PLEDGE_SHOW_MEMBER_LIST_ALL if in_world => {
