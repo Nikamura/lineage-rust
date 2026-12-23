@@ -11,7 +11,7 @@ fn system_file(root_var: &str, name: &str) -> Option<Vec<u8>> {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the High Five client"]
 fn every_high_five_skill_has_an_icon_type_inside_the_active_or_passive_group_ranges() {
     let Some(bytes) = system_file("KILLER_CLIENT_DIR", "skillgrp.dat") else { return };
     let skills = l2_dat::skillgrp::read_as(&bytes, l2_dat::Chronicle::HighFive).unwrap();

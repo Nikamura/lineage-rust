@@ -193,7 +193,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore]
+    #[ignore = "needs the reference script scripts/ogg_sync_reference.py, which is not in this repository"]
     fn pageseek_10001c60_matches_original_crc_recovery_and_every_truncation() {
         use std::io::Write;
         use std::process::{Command, Stdio};

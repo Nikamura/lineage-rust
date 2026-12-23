@@ -284,7 +284,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore]
+    #[ignore = "needs the reference script scripts/train_reference.py, which is not in this repository"]
     fn trainer_matches_c4_selection_and_acquire_requests() {
         let output = std::process::Command::new(std::env::var("KILLER_ORACLE_PYTHON").unwrap_or_else(|_| "python3".into()))
             .arg(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/train_reference.py"))

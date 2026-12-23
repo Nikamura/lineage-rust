@@ -13,7 +13,7 @@ fn tiles() -> Vec<String> {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the C4 client: checks what was counted in its 143 map tiles"]
 fn every_tile_terrain_has_all_its_sectors_maps_and_native_data() {
     let Some(mut client) = test_client() else { return };
     let (mut tiles_checked, mut sectors, mut worst_xy, mut worst_z) = (0, 0usize, 0.0f32, 0.0f32);
@@ -59,7 +59,7 @@ fn every_tile_terrain_has_all_its_sectors_maps_and_native_data() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the C4 client: checks what is in its map of Giran"]
 fn giran_sector_5_intensity_means_match_the_census() {
     let Some(mut client) = test_client() else { return };
     let loaded = client.load_level("22_22").unwrap();

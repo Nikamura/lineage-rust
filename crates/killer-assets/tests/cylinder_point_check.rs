@@ -3,7 +3,7 @@ use serde_json::{Value, json};
 use std::{io::Write, path::PathBuf, process::{Command, Stdio}};
 
 #[test]
-#[ignore]
+#[ignore = "needs the reference script scripts/static_point_reference.py, which is not in this repository"]
 fn cylinder_point_check_matches_native_uprimitive_pointcheck() {
     let mut cases = Vec::new();
     for center in [[0.0_f32,0.0,0.0],[137.5,-42.25,311.0]] {

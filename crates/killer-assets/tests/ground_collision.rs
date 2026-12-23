@@ -133,7 +133,7 @@ impl Drop for NativeBsp {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the reference scripts scripts/bsp_level_reference.py, scripts/collision_transform_reference.py, scripts/static_mesh_level_reference.py and scripts/terrain_level_reference.py, which are not in this repository"]
 fn giran_level_bsp_box_check_matches_native_model_line_check() {
     let root = PathBuf::from(std::env::var_os("KILLER_CLIENT_DIR").expect("KILLER_CLIENT_DIR"));
     let mut client = Client::open(&root).unwrap();
@@ -202,7 +202,7 @@ fn level_floor_queries(tile: &str, level: &ue2_level::Level) -> Vec<([f32;3],[f3
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the reference scripts scripts/bsp_level_reference.py, scripts/collision_transform_reference.py, scripts/static_mesh_level_reference.py and scripts/terrain_level_reference.py, which are not in this repository"]
 fn all_143_tiles_level_bsp_box_check_matches_native_model_line_check() {
     let root = PathBuf::from(std::env::var_os("KILLER_CLIENT_DIR").expect("KILLER_CLIENT_DIR"));
     let mut client = Client::open(&root).unwrap();
@@ -227,7 +227,7 @@ fn all_143_tiles_level_bsp_box_check_matches_native_model_line_check() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the C4 client: checks what was counted in its 143 map tiles"]
 fn all_143_tiles_preserve_original_terrain_zone_membership() {
     let root = PathBuf::from(std::env::var_os("KILLER_CLIENT_DIR").expect("KILLER_CLIENT_DIR"));
     let mut client = Client::open(&root).unwrap();
@@ -288,7 +288,7 @@ fn giran_actor_collision_defaults_and_overrides_come_from_original_classes() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the C4 client: checks what was counted in its 143 map tiles"]
 fn all_tiles_collision_flags_preserve_class_defaults_and_instance_overrides() {
     let root = PathBuf::from(std::env::var_os("KILLER_CLIENT_DIR").expect("KILLER_CLIENT_DIR"));
     let mut client = Client::open(&root).unwrap();
@@ -345,7 +345,7 @@ fn giran_collision_meshes_and_simple_models_are_read_without_visual_buffers() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the C4 client: checks what is in its map of Giran"]
 fn giran_preserves_all_mesh_references_and_geometry_difference_is_minimum_frame_decoration() {
     let root = PathBuf::from(std::env::var_os("KILLER_CLIENT_DIR").expect("KILLER_CLIENT_DIR"));
     let mut client = Client::open(&root).unwrap();
@@ -404,7 +404,7 @@ impl Drop for NativeTerrain {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the reference scripts scripts/bsp_level_reference.py, scripts/collision_transform_reference.py, scripts/static_mesh_level_reference.py and scripts/terrain_level_reference.py, which are not in this repository"]
 fn all_143_tiles_terrain_collision_matches_native_vertices_visit_and_quads() {
     use killer_assets::collision::terrain::{Quad,QuadTrace,Vertices,transform_point_by};
     use killer_assets::scene::terrain::{edge_turned,quad_visible};
@@ -512,7 +512,7 @@ fn all_143_tiles_terrain_collision_matches_native_vertices_visit_and_quads() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the C4 client: Interlude's maps 19_11 and 20_11 name a height map that its files don't include"]
 fn all_143_tiles_build_collision_with_original_primitives() {
     use killer_assets::collision::resources::{Resources,Primitive};
     let root = PathBuf::from(std::env::var_os("KILLER_CLIENT_DIR").expect("KILLER_CLIENT_DIR"));
@@ -551,7 +551,7 @@ fn all_143_tiles_build_collision_with_original_primitives() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the C4 client: Interlude's maps 19_11 and 20_11 name a height map that its files don't include"]
 fn all_143_tiles_actor_matrices_match_native_local_and_world() {
     use killer_assets::collision::{resources::{Resources,Primitive},transform};
     use serde_json::{Value,json};
@@ -635,7 +635,7 @@ impl Drop for NativeMesh {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the reference scripts scripts/bsp_level_reference.py, scripts/collision_transform_reference.py, scripts/static_mesh_level_reference.py and scripts/terrain_level_reference.py, which are not in this repository"]
 fn all_143_tiles_static_mesh_line_check_matches_native_wrapper() {
     use killer_assets::collision::{resources::{Resources,Primitive},static_mesh::Mesh,transform};
     use serde_json::json;
@@ -722,7 +722,7 @@ fn all_143_tiles_static_mesh_line_check_matches_native_wrapper() {
 
 
 #[test]
-#[ignore]
+#[ignore = "needs the reference scripts scripts/bsp_level_reference.py, scripts/collision_transform_reference.py, scripts/static_mesh_level_reference.py and scripts/terrain_level_reference.py, which are not in this repository"]
 fn all_143_tiles_blocking_volumes_match_native_model_line_check_with_owner() {
     use killer_assets::collision::{resources::{Resources,Primitive},transform};
     use serde_json::json;

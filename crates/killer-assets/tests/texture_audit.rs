@@ -119,7 +119,7 @@ const MATERIAL_CLASSES: [&str; 18] = [
 const UNTEXTURED_CLASSES: [&str; 3] = ["VertexColor", "ConstantColor", "FadeColor"];
 
 #[test]
-#[ignore]
+#[ignore = "needs the C4 client: counts the broken references in its own files"]
 fn every_texture_and_material_object_of_every_package_resolves() {
     let Some(mut client) = client() else { return };
     let paths: Vec<PathBuf> = client.catalog().source_paths().map(|p| p.to_owned()).collect();
@@ -182,7 +182,7 @@ fn every_texture_and_material_object_of_every_package_resolves() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the C4 client: counts the broken references in its own files"]
 fn every_texture_of_every_tile_scene_resolves() {
     use killer_assets::options::ClientOptions;
     use killer_assets::scene::build_scene_with;

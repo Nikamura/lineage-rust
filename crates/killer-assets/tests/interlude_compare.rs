@@ -7,7 +7,7 @@ fn dir(var: &str) -> PathBuf {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs KILLER_INTERLUDE_DIR and, in KILLER_C4_DIR, the C4 client"]
 fn item_ids_of_the_c4_server_client_against_the_interlude_client() {
     let mut c4 = Client::open(&dir("KILLER_C4_DIR")).unwrap();
     let mut il = Client::open(&dir("KILLER_INTERLUDE_DIR")).unwrap();

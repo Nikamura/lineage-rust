@@ -19,7 +19,7 @@ fn rotation(index: usize) -> [i32; 3] {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the reference script scripts/ribbon_point_reference.py, which is not in this repository"]
 fn get_new_ribbon_point_10655150_matches_native_for_every_branch() {
     let root = PathBuf::from(std::env::var_os("KILLER_CLIENT_DIR").expect("KILLER_CLIENT_DIR"));
     let script = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../scripts/ribbon_point_reference.py");

@@ -73,7 +73,7 @@ mod tests {
     use super::*;
 
     #[test]
-    #[ignore]
+    #[ignore = "needs the reference script scripts/pickup_audio_reference.py, which is not in this repository"]
     fn listener_and_priority_match_original_alaudio() {
         use std::{io::Write,process::{Command,Stdio}};
         use serde_json::{json,Value};
@@ -120,7 +120,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore]
+    #[ignore = "on Linux, needs a client with file names in C4's upper and lower case (Nikamura/l2c6-cn#88)"]
     fn pickup_voices_share_channel_limit_follow_actor_and_release_on_world_exit() {
         use super::super::{AudioDevice,AudioFrame,AudioVolumes,SourceIdentity,state::{InitConfig,SourceGain}};
         let root = std::path::PathBuf::from(std::env::var_os("KILLER_CLIENT_DIR").expect("KILLER_CLIENT_DIR"));
@@ -155,7 +155,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore]
+    #[ignore = "on Linux, needs a client with file names in C4's upper and lower case (Nikamura/l2c6-cn#88)"]
     fn original_pickup_sound_uses_openal_position_gain_and_shared_pcm() {
         let root = std::path::PathBuf::from(std::env::var_os("KILLER_CLIENT_DIR").expect("KILLER_CLIENT_DIR"));
         let mut client = killer_assets::client::Client::open(&root).unwrap();

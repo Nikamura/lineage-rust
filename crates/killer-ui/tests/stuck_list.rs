@@ -12,7 +12,7 @@ impl StuckWindowGraph for Graph {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the reference script scripts/stuck_list_reference.py, which is not in this repository"]
 fn get_stuck_list_100364b0_matches_original_order_cycles_nulls_and_prefixes() {
     let mut cases = Vec::new();
     let mut seed = 123456789_u32;

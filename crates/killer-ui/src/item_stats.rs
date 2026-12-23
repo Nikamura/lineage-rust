@@ -41,7 +41,7 @@ mod tests {
     use super::*;
 
     #[test]
-    #[ignore]
+    #[ignore = "needs the reference script scripts/item_stats_oracle.py, which is not in this repository"]
     fn enchanted_attributes_match_original_x86_instructions() {
         let root = std::path::PathBuf::from(std::env::var_os("KILLER_CLIENT_DIR").expect("KILLER_CLIENT_DIR"));
         let python = std::env::var_os("KILLER_ORACLE_PYTHON").unwrap_or_else(|| "python3".into());

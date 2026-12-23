@@ -51,7 +51,7 @@ fn wettexture_postload_preserves_palette_resizes_source_and_reads_all_drops() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the reference script scripts/wettexture_reference.py, which is not in this repository"]
 fn all_original_wettextures_match_fire_dll_for_120_ticks() {
     use std::io::Write;
     use std::process::{Command, Stdio};

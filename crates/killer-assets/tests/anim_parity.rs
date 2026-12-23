@@ -111,7 +111,7 @@ fn animation_of(client: &mut Client, meshes: &[&str]) -> Option<MeshAnimation> {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the C4 client: Interlude has attack marks past the end of two animations"]
 fn every_player_sequence_the_port_can_request_exists_in_the_class_animation() {
     let Some(mut client) = test_client() else { return };
     let tables = client.tables().unwrap();
@@ -157,7 +157,7 @@ fn every_player_sequence_the_port_can_request_exists_in_the_class_animation() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the C4 client: Interlude's .int files name animations that its meshes lack"]
 fn npc_sequences_named_by_the_int_exist_in_the_npc_animations() {
     let Some(mut client) = test_client() else { return };
     let tables = client.tables().unwrap();

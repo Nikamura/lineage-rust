@@ -19,7 +19,7 @@ fn actor_color_setters_preserve_alpha_until_explicitly_cleared() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the reference scripts scripts/texture_modifier_reference.py and scripts/texture_modifier_setters_reference.py, which are not in this repository"]
 fn actor_texture_setters_104f4560_match_native_sequences() {
     let mut cases = Vec::new();
     let mut expected = Vec::new();
@@ -100,7 +100,7 @@ fn creation_failure_leaves_cache_empty_and_retry_then_reuses_the_object() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the reference scripts scripts/texture_modifier_reference.py and scripts/texture_modifier_setters_reference.py, which are not in this repository"]
 fn get_modified_texture_104ff6f0_and_clear_1063a2f0_match_native_sequences() {
     let mut cases = Vec::new();
     let mut expected = Vec::new();

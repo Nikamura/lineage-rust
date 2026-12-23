@@ -3,7 +3,7 @@ use l2_dat::{ItemKind, armorgrp, etcitemgrp, itemicons, weapongrp};
 use std::{collections::BTreeMap, path::PathBuf};
 
 #[test]
-#[ignore]
+#[ignore = "needs the C4 client: checks that client's rows"]
 fn item_index_resolves_every_id_like_the_original_set_chain() {
     let root = PathBuf::from(std::env::var_os("KILLER_CLIENT_DIR").expect("KILLER_CLIENT_DIR"));
     let mut client = Client::open(&root).unwrap();

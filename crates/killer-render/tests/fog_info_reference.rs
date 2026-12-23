@@ -41,7 +41,7 @@ fn fog(location: [f32; 3], range: [f32; 2], texture_distance: f32, times: &[f32]
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the reference script scripts/l2_fog_reference.py, which is not in this repository"]
 fn lerp_byte_truncates_like_the_original_lerp_byte() {
     let mut random = Random(7);
     let mut cases = Vec::new();
@@ -62,7 +62,7 @@ fn lerp_byte_truncates_like_the_original_lerp_byte() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the reference script scripts/l2_fog_reference.py, which is not in this repository"]
 fn distance_and_time_natives_match_the_original() {
     let mut random = Random(11);
     let mut cases = Vec::new();
@@ -107,7 +107,7 @@ fn distance_and_time_natives_match_the_original() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the reference script scripts/l2_fog_reference.py, which is not in this repository"]
 fn distance_fog_update_matches_the_original_including_the_overshoot() {
     let mut random = Random(23);
     let mut cases = Vec::new();

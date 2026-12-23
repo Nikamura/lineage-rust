@@ -3,7 +3,7 @@ use serde_json::{Value, json};
 use std::{io::Write, path::PathBuf, process::{Command, Stdio}};
 
 #[test]
-#[ignore]
+#[ignore = "needs the reference script scripts/box_check_reference.py, which is not in this repository"]
 fn box_check_matches_original_state_and_short_circuit_for_planes_and_bounds() {
     let mut cases = Vec::new();
     for x in [-5000.0, -20.0, -1.0, -0.00002, 0.0, 0.00002, 1.0, 20.0, 5000.0] {

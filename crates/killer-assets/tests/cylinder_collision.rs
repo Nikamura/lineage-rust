@@ -3,7 +3,7 @@ use serde_json::{Value,json};
 use std::{io::Write,path::PathBuf,process::{Command,Stdio}};
 
 #[test]
-#[ignore]
+#[ignore = "needs the reference script scripts/cylinder_reference.py, which is not in this repository"]
 fn cylinder_caps_sides_and_interior_match_original_primitive() {
     let mut cases = Vec::new();
     for start in [[0.0,0.0,100.0],[0.0,0.0,0.0],[2.0,3.0,0.0],[30.0,0.0,0.0],[22.0,0.0,0.0],[30.0,40.0,100.0],[-50.0,-50.0,-100.0]] {

@@ -151,7 +151,7 @@ fn same_json(a: &serde_json::Value, b: &serde_json::Value) -> bool {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the C4 client: checks what is in its map of Giran"]
 fn the_committed_oracle_inputs_are_what_the_app_builds_from_giran() {
     use killer_assets::scene::lightmap_regen::{Regeneration, slice_hour};
     use killer_assets::timeenv::TimeEnv;

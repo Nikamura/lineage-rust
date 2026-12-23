@@ -3,7 +3,7 @@ use killer_assets::collision::resources::{Primitive, Resources};
 use std::{collections::BTreeMap, path::PathBuf};
 
 #[test]
-#[ignore]
+#[ignore = "needs the C4 client: Interlude's maps 19_11 and 20_11 name a height map that its files don't include"]
 fn every_collision_primitive_of_every_tile_resolves_its_resources() {
     let root = PathBuf::from(std::env::var_os("KILLER_CLIENT_DIR").expect("KILLER_CLIENT_DIR"));
     let only = std::env::var("KILLER_TILES").ok();

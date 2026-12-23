@@ -4,7 +4,7 @@ use std::io::Write;
 use std::process::{Command, Stdio};
 
 #[test]
-#[ignore]
+#[ignore = "needs the reference script scripts/skeletal_material_reference.py, which is not in this repository"]
 fn find_base_texture_and_get_sub_skin_match_original_all_routes() {
     let mut cases = Vec::new();
     let mut expected = Vec::new();

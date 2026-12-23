@@ -3,7 +3,7 @@ use std::io::Write;
 use std::process::{Command, Stdio};
 
 #[test]
-#[ignore]
+#[ignore = "needs the reference script scripts/crt_float_reference.py, which is not in this repository"]
 fn vswprintf_10171dec_matches_the_executable_for_percent_dot_2f() {
     let mut cases: Vec<u64> = vec![
         0x7ff0000000000000, 0xfff0000000000000, 0xfff8000000000000, 0x7ff8000000000000, 0x7ffc000000000000,

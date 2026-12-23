@@ -3,7 +3,7 @@ use killer_render::particles::{EmptyWorld, ParticleSystem};
 use std::{collections::BTreeSet, path::PathBuf};
 
 #[test]
-#[ignore]
+#[ignore = "needs the C4 client: checks what was counted in its 143 map tiles"]
 fn all_143_tiles_resolve_particle_meshes_textures_and_simulate() {
     let root = PathBuf::from(std::env::var_os("KILLER_CLIENT_DIR").expect("KILLER_CLIENT_DIR obrigatório"));
     let mut client = Client::open(&root).unwrap();

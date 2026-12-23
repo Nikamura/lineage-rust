@@ -1847,7 +1847,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore]
+    #[ignore = "needs the High Five client"]
     fn status_and_target_backgrounds_resolve_from_the_real_h5_catalog() {
         let (mut client, interface) = open_real_client().expect("KILLER_CLIENT_DIR");
         let status_back = interface.window(STATUS).unwrap().part.back_tex.clone();
@@ -1872,7 +1872,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore]
+    #[ignore = "needs the High Five client"]
     fn status_bars_fill_proportionally_to_hp_mp_cp_from_the_real_h5_catalog() {
         let (mut client, interface) = open_real_client().expect("KILLER_CLIENT_DIR");
         let gauge = |bar: &str| {
@@ -1919,7 +1919,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore]
+    #[ignore = "needs the High Five client"]
     fn status_wnd_draws_hp_mp_cp_numbers_with_the_real_h5_statusnumber_strip() {
         let (mut client, interface) = open_real_client().expect("KILLER_CLIENT_DIR");
         let mut hud = H5Hud::new(interface);
@@ -1939,7 +1939,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore]
+    #[ignore = "needs the High Five client"]
     fn inventory_wnd_draws_the_backpack_grid_and_the_equipped_weapon_from_the_real_h5_catalog() {
         let (mut client, interface) = open_real_client().expect("KILLER_CLIENT_DIR");
         let item_window = interface.window(INVENTORY).unwrap().children.iter().find(|control| control.head.name == "InventoryItem").unwrap();
@@ -1999,7 +1999,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore]
+    #[ignore = "needs the High Five client"]
     fn abnormal_status_wnd_grows_its_window_with_the_buff_count_from_the_real_h5_catalog() {
         let (mut client, interface) = open_real_client().expect("KILLER_CLIENT_DIR");
         let mut hud = H5Hud::new(interface);
@@ -2020,7 +2020,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore]
+    #[ignore = "needs the High Five client"]
     fn party_wnd_draws_member_rows_and_hides_the_rest_from_the_real_h5_catalog() {
         let (mut client, interface) = open_real_client().expect("KILLER_CLIENT_DIR");
         let mut hud = H5Hud::new(interface);

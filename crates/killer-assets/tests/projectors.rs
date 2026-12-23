@@ -45,7 +45,7 @@ fn bsp_projector_materials_cover_every_clipped_receiver() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the reference script scripts/projector_reference.py, which is not in this repository"]
 fn dynamic_bsp_projector_stream_106279c0_matches_native() {
     use glam::Vec3;
     use killer_assets::scene::projectors::{bsp_fan_indices, bsp_vertex_stream, clip_bsp_polygon};
@@ -143,7 +143,7 @@ fn dynamic_bsp_projector_stream_106279c0_matches_native() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the reference script scripts/projector_reference.py, which is not in this repository"]
 fn fpoly_split_1054c690_matches_native_bsp_polygons() {
     use glam::{Vec3, Vec4};
     use killer_assets::{client::Client, scene::projectors::clip_bsp_polygon};
@@ -223,7 +223,7 @@ fn fpoly_split_1054c690_matches_native_bsp_polygons() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the reference script scripts/projector_reference.py, which is not in this repository"]
 fn projector_outcode_106cf820_matches_native_at_boundaries() {
     use glam::{Vec3, Vec4};
     let mut projection = calc_matrix(&Projector::default(), [128, 256], None);
@@ -267,7 +267,7 @@ fn projector_outcode_106cf820_matches_native_at_boundaries() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the reference script scripts/projector_reference.py, which is not in this repository"]
 fn projector_facing_cube_1000c9a0_matches_all_native_texels() {
     use killer_assets::scene::projectors::facing_cube;
     let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/projector_reference.py");
@@ -293,7 +293,7 @@ fn projector_facing_cube_1000c9a0_matches_all_native_texels() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the C4 client: Interlude's maps 19_11 and 20_11 name a height map that its files don't include"]
 fn projector_properties_across_all_143_tiles() {
     use killer_assets::client::Client;
     use std::{collections::BTreeMap, path::PathBuf};
@@ -377,7 +377,7 @@ fn projector_properties_across_all_143_tiles() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the reference script scripts/projector_reference.py, which is not in this repository"]
 fn calc_matrix_1060c540_matches_original_engine_and_core() {
     let mut cases = Vec::new();
     for rotation in [[0, 0, 0], [0, 16384, 0], [-16384, 0, 0], [1403, -3245, 6589]] {

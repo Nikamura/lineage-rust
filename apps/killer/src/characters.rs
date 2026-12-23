@@ -4221,6 +4221,10 @@ mod tests {
         let mut client = Client::open(&root).unwrap();
         let tables = client.tables().unwrap();
         let timeenv = TimeEnv::load(&mut client, 0).unwrap();
+        // C4's env.int multiplies the particles of a +16 weapon by 4.5, Interlude's by 1
+        let env = client.read_system_text("env.int").unwrap();
+        let row = env.lines().find(|line| line.starts_with("Enchant16=")).unwrap();
+        let num: f64 = row.split_once(",Num=").unwrap().1.trim_end().trim_end_matches(')').parse().unwrap();
         let mut shared = Shared::default();
         for (weapon, class) in [(80, "LineageEffect.c_u006"), (150, "LineageEffect.c_u004")] {
             let equipped = Equipped { rhand: weapon, ..Default::default() };
@@ -4229,7 +4233,7 @@ mod tests {
             assert_eq!(look_plain.appearance.weapon_effects.len(), 1);
             assert_eq!(look_plain.appearance.weapon_effects[0].class, class);
             let LoadResult::Character { effects, .. } = load_character(&mut client, &mut shared, plain, &look_plain.appearance, look_plain.draw_scale) else { panic!("carga") };
-            assert!(effects.effects.is_empty(), "EnchantEffectShow=1 exige +1");
+            assert!(effects.effects.is_empty(), "EnchantEffectShow exige um encanto");
             let key = AppearanceKey::Player { race: 0, class_id: 0, sex: 0, face: 0, hair_style: 0, hair_color: 0, equipped, enchant_effect: 16, hero: false, mounted: 0 };
             let look = look(key, &tables).unwrap();
             let LoadResult::Character { parts, animation, draw_scale, weapon_type, mut bank, effects: load, .. } = load_character(&mut client, &mut shared, key, &look.appearance, look.draw_scale) else { panic!("carga") };
@@ -4238,7 +4242,7 @@ mod tests {
             let base = client.emitter_class(class).unwrap();
             for (sprite, loaded) in base.sprites.iter().zip(&effects[0].1.definition.sprites) {
                 if sprite.initial_particles_per_second != 0.0 && sprite.max_particles != 0 {
-                    assert_eq!(loaded.max_particles, (f64::from(sprite.max_particles) * 4.5) as u32);
+                    assert_eq!(loaded.max_particles, (f64::from(sprite.max_particles) * num) as u32);
                 }
             }
             let mut gpu = Headless::new(512, 512).unwrap();
@@ -4809,7 +4813,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore]
+    #[ignore = "needs the original project's own C4 client, with its custom items"]
     fn killer_robe_renders_all_player_rows_with_every_equipped_part() {
         use killer_assets::scene::{Scene, ZoneLighting};
         use killer_assets::textures::{BankSource, TextureBank, write_png};
@@ -6473,7 +6477,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore]
+    #[ignore = "needs the C4 client: checks that client's rows"]
     fn gremlin_and_fighter_instances_from_the_real_tables() {
         let Some(root) = std::env::var_os("KILLER_CLIENT_DIR").map(PathBuf::from) else { return };
         let mut client = Client::open(&root).unwrap();

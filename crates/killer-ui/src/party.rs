@@ -500,7 +500,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore]
+    #[ignore = "needs the C4 client: reads its nwindow.dll at fixed addresses"]
     fn class_groups_match_the_nwindow_function_for_every_class_id() {
         let Some(root) = std::env::var_os("KILLER_CLIENT_DIR") else { return };
         let dll = std::fs::read(std::path::Path::new(&root).join("system/nwindow.dll")).unwrap();

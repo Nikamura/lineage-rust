@@ -37,7 +37,7 @@ impl ResizeDispatchBackend for Backend {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the reference script scripts/window_resize_dispatch_reference.py, which is not in this repository"]
 fn resize_overrides_match_native_float_bits_presence_and_callback_reloads() {
     let edges = [0, 0x80000000, 1, 0x80000001, 0x3f800000, 0x424fffff, 0x42500000, 0x42500001, 0x7f800000, 0xff800000, 0x7fc12345, 0x7f812345];
     let mut cases = Vec::new();

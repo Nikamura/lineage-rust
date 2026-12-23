@@ -15,7 +15,7 @@ fn class_of(package: &Package, object: &ObjectRef) -> Option<String> {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the C4 client: Interlude's Engine.u does define GlowModifier"]
 fn glow_modifier_has_no_class_in_any_script_package_and_no_object_references_the_nine_instances() {
     let root = PathBuf::from(std::env::var("KILLER_CLIENT_DIR").unwrap());
     let mut client = Client::open(&root).unwrap();

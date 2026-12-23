@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 use std::process::Command;
 
 #[test]
-#[ignore]
+#[ignore = "needs the reference script scripts/partial_layout_reference.py, which is not in this repository"]
 fn integrated_layouts_match_every_selected_field_in_executed_c4_profiles() {
     let output = Command::new(std::env::var("KILLER_ORACLE_PYTHON").unwrap_or_else(|_| "python3".into()))
         .arg(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/partial_layout_reference.py"))

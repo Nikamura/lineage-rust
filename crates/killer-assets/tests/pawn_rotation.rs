@@ -69,7 +69,7 @@ fn rotator(value: &Value) -> Rotator {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the reference script scripts/pawn_rotation_reference.py, which is not in this repository"]
 fn fixed_turn_matches_native_afixedturn() {
     let mut random = Random(0x9e3779b97f4a7c15);
     let mut cases = Vec::new();
@@ -90,7 +90,7 @@ fn fixed_turn_matches_native_afixedturn() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the reference script scripts/pawn_rotation_reference.py, which is not in this repository"]
 fn actor_physics_rotation_matches_native_aactor_physicsrotation() {
     let mut random = Random(0xd1b54a32d192ed03);
     let mut cases = Vec::new();
@@ -177,7 +177,7 @@ fn body(pawn: &Value) -> PawnBody {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the reference script scripts/pawn_rotation_reference.py, which is not in this repository"]
 fn pawn_physics_rotation_matches_native_apawn_physicsrotation() {
     let mut random = Random(0x2545f4914f6cdd1d);
     let mut cases = Vec::new();
@@ -207,7 +207,7 @@ fn pawn_physics_rotation_matches_native_apawn_physicsrotation() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the reference script scripts/pawn_rotation_reference.py, which is not in this repository"]
 fn find_slope_rotation_matches_native_apawn_findsloperotation() {
     let mut random = Random(0x94d049bb133111eb);
     let mut cases = Vec::new();
@@ -238,7 +238,7 @@ fn find_slope_rotation_matches_native_apawn_findsloperotation() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the reference script scripts/pawn_rotation_reference.py, which is not in this repository"]
 fn pawn_tick_turn_matches_native_apawn_tick() {
     let mut random = Random(0xbf58476d1ce4e5b9);
     let mut cases = Vec::new();

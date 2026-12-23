@@ -66,7 +66,7 @@ fn sample(random: &mut Random) -> String {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the reference script scripts/html_reference.py, which is not in this repository"]
 fn text_extent_and_glyph_positions_match_the_engine() {
     let mut random = Random(11);
     let fonts = [("fixa", fixed_font()), ("real", real_font())];

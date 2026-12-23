@@ -77,7 +77,7 @@ fn ledge_names_in_script_text() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "on Linux, needs a client with file names in C4's upper and lower case (Nikamura/l2c6-cn#88)"]
 fn ledge_context() {
     let root = PathBuf::from(std::env::var_os("KILLER_CLIENT_DIR").expect("KILLER_CLIENT_DIR"));
     let path = root.join("system/engine.u");
@@ -192,7 +192,7 @@ fn find_step_sound_table() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "on Linux, needs a client with file names in C4's upper and lower case (Nikamura/l2c6-cn#88)"]
 fn every_player_and_npc_pawn_ignores_and_is_ignored_in_collision() {
     use std::collections::{BTreeMap, HashMap};
     let root = PathBuf::from(std::env::var_os("KILLER_CLIENT_DIR").expect("KILLER_CLIENT_DIR"));

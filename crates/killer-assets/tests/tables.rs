@@ -8,7 +8,7 @@ fn test_client() -> Option<Client> {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the C4 client: checks that client's rows"]
 fn client_tables_come_from_the_system_folder() {
     let Some(mut client) = test_client() else { return };
     let tables = client.tables().unwrap();
@@ -35,7 +35,7 @@ fn client_tables_come_from_the_system_folder() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the C4 client: checks that client's rows"]
 fn read_system_file_decrypts() {
     let Some(mut client) = test_client() else { return };
     let body = client.read_system_file("npcname-e.dat").unwrap();
@@ -44,7 +44,7 @@ fn read_system_file_decrypts() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the C4 client: reads its tables in C4's layout"]
 fn language_10433990_loads_every_localized_row_from_the_selected_client_files() {
     use l2_dat::{actionname, by_id, commandname, hennagrp, itemname, npcname, questname,
         skillname, symbolname, sysstring, systemmsg, zonename};

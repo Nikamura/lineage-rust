@@ -10,7 +10,7 @@ fn interlude_xdat() -> Xdat {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs, in KILLER_INTERLUDE_DIR, an Interlude client whose interface.xdat has 172 windows; the 2007 one has 140"]
 fn the_whole_interlude_interface_xdat_is_consumed_window_by_window() {
     let xdat = interlude_xdat();
     let mut by_class = BTreeMap::new();

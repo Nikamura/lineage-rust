@@ -1128,9 +1128,13 @@ mod tests {
         let mut headless = Headless::new(64, 64).unwrap();
         let mut bank = TextureBank::new();
         let mut source = BankSource { bank: &mut bank, catalog: client.catalog() };
+        // the shader also mixes in a still layer and, in Interlude, one that moves by a TexOscillatorTriggered
+        let waves = |stage: &l2_catalog::Stage| matches!(stage.uv[..], [UvModifier::Oscillator(..)]);
+        let waving = || material.stages.iter().filter(|stage| waves(stage));
+        assert!(waving().count() > 0);
         for time in [0.0f32, 1.0, 2.0] {
             let offset = (((f64::from(time) * 0.1).fract() + 0.1) * std::f64::consts::TAU).sin() * 0.05;
-            for stage in &material.stages {
+            for stage in waving() {
                 let uv = stage.matrix(time).apply([0.25, 0.75]);
                 assert!((f64::from(uv[0]) - 0.25 - offset).abs() < 1.0 / 256.0);
                 assert!((f64::from(uv[1]) - 0.75 - offset).abs() < 1.0 / 256.0);
@@ -1140,14 +1144,11 @@ mod tests {
             headless.upload(&scene, &mut source);
             headless.renderer_mut().set_time(time);
             let actual = headless.render(&camera(), &noon()).unwrap();
-            for stage in &mut scene.draws[0].material.stages {
-                stage.uv = vec![
-                    UvModifier::Panner { direction: [0, 0, 0], rate: offset as f32 },
-                    UvModifier::Panner { direction: [0, 16384, 0], rate: offset as f32 },
-                ];
+            for stage in scene.draws[0].material.stages.iter_mut().filter(|stage| waves(stage)) {
+                stage.uv = vec![UvModifier::Matrix(l2_catalog::Mat3x2::translation(offset as f32, offset as f32))];
             }
             headless.upload(&scene, &mut source);
-            headless.renderer_mut().set_time(1.0);
+            headless.renderer_mut().set_time(time);
             let expected = headless.render(&camera(), &noon()).unwrap();
             assert!(actual.iter().zip(&expected).all(|(&a, &b)| a.abs_diff(b) <= 1), "t={time}");
             assert!(actual.as_chunks::<4>().0.iter().any(|p| *p != CLEAR_RGBA));

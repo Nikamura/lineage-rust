@@ -813,7 +813,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore]
+    #[ignore = "on Linux, needs a client with file names in C4's upper and lower case (Nikamura/l2c6-cn#88)"]
     fn every_footstep_swim_voice_and_item_sound_of_the_client_resolves() {
         let root = std::env::var_os("KILLER_CLIENT_DIR").expect("KILLER_CLIENT_DIR");
         let mut client = killer_assets::client::Client::open(std::path::Path::new(&root)).unwrap();

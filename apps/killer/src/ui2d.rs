@@ -5714,7 +5714,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    #[ignore]
+    #[ignore = "needs the C4 client: Interlude lacks one of its textures"]
     fn command_channel_capture_uses_app_dispatch_and_original_textures() {
         use killer_ui::command_channel as channel;
         let root = std::env::var_os("KILLER_CLIENT_DIR").unwrap();
@@ -7382,7 +7382,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    #[ignore]
+    #[ignore = "needs the C4 client: checks that client's rows"]
     fn recipe_tree_100f4ea0_paints_every_client_tree_and_scrolls_through_game_ui() {
         fn expand(node: &mut killer_ui::recipe_tree::RecipeNode) -> usize {
             node.expanded = !node.children.is_empty();
@@ -8168,7 +8168,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    #[ignore]
+    #[ignore = "on Linux, needs a client with file names in C4's upper and lower case (Nikamura/l2c6-cn#88)"]
     fn converted_html_family_uses_real_help_pages_and_client_textures() {
         use killer_world::WorldEvent;
         use killer_assets::textures::{BankSource, TextureBank, write_png};

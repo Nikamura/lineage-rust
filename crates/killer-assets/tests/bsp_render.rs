@@ -18,7 +18,7 @@ fn tiles() -> Vec<String> {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the C4 client: in Interlude's tile 20_16 one section counts a node twice"]
 fn every_tile_model_reads_to_its_last_byte_with_consistent_sections_and_lightmaps() {
     let Some(mut client) = test_client() else { return };
     let mut checked = 0;
@@ -137,7 +137,7 @@ fn giran_lightmap_floor_per_slice_is_half_the_bsp_ambient_of_the_slice_middle() 
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the C4 client: checks what was counted in its 143 map tiles"]
 fn static_lightmap_texture_data_1030aeac_refuses_other_formats_over_every_tile() {
     let Some(mut client) = test_client() else { return };
     let (mut tiles_vistos, mut texturas, mut mips) = (0usize, 0usize, 0usize);

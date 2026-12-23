@@ -405,7 +405,7 @@ fn every_weapon_mesh_attaches_to_its_bone_with_a_coherent_orientation() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the C4 client: counts its armor meshes"]
 fn every_armor_row_skins_on_its_class_skeleton() {
     let Some(mut client) = client() else { return };
     let tables = client.tables().unwrap();
@@ -597,7 +597,7 @@ fn every_hair_style_and_head_accessory_lands_on_the_head() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs a C4 client with the dwarf beret"]
 fn the_beret_sits_on_the_dwarf_head() {
     let Some(mut client) = client() else { return };
     let tables = client.tables().unwrap();

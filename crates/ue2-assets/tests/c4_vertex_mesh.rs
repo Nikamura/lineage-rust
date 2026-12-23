@@ -2,7 +2,7 @@ use std::path::PathBuf;
 use ue2_package::Package;
 
 #[test]
-#[ignore]
+#[ignore = "needs the C4 client: counts its effect meshes"]
 fn serialize_107093d0_reads_every_vertex_mesh_in_effect_package() {
     let root = PathBuf::from(std::env::var_os("KILLER_CLIENT_DIR").expect("KILLER_CLIENT_DIR"));
     let path = root.join("Animations/LineageEffectMeshes.ukx");
@@ -21,7 +21,7 @@ fn serialize_107093d0_reads_every_vertex_mesh_in_effect_package() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the C4 client and the reference script scripts/vertex_frame_reference.py, which is not in this repository"]
 fn get_frame_107069c0_matches_native_for_every_effect_vertex_mesh() {
     use std::io::Write;
     use std::process::{Command, Stdio};
@@ -103,7 +103,7 @@ fn get_frame_107069c0_matches_native_for_every_effect_vertex_mesh() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the reference scripts scripts/vertex_animation_reference.py and scripts/vertex_frame_reference.py, which are not in this repository"]
 fn play_107053f0_and_update_10704f00_match_original_branches() {
     use std::io::Write;
     use std::process::{Command, Stdio};

@@ -5,7 +5,7 @@ use std::{io::Write,path::PathBuf,process::{Command,Stdio}};
 use ue2_level::Placement;
 
 #[test]
-#[ignore]
+#[ignore = "needs the reference script scripts/pickup_mesh_reference.py, which is not in this repository"]
 fn pickup_world_matrix_matches_native_mesh_to_world() {
     let mut cases = Vec::new();
     for (origin,rot_origin,scale) in [([0.0,0.0,0.0],[0,0,0],[1.0,1.0,1.0]),([0.0,0.0,5.5],[0,49152,0],[1.0,1.0,1.0]),([0.0,0.0,0.7],[0,49152,0],[3.0,3.0,3.0]),([1.25,-2.0,6.0],[1200,-7000,300],[1.0,1.5,0.75])] {

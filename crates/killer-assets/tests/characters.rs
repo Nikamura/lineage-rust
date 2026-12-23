@@ -323,7 +323,7 @@ fn fighter_in_a_leather_tunic_with_a_sword_and_shield_loads() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs a C4 client with the C5 dwarf armor (c5MDwarf)"]
 fn c5_dwarf_set_and_shining_bow_keep_z_alpha_test_and_specular() {
     use l2_catalog::{BlendFactor, StageSource};
     let Some(mut client) = test_client() else { return };

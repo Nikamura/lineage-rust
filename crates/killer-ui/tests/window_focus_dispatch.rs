@@ -34,7 +34,7 @@ impl FocusDispatchBackend for Backend {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the reference script scripts/window_focus_dispatch_reference.py, which is not in this repository"]
 fn focus_overrides_match_original_mode_child_and_vtable_reloads() {
     let mut cases = Vec::new();
     for kind in 0..2 {

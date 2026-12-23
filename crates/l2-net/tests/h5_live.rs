@@ -7,13 +7,13 @@ use std::net::{TcpStream, ToSocketAddrs};
 use std::time::Duration;
 
 fn target() -> (String, u16) {
-    let host = std::env::var("KILLER_H5_HOST").unwrap_or_else(|_| "200.141.180.56".into());
+    let host = std::env::var("KILLER_H5_HOST").expect("KILLER_H5_HOST");
     let port = std::env::var("KILLER_H5_LOGIN_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(2106);
     (host, port)
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs KILLER_H5_HOST, a running High Five server"]
 fn live_init_and_game_guard_without_credentials() {
     let (host, port) = target();
     let addr = (host.as_str(), port).to_socket_addrs().unwrap().next().unwrap();
@@ -76,13 +76,13 @@ fn live_full_login_with_account_from_environment() {
 }
 
 fn game_target() -> String {
-    let host = std::env::var("KILLER_H5_HOST").unwrap_or_else(|_| "200.141.180.56".into());
+    let host = std::env::var("KILLER_H5_HOST").expect("KILLER_H5_HOST");
     let port = std::env::var("KILLER_H5_GAME_PORT").unwrap_or_else(|_| "7777".into());
     format!("{host}:{port}")
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs KILLER_H5_HOST, a running High Five server"]
 fn live_game_protocol_version_is_answered_with_the_key_packet_without_credentials() {
     use l2_net::game::{GameCrypt, high_five};
     use l2_net::transport::GameConnection;

@@ -4,7 +4,7 @@ use std::process::{Command, Stdio};
 use ue2_assets::wet::{FireRandom, WaterSimulation, fire_sine};
 
 #[test]
-#[ignore]
+#[ignore = "needs the reference script scripts/wettexture_reference.py, which is not in this repository"]
 fn wettexture_matches_fire_dll_machine_code() {
     let client = std::env::var("KILLER_CLIENT_DIR").expect("KILLER_CLIENT_DIR");
     let python = std::env::var("KILLER_ORACLE_PYTHON").unwrap_or_else(|_| "python3".into());

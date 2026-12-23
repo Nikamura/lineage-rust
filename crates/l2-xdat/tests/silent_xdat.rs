@@ -5,7 +5,7 @@ fn silent_dir() -> PathBuf {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs KILLER_SILENT_DIR, the Classic client called Silent"]
 fn the_silent_classic_xdat_decrypts_with_ffedface_and_is_consumed_whole() {
     let path = silent_dir().join("System/interface.xdat");
     let data = std::fs::read(&path).expect("interface.xdat");
@@ -47,7 +47,7 @@ fn the_silent_classic_xdat_decrypts_with_ffedface_and_is_consumed_whole() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs KILLER_SILENT_DIR, the Classic client called Silent"]
 fn the_silent_classic_packages_decrypt_into_ue2_packages() {
     for (name, version) in [("interface.u", 126u16), ("Silent_Tex.u", 123)] {
         let path = silent_dir().join("System").join(name);

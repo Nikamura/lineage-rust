@@ -45,7 +45,7 @@ fn matrix(angle: f32, scale: [f32;3], shift: [f32;3]) -> [[f32;4];4] {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the reference script scripts/static_point_reference.py, which is not in this repository"]
 fn static_mesh_point_check_matches_native_ustaticmesh_pointcheck() {
     let transforms = [
         matrix(0.0,[1.0;3],[0.0;3]), matrix(0.6,[1.0;3],[10.0,-5.0,3.0]), matrix(2.1,[1.5,1.5,1.5],[-20.0,8.0,0.0]),

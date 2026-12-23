@@ -31,7 +31,7 @@ impl WindowRestoreBackend for Backend {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the reference script scripts/window_restore_reference.py, which is not in this repository"]
 fn restore_100356c0_guards_order_and_float_conversion_match_original() {
     let mut cases = Vec::new();
     for kind in 0..4 {

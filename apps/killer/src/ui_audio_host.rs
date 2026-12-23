@@ -295,7 +295,7 @@ SoundVolume=0.5
     }
 
     #[test]
-    #[ignore]
+    #[ignore = "needs the C4 client: checks that client's rows"]
     fn every_system_message_second_sound_resolves_to_a_wave_and_plays_as_wav_voice() {
         let root = std::path::PathBuf::from(std::env::var_os("KILLER_CLIENT_DIR").unwrap());
         let mut client = killer_assets::client::Client::open(&root).unwrap();
@@ -332,7 +332,7 @@ WavVoiceVolume=0.5
     }
 
     #[test]
-    #[ignore]
+    #[ignore = "needs the C4 client: checks its lobby music"]
     fn client_lobby_music_plays_on_the_real_device_through_the_console_states() {
         let root = std::path::PathBuf::from(std::env::var_os("KILLER_CLIENT_DIR").expect("KILLER_CLIENT_DIR"));
         let mut client = killer_assets::client::Client::open(&root).unwrap();

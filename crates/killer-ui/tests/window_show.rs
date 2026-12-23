@@ -37,7 +37,7 @@ impl WindowShowBackend for Backend {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the reference script scripts/window_show_reference.py, which is not in this repository"]
 fn show_matches_native_minimized_hide_flag_reload_and_live_child_traversal() {
     let mut cases = Vec::new();
     let mut seed = 0x87ab90cd_u32;

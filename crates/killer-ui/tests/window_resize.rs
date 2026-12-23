@@ -77,7 +77,7 @@ impl WindowResizeBackend for Backend {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the reference script scripts/window_resize_reference.py, which is not in this repository"]
 fn resize_10036de0_matches_original_branches_class_chains_and_effects() {
     let mut cases = Vec::new();
     for class in PROPAGATING_CLASSES.into_iter().chain([0, 0x102eb440]) {

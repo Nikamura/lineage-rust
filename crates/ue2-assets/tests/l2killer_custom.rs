@@ -35,7 +35,7 @@ fn read_mesh(file: &[u8], package: &Package, name: &str) -> Result<SkeletalMesh,
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the original project's own C4 client, with its custom items"]
 fn beret_of_the_unlicensed_helmet_package_reads_to_its_end() {
     let Some(client) = client() else { return };
     let (file, package) = load_package(&client, "L2killer_Helmet_UN");
@@ -50,7 +50,7 @@ fn beret_of_the_unlicensed_helmet_package_reads_to_its_end() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the original project's own C4 client, with its custom items"]
 fn every_unlicensed_l2killer_mesh_reads_except_the_one_without_a_bone_to_bind_to() {
     let Some(client) = client() else { return };
     let mut failed = Vec::new();
@@ -73,7 +73,7 @@ fn every_unlicensed_l2killer_mesh_reads_except_the_one_without_a_bone_to_bind_to
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the original project's own C4 client, with its custom items"]
 fn headgear_package_is_a_cafef00d_container() {
     let Some(client) = client() else { return };
     let path = package_path(&client, "L2killer_HeadGear");

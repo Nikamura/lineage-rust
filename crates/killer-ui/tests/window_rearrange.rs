@@ -39,7 +39,7 @@ fn bits(value: f32) -> i64 {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the reference script scripts/positioning_rect_reference.py, which is not in this repository"]
 fn rearrange_10036a30_matches_original_ratios_flags_and_move_order() {
     let base = [
         100,

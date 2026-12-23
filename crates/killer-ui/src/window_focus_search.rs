@@ -136,7 +136,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore]
+    #[ignore = "needs the reference script scripts/window_focus_search_reference.py, which is not in this repository"]
     fn three_searches_match_native_dfs_callbacks_and_class_inheritance() {
         use std::io::Write;
         use std::process::{Command, Stdio};

@@ -325,11 +325,13 @@ cargo clippy --workspace --all-targets
 Tests that read real game data are marked `#[ignore]` and need the client:
 
 ```sh
-KILLER_CLIENT_DIR=/path/to/your/c4/client cargo test --workspace -- --ignored
+KILLER_CLIENT_DIR=/path/to/your/client cargo test --workspace --no-fail-fast -- --ignored
 ```
 
-Some of those ignored tests compare against reference scripts and capture folders that are not part
-of this repository and will fail without them.
+Many were written against the C4 client or against reference scripts that are not in this repository. Those say what
+they need, as in `#[ignore = "needs the C4 client: ..."]`, and fail without it. Set `KILLER_INTERLUDE_DIR` to the same
+folder to include the tests that ask for it. With the 2007 Interlude client, on Linux, every ignored test without a
+reason passes. If one fails, something broke.
 
 ## Contributing
 

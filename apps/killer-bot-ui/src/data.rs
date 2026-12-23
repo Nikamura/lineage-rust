@@ -437,7 +437,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore]
+    #[ignore = "needs the original project's own C4 client, with its custom items"]
     fn real_client_names_and_icons_resolve() {
         let Some(root) = std::env::var_os("KILLER_CLIENT_DIR").map(PathBuf::from) else { return };
         let mut data = GameData::load(&root).unwrap();

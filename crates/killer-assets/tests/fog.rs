@@ -9,7 +9,7 @@ fn test_client() -> Option<Client> {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the C4 client: checks what was counted in its 143 map tiles"]
 fn player_start_zones_and_fog_infos_over_the_143_tiles() {
     let Some(mut client) = test_client() else { return };
     let (mut tiles, mut fog_infos, mut tiles_with_fog, mut clear_to_fog) = (0, 0, 0, 0);

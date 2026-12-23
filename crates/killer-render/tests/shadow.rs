@@ -6,7 +6,7 @@ use std::{
 };
 
 #[test]
-#[ignore]
+#[ignore = "needs the reference script scripts/projector_reference.py, which is not in this repository"]
 fn check_visible_1066de80_matches_native_c4_for_viewers_and_boundaries() {
     let mut cases = Vec::new();
     for previous in [false, true] {
@@ -83,7 +83,7 @@ fn oracle(cases: &[Value]) -> Vec<Value> {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the reference script scripts/projector_reference.py, which is not in this repository"]
 fn filter_projector_106159d0_matches_native_owner_detail_and_wireframe_branches() {
     let mut cases = Vec::new();
     for flags in 0..8 {
@@ -126,7 +126,7 @@ fn filter_projector_106159d0_matches_native_owner_detail_and_wireframe_branches(
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the reference script scripts/projector_reference.py, which is not in this repository"]
 fn update_light_106665d0_matches_native_c4_modes_sun_and_distance() {
     let mut cases = Vec::new();
     for previous in [false, true] {

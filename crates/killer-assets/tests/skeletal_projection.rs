@@ -4,7 +4,7 @@ use std::io::Write;
 use std::process::{Command, Stdio};
 
 #[test]
-#[ignore]
+#[ignore = "needs the reference script scripts/skeletal_projection_reference.py, which is not in this repository"]
 fn project_10613b10_and_get_max_10117fd0_match_original_functions() {
     let mut cases = Vec::new();
     let mut expected = Vec::<Vec<f32>>::new();
