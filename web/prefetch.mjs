@@ -2,14 +2,24 @@ import {relative,stamp} from './remote.mjs';
 
 export const CACHE_NAME='killer-client-v1';
 
-const versioned=({url,sha256})=>`${url}?v=${sha256}`;
+export const versioned=({url,sha256})=>`${url}?v=${sha256}`;
+
+export async function storedKeys(cache) {
+    try {return new Set((await cache.keys()).map(request=>request.url));} catch {return new Set();}
+}
+
+// Null if the cache doesn't have it.
+export async function storedBlob(entry,cache) {
+    const blob=await (await cache.match(versioned(entry)))?.blob();
+    return blob?.size===entry.size?blob:null;
+}
 
 export async function fetchBlob(entry,cache,fetcher) {
     const key=versioned(entry);
     let response=await cache.match(key);
     if (!response) {
         response=await fetcher(entry.url,{mode:'cors'});
-        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        if (!response.ok) throw Object.assign(new Error(`HTTP ${response.status}`),{status:response.status});
         await cache.put(key,response.clone());
     }
     const blob=await response.blob();

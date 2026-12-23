@@ -52,6 +52,11 @@ pub fn ready(ticket: &Ticket) -> bool {
     PENDING.with(|pending| ticket.ready(&pending.borrow()))
 }
 
+/// Whether pieces that somebody asked for without waiting are still on their way.
+pub fn waiting() -> bool {
+    PENDING.with(|pending| !pending.borrow().is_empty())
+}
+
 const SPAN: u64 = 8;
 const EDGE: u64 = 2;
 const DEFERRED_LIMIT: u64 = 64 << 20;

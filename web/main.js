@@ -1,7 +1,7 @@
 import {savedFolder,rememberFolder,allowFolder,folderFiles,folderFile} from './folder.mjs';
 import {loadRemoteClient,streamAssets} from './remote.mjs';
 import {prefetch,discardStale,openCache,learnPaths,wantedFiles,LOBBY_KEY} from './prefetch.mjs';
-import {upgrade} from './upgrade.mjs';
+import {upgrade,Gate} from './upgrade.mjs';
 import {config} from './config.mjs';
 import {BrowserAudio} from './audio.mjs';
 import {PointerDelta,TouchPointers,CursorBank,mobileControls,textTarget} from './pointer.mjs';
@@ -171,6 +171,17 @@ function start(files,trusted=false,streaming=false) {
 let remoteStats=null;
 let upgraded=null;
 let pendingUpgrade=null;
+// The background download shares the line with the game. It waits until there is something to look at, and whenever the
+// character screen or a world loads.
+const backgroundGate=new Gate(false);
+let somethingToSee=false,gameLoading=false,gateTimer=0;
+function updateGate() {
+    clearTimeout(gateTimer);
+    if (!somethingToSee || gameLoading) backgroundGate.close();
+    // The game asks for a file as soon as it has read the one before.
+    else gateTimer=setTimeout(()=>backgroundGate.reopen(),500);
+}
+function showing() {somethingToSee=true;updateGate();}
 let statsTimer=0;
 let openedTimer=0;
 function requestOpened(delay) {
@@ -222,6 +233,7 @@ async function preloadLists() {
 
 worker.addEventListener('message', ({ data }) => {
     if (data.type==='keyboardTargets') {keyboardTargets=data.rects;return;}
+    if (data.type==='gameLoading') {gameLoading=data.value;updateGate();return;}
     if (data.type === 'opened') {
         try {learnPaths(localStorage,data.paths);if (data.lobby) learnPaths(localStorage,data.paths,20000,LOBBY_KEY);} catch {}
     } else if (data.type === 'remoteStats') {
@@ -254,7 +266,7 @@ worker.addEventListener('message', ({ data }) => {
         // The viewer's own game keeps its settings.
     } else if (data.type === 'onAir' || data.type === 'offAir') {
         const text={offline:`${data.name} is offline. This picks up again when they return.`,full:'Every seat is taken. Trying again shortly.',lost:'Signal lost. Tuning in again…'}[data.reason];
-        if (text) hideLoading(false);
+        if (text) {hideLoading(false);showing();}
         status.hidden=!text;
         status.textContent=text || '';
         tell({type:data.type,name:data.name,reason:data.reason});
@@ -298,7 +310,7 @@ worker.addEventListener('message', ({ data }) => {
         worldVisible=mode==='demo' || mode==='cache';
         worker.postMessage({type:'audioAvailable',value:audio.context?.state==='running'});
         status.hidden=true;
-        if (!spectator) hideLoading();
+        if (!spectator) {hideLoading();showing();}
         canvas.focus();
     } else if (data.type === 'lobby' || data.type === 'disconnected') {
         worldVisible=false;
@@ -311,6 +323,7 @@ worker.addEventListener('message', ({ data }) => {
         tell({type:'watching',name:data.name});
         status.hidden=true;
         hideLoading();
+        showing();
         canvas.focus();
     } else if (data.type === 'exit') {
         location.reload();
@@ -391,8 +404,10 @@ play.addEventListener('click', async () => {
             discardStale(entries, cache).catch(() => {});
         }
         if (cache && config.backgroundMB) pendingUpgrade=()=>{
-            const first=[new Set(lists.characters),new Set(lists.effects),wantedFiles([],localStorage),new Set(lists.world)];
-            upgrade(files,{cache,first,budgetBytes:(spectator?Math.min(1000,config.backgroundMB):config.backgroundMB)*1048576,send:(name,file)=>worker.postMessage({type:'upgrade',name,file}),progress:p=>{upgraded=p;}})
+            const first=[new Set(lists.characters),wantedFiles([],localStorage),new Set(lists.world)];
+            // A spell without its files has no effect.
+            const urgent=new Set(lists.effects);
+            upgrade(files,{cache,urgent,first,gate:backgroundGate,budgetBytes:(spectator?Math.min(1000,config.backgroundMB):config.backgroundMB)*1048576,send:(name,file)=>worker.postMessage({type:'upgrade',name,file}),progress:p=>{upgraded=p;}})
                 .then(result=>console.info('Background download',JSON.stringify(result)));
         };
         start(files,true,streaming);

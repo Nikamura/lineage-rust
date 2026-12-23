@@ -194,6 +194,8 @@ impl WebClient {
         serde_json::json!({"requests": requests, "bytes": bytes, "ms": ms}).to_string()
     }
 
+    pub fn waits_for_files(&self) -> bool { killer_platform::fs::waiting() }
+
     pub fn replace_file(&mut self, path: &str, file: wasm_bindgen::JsValue) -> bool { killer_platform::fs::replace(path, &file) }
 
     pub fn stale_paths(&self) -> String { serde_json::json!(killer_platform::fs::take_stale_paths()).to_string() }
