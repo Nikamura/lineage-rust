@@ -5,10 +5,10 @@ import {TileBuilder} from './tile-builder.mjs';
 const order=(id,tile)=>JSON.stringify({id,tile,seam:['','22_22',''],ground:false});
 
 function setup() {
-    const orders=[],answers=[],runs=[];
+    const orders=[],answers=[],runs=[],wanted={value:true};
     const main={files:['file'],version:'v',trusted:true,module:'module',paths:new Set()};
     const client={
-        take_tile_order:()=>orders.shift(),settings:()=>'{}',
+        take_tile_order:()=>orders.shift(),tile_wanted:()=>wanted.value,settings:()=>'{}',
         tile_prepared:(...answer)=>{answers.push(['prepared',...answer]);},
         tile_failed:(...answer)=>{answers.push(['failed',...answer]);},
     };
@@ -20,7 +20,7 @@ function setup() {
             cancel() {run.cancelled=true;run.reject(new Error('cancelled'));},
         };
     };
-    return {orders,answers,runs,main,builder:new TileBuilder(client,()=>main,task=>task(),create)};
+    return {orders,answers,runs,wanted,main,builder:new TileBuilder(client,()=>main,task=>task(),create)};
 }
 const turn=()=>new Promise(resolve=>setImmediate(resolve));
 
@@ -56,4 +56,17 @@ test('a new order takes the place of the one before',async()=>{
     runs[1].resolve({scene:'scene',trace:'trace',paths:[]});
     await turn();
     assert.deepEqual(answers,[['prepared',2,'scene','trace']]);
+});
+
+test('a tile that nobody wants any more is not prepared to the end',async()=>{
+    const {orders,answers,runs,wanted,builder}=setup();
+    orders.push(order(1,'22_21'));
+    builder.poll();
+    builder.poll();
+    assert.equal(runs[0].cancelled,false);
+    wanted.value=false;
+    builder.poll();
+    assert.equal(runs[0].cancelled,true);
+    await turn();
+    assert.deepEqual(answers,[]);
 });

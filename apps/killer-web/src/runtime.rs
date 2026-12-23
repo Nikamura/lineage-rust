@@ -1176,13 +1176,18 @@ impl Runtime {
         match self.tile_work.advance(renderer) {
             Poll::Pending=>return,
             Poll::Ready(Ok(Done::Loaded(loaded,collision)))=>{
+                if !renderer.show_tile(&loaded.name) {self.tile_failed(crate::scene_install::GONE,position,renderer);return;}
                 match collision {
                     Some(collision)=>self.shared.collision.install(&loaded.level,collision),
                     None=>if let Err(error)=self.shared.collision.tile(&mut self.client,&loaded.name,&loaded.level) {log::warn!("colisão do vizinho {}: {error}",loaded.name);}
                 }
                 for name in self.neighbours.attach(*loaded,position) {renderer.remove_tile(&name);}
             }
-            Poll::Ready(Ok(Done::Ground(name,draws)))=>self.neighbours.reseam_ground(&name,&draws,&mut self.ground),
+            Poll::Ready(Ok(Done::Ground(name,draws)))=>{
+                let shown=if name==self.tile {""}else{&name};
+                if !renderer.exchange_draws(shown,killer_assets::scene::DrawKind::Terrain) {self.tile_failed(crate::scene_install::GONE,position,renderer);return;}
+                self.neighbours.reseam_ground(&name,&draws,&mut self.ground);
+            }
             Poll::Ready(Err(reason))=>{self.tile_failed(&reason,position,renderer);return;}
         }
         self.neighbours.running=None;
@@ -1200,6 +1205,9 @@ impl Runtime {
 
     /// What the page's worker is to prepare next.
     pub fn take_tile_order(&mut self) -> Option<String> {self.tile_work.take_order()}
+
+    /// Whether that is still wanted. A teleport or a new option makes it useless.
+    pub fn tile_wanted(&self) -> bool {self.tile_work.waiting()}
 
     /// The answer to an order: the scene and the data for moving in it, or what went wrong.
     pub fn tile_prepared(&mut self,id: u32,prepared: Result<(web_sys::Blob,web_sys::Blob),String>,renderer: &mut Renderer) {

@@ -23,6 +23,7 @@ use ue2_level::Level;
 /// What it may take of each frame.
 const BUDGET: Duration = Duration::from_millis(4);
 
+/// Everything is ready but not in use yet: the picture and what people walk on change together.
 pub enum Done {
     Loaded(Box<NeighbourTile>, Option<PreparedTile>),
     /// The new ground of a tile that is there already.
@@ -64,6 +65,11 @@ impl TileWork {
         let order = self.order.as_mut().filter(|order| !order.sent)?;
         order.sent = true;
         Some(order.text.clone())
+    }
+
+    /// Whether somebody still wants what was ordered.
+    pub fn waiting(&self) -> bool {
+        self.order.is_some()
     }
 
     /// Whether this is an answer to the last order. The ones before it don't matter any more.

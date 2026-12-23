@@ -264,7 +264,7 @@ async fn library(stage: &Stage, client: Client) -> Library {
     Library { client, bank: TextureBank::new(), held, seen: HashSet::new() }
 }
 
-/// Puts a scene on the graphics card as the tile `name` and shows it when it is complete. The scene comes back without its
+/// Puts a scene on the graphics card as the tile `name`, for `Renderer::show_tile`. The scene comes back without its
 /// lightmaps and its draws.
 pub async fn install_tile(stage: &Stage, client: Client, name: &str, mut scene: Scene, draws: Draws, each: impl FnMut(&MeshDraw)) -> Result<(Client, Scene), String> {
     let library = library(stage, client).await;
@@ -289,13 +289,12 @@ pub async fn install_tile(stage: &Stage, client: Client, name: &str, mut scene: 
     Ok((client, Rc::into_inner(scene).ok_or("the scene is still in use")?))
 }
 
-/// Shows new ground for a tile that is there already. Returns its draws.
+/// Prepares new ground for a tile that is there already, for `Renderer::exchange_draws`. Returns its draws.
 pub async fn install_ground(stage: &Stage, client: Client, name: &str, draws: Draws) -> Result<Vec<MeshDraw>, String> {
     let library = library(stage, client).await;
     let name = name.to_owned();
     let tile = stage.with(move |renderer| renderer.begin_exchange(&name)).await;
     let mut ground = Vec::new();
-    let installer = Installer { library, tile }.install(stage, &Rc::default(), draws, VecDeque::new(), |draw| ground.push(draw.clone())).await?;
-    let there = stage.with(move |renderer| renderer.exchange_draws(&installer.tile, killer_assets::scene::DrawKind::Terrain)).await;
-    if there { Ok(ground) } else { Err(GONE.into()) }
+    Installer { library, tile }.install(stage, &Rc::default(), draws, VecDeque::new(), |draw| ground.push(draw.clone())).await?;
+    Ok(ground)
 }

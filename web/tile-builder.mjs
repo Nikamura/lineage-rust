@@ -14,6 +14,8 @@ export class TileBuilder {
     poll() {
         const order=this.client.take_tile_order();
         if (order) void this.build(JSON.parse(order));
+        // After a teleport nobody needs the tile any more.
+        else if (this.current && !this.client.tile_wanted()) this.cancel();
     }
 
     // The engine wants only what it asked for last.

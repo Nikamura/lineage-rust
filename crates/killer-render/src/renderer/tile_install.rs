@@ -1,5 +1,5 @@
 //! Puts a map tile on the graphics card in steps, so that somebody who draws on the same thread can do so in between.
-//! Nothing of it is drawn before `finish_tile`.
+//! Nothing of it is drawn, and none of its doors are in the way, before `show_tile`.
 
 use super::*;
 
@@ -88,7 +88,7 @@ impl Renderer {
         true
     }
 
-    /// The last step: adds the lights in the sky and those with a glow, and shows the tile.
+    /// The last step: adds the lights in the sky and those with a glow. The tile still waits for `show_tile`.
     pub fn finish_tile(&mut self, install: TileInstall, scene: &Scene, textures: &mut dyn TextureSource) -> bool {
         let Some(tile) = self.installing(&install) else { return false };
         let zone_base = self.tiles[tile].zone_base;
@@ -113,15 +113,21 @@ impl Renderer {
         self.terrain_range = scene.terrain_range;
         self.global_fog = scene.global_fog;
         self.fog_level = scene.global_fog.level;
-        self.tiles[tile].visible = true;
-        self.tiles[tile].complete = true;
+        true
+    }
+
+    /// Shows a finished tile, at the same time as whoever calls this lets people walk on it.
+    pub fn show_tile(&mut self, name: &str) -> bool {
+        let Some(tile) = self.tiles.iter_mut().find(|tile| tile.name == name) else { return false };
+        tile.visible = true;
+        tile.complete = true;
         self.draws.show();
         true
     }
 
     /// Shows the prepared draws instead of those of the same kind, like `replace_draws`.
-    pub fn exchange_draws(&mut self, install: &TileInstall, kind: DrawKind) -> bool {
-        let Some(tile) = self.installing(install) else { return false };
+    pub fn exchange_draws(&mut self, name: &str, kind: DrawKind) -> bool {
+        let Some(tile) = self.tiles.iter().position(|tile| tile.name == name) else { return false };
         let old = self.draws.remove_shown(|draw| draw.tile == tile && draw.material.context.kind == kind && !draw.is_decoration());
         self.release_draws(old);
         self.draws.show();
@@ -143,6 +149,7 @@ impl Renderer {
         self.install_emitters(&install, &scene.emitters, textures);
         self.install_movers(&install, &scene.moving, textures);
         self.finish_tile(install, scene, textures);
+        self.show_tile(name);
     }
 
     /// The names of the pictures on the graphics card, as `textures::array_key` and `textures::alpha_key` make them.
@@ -218,6 +225,9 @@ mod tests {
         assert_eq!(in_steps.terrain_range, 10.0);
         assert!(!in_steps.tiles[1].visible && !in_steps.tiles[1].complete);
         assert!(in_steps.finish_tile(steps, &second, &mut White));
+        assert_eq!(places(in_steps), before);
+        assert!(!in_steps.tiles[1].visible && !in_steps.tiles[1].complete);
+        assert!(in_steps.show_tile("22_23"));
         assert_eq!(places(in_steps), places(at_once));
         assert_eq!(places(in_steps)[3], (40.0, 1, 2, Some(0)));
         assert_eq!(in_steps.terrain_range, 30.0);
@@ -234,12 +244,12 @@ mod tests {
         let mut steps = install(renderer, "22_23", &second, 1);
         renderer.remove_tile("22_22");
         assert!(renderer.install_draws(&mut steps, &second.draws[1..], &mut White));
-        assert!(renderer.finish_tile(steps, &second, &mut White));
+        assert!(renderer.finish_tile(steps, &second, &mut White) && renderer.show_tile("22_23"));
         assert_eq!(places(renderer), [(30.0, 0, 0, None), (40.0, 0, 0, Some(0))]);
         let mut steps = install(renderer, "22_24", &second, 1);
         renderer.clear();
         assert!(!renderer.install_draws(&mut steps, &second.draws[1..], &mut White));
-        assert!(!renderer.finish_tile(steps, &second, &mut White));
+        assert!(!renderer.finish_tile(steps, &second, &mut White) && !renderer.show_tile("22_24"));
         assert!(places(renderer).is_empty());
     }
 
@@ -253,11 +263,11 @@ mod tests {
         let mut steps = renderer.begin_exchange("");
         assert!(renderer.install_draws(&mut steps, &[piece(11.0, "ground")], &mut White));
         assert_eq!(places(renderer).len(), 2);
-        assert!(renderer.exchange_draws(&steps, DrawKind::Terrain));
+        assert!(renderer.exchange_draws("", DrawKind::Terrain));
         assert_eq!(places(renderer).iter().map(|place| place.0).collect::<Vec<_>>(), [20.0, 11.0]);
         renderer.install_draws(&mut steps, &[piece(12.0, "ground")], &mut White);
         renderer.abandon_exchange();
-        assert!(renderer.exchange_draws(&steps, DrawKind::Terrain));
+        assert!(renderer.exchange_draws("", DrawKind::Terrain));
         assert_eq!(places(renderer).iter().map(|place| place.0).collect::<Vec<_>>(), [20.0]);
     }
 }

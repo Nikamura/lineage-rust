@@ -226,6 +226,8 @@ struct Reader<I: Read> {
 type R<T> = Result<T, CacheError>;
 
 const MAX_ITEMS: usize = 1 << 28;
+/// Long lists grow by so many items as they are read. A damaged length then can't ask for more memory than the file fills.
+const GROWTH: usize = 1 << 16;
 
 impl<I: Read> Reader<I> {
     fn array<const N: usize>(&mut self) -> R<[u8; N]> {
@@ -235,9 +237,9 @@ impl<I: Read> Reader<I> {
     }
 
     fn take(&mut self, n: usize) -> R<Vec<u8>> {
-        let mut out = vec![0u8; n];
-        self.input.read_exact(&mut out).map_err(|_| CacheError::Truncated)?;
-        Ok(out)
+        let mut out = Vec::with_capacity(n.min(GROWTH));
+        (&mut self.input).take(n as u64).read_to_end(&mut out).map_err(|_| CacheError::Truncated)?;
+        if out.len() == n { Ok(out) } else { Err(CacheError::Truncated) }
     }
 
     fn u8(&mut self) -> R<u8> {
@@ -797,8 +799,16 @@ fn read_vertices<I: Read>(r: &mut Reader<I>) -> R<Vec<Vertex>> {
         return Ok(Vec::new());
     }
     let columns = r.u8()?;
-    let mut vertices = vec![Vertex::zeroed(); count];
-    read_column(r, &mut vertices, columns & COLUMN_POSITION != 0, |v| &mut v.position)?;
+    let one_place = columns & COLUMN_POSITION != 0;
+    if one_place && count > GROWTH {
+        return Err(CacheError::Invalid("vertices"));
+    }
+    let mut vertices = Vec::new();
+    while vertices.len() < count {
+        let start = vertices.len();
+        vertices.resize(count.min(start + GROWTH), Vertex::zeroed());
+        read_column(r, &mut vertices[start..], one_place, |v| &mut v.position)?;
+    }
     read_column(r, &mut vertices, columns & COLUMN_NORMAL != 0, |v| &mut v.normal)?;
     read_column(r, &mut vertices, columns & COLUMN_UV != 0, |v| &mut v.uv)?;
     read_column(r, &mut vertices, columns & COLUMN_MASK_UV != 0, |v| &mut v.mask_uv)?;
@@ -870,8 +880,13 @@ fn pod_vec<T: bytemuck::Pod, I: Read>(r: &mut Reader<I>) -> R<Vec<T>> {
     if !bytes.is_multiple_of(size) {
         return Err(CacheError::Invalid("pod"));
     }
-    let mut out: Vec<T> = vec![T::zeroed(); bytes / size];
-    r.input.read_exact(bytemuck::cast_slice_mut(&mut out)).map_err(|_| CacheError::Truncated)?;
+    let count = bytes / size;
+    let mut out: Vec<T> = Vec::new();
+    while out.len() < count {
+        let start = out.len();
+        out.resize(count.min(start + GROWTH), T::zeroed());
+        r.input.read_exact(bytemuck::cast_slice_mut(&mut out[start..])).map_err(|_| CacheError::Truncated)?;
+    }
     Ok(out)
 }
 
@@ -1610,6 +1625,11 @@ mod tests {
         let vertices = vec![vertex(0.0, 0.0), vertex(1.0, 0.5), vertex(2.0, 1.0)];
         assert_eq!(constant_columns(&vertices), COLUMN_NORMAL | COLUMN_MASK_UV | COLUMN_COLOR);
         assert_eq!(constant_columns(&[]), 0);
+        for (columns, error) in [(0, CacheError::Truncated), (COLUMN_POSITION, CacheError::Invalid("vertices"))] {
+            let mut damaged = (MAX_ITEMS as u32).to_le_bytes().to_vec();
+            damaged.push(columns);
+            assert_eq!(format!("{:?}", read_vertices(&mut Reader { input: damaged.as_slice() }).unwrap_err()), format!("{error:?}"));
+        }
         assert_eq!(constant_columns(&vertices[..1]), COLUMN_POSITION | COLUMN_NORMAL | COLUMN_UV | COLUMN_MASK_UV | COLUMN_COLOR);
         let mut out = Vec::new();
         let mut w = Writer { out: &mut out, error: None };

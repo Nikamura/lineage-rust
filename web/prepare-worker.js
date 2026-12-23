@@ -39,7 +39,7 @@ async function writer(directory,name) {
     };
 }
 
-async function prepare({files,settings,tile,trusted,module},exclusive=false) {
+async function prepare({files,settings,tile,trusted,module,fresh},exclusive=false) {
     const started=performance.now();
     if (!navigator.storage?.getDirectory) throw new Error('Local OPFS cache unavailable');
     const storage=await navigator.storage.getDirectory();
@@ -52,6 +52,7 @@ async function prepare({files,settings,tile,trusted,module},exclusive=false) {
     const build=stable?config.build:await digest(bytes);
     await discardUnpublished(root,exclusive,build).catch(()=>{});
     const key=await cacheKey(files,settings,tile,build);
+    if (fresh) await root.removeEntry(key,{recursive:true}).catch(()=>{});
     const directory=await root.getDirectoryHandle(key,{create:true});
     try {
         status('Checking the map cache…');

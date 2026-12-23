@@ -15,6 +15,59 @@ pub fn may_pass(status: u16) -> bool {
     matches!(status, 408 | 425 | 429 | 500..=599)
 }
 
+/// After so many answers that are too short the file on the server must be shorter than the list says.
+const SHORT_ANSWERS: u32 = 5;
+/// After so many answers of a server in trouble, about 50 s, the file counts as broken like a missing one.
+const SERVER_ERRORS: u32 = 15;
+
+/// The answers to one download that didn't bring it. A lost connection isn't one, however often it is tried.
+#[derive(Default)]
+pub struct Answers {
+    short: u32,
+    errors: u32,
+}
+
+impl Answers {
+    /// Whether to give up after another answer that was cut short.
+    pub fn short(&mut self) -> bool {
+        self.short += 1;
+        self.short >= SHORT_ANSWERS
+    }
+
+    /// Whether to give up after another answer with a status that `may_pass`.
+    pub fn failed(&mut self) -> bool {
+        self.errors += 1;
+        self.errors >= SERVER_ERRORS
+    }
+}
+
+/// What one read after the other learns about a server, for a worker that waits for each of them.
+#[derive(Default)]
+pub struct Trouble {
+    now: bool,
+    ever: bool,
+}
+
+impl Trouble {
+    pub fn answered(&mut self) {
+        self.now = false;
+    }
+
+    /// Whether to give up too after an answer that `may_pass`, because the read before this one did.
+    pub fn lasts(&self) -> bool {
+        self.now
+    }
+
+    pub fn gave_up(&mut self) {
+        *self = Self { now: true, ever: true };
+    }
+
+    /// Whether something is missing from what was read, although the server may have it.
+    pub fn ever(&self) -> bool {
+        self.ever
+    }
+}
+
 /// The connection that all downloads share. While it is down only one of them asks at a time, after a growing pause, and
 /// the others wait. A game that lacks a hundred pieces then doesn't ask for a hundred again and again.
 pub struct Line {
@@ -106,6 +159,26 @@ mod tests {
         assert_eq!(line.wait(start + ms(1500)), None);
         line.failed(start + ms(9000));
         assert_eq!(line.wait(start + ms(9000)), Some(ms(2000)), "a late failure starts the pause again");
+    }
+
+    #[test]
+    fn a_file_that_always_answers_with_an_error_is_given_up() {
+        let mut answers = Answers::default();
+        assert!((1..SERVER_ERRORS).all(|_| !answers.failed()));
+        assert!(answers.failed());
+        let mut answers = Answers::default();
+        assert!((1..SHORT_ANSWERS).all(|_| !answers.short()));
+        assert!(answers.short());
+    }
+
+    #[test]
+    fn after_one_read_gave_up_the_next_ones_do_until_the_server_answers() {
+        let mut trouble = Trouble::default();
+        assert!(!trouble.lasts() && !trouble.ever());
+        trouble.gave_up();
+        assert!(trouble.lasts() && trouble.ever());
+        trouble.answered();
+        assert!(!trouble.lasts() && trouble.ever());
     }
 
     #[test]

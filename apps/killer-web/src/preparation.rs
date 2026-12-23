@@ -67,10 +67,18 @@ fn open(files: &js_sys::Array, settings: &str) -> Result<Client, JsValue> {
     Client::open(Path::new("/client")).map_err(error)
 }
 
+/// Fails if the server refused some of the files for now: what lacks them must not be kept or shown.
+fn complete() -> Result<(), JsValue> {
+    if killer_platform::fs::gave_up() { Err(error("the server doesn't answer")) } else { Ok(()) }
+}
+
+/// Every block has its sum, so that a damaged file is noticed before anybody believes the lengths in it.
+fn checked() -> lz4_flex::frame::FrameInfo { lz4_flex::frame::FrameInfo::new().block_checksums(true) }
+
 /// Writes the scene and returns the hash of what was written.
 fn write_scene(sink: js_sys::Function, scene: Scene, bank: &TextureBank, consume: impl FnMut(MeshDraw)) -> Result<String, JsValue> {
     let (textures, alpha_maps): (Vec<_>, Vec<_>) = (bank.textures().collect(), bank.alpha_maps().collect());
-    let mut writer = BufWriter::with_capacity(1 << 20, lz4_flex::frame::FrameEncoder::new(Sink::new(sink)));
+    let mut writer = BufWriter::with_capacity(1 << 20, lz4_flex::frame::FrameEncoder::with_frame_info(checked(), Sink::new(sink)));
     killer_assets::cache::encode_consuming(&mut writer, &STAMP, scene, &textures, &alpha_maps, consume).map_err(error)?;
     writer.flush().map_err(error)?;
     let sink = writer.into_inner().map_err(error)?.finish().map_err(error)?;
@@ -115,6 +123,7 @@ pub fn prepare_world(files: &js_sys::Array, settings: &str, tile: &str, scene_si
     writer.flush().map_err(error)?;
     let trace_hash = format!("{:016x}", writer.get_ref().hash);
     drop(movement);
+    complete()?;
     phase("done")?;
     Ok(serde_json::json!({"paths":killer_platform::fs::opened_paths(),"sceneHash":scene_hash,"traceHash":trace_hash}).to_string())
 }
@@ -131,6 +140,7 @@ pub fn prepare_neighbour(files: &js_sys::Array, settings: &str, tile: &str, seam
     if ground_only {
         let draws = killer_assets::scene::terrain_draws(&mut client, &level, &killer_assets::scene::zone_lighting(&level), around);
         write_scene(scene_sink, Scene { draws, ..Default::default() }, &TextureBank::new(), drop)?;
+        complete()?;
         return serde_json::to_string(&killer_platform::fs::opened_paths()).map_err(error);
     }
     let options = ClientOptions::load(&mut client).map_err(error)?;
@@ -142,6 +152,7 @@ pub fn prepare_neighbour(files: &js_sys::Array, settings: &str, tile: &str, seam
     write_scene(scene_sink, scene, &TextureBank::new(), |draw| trace.push(draw))?;
     let mut writer = BufWriter::with_capacity(1 << 20, Sink::new(trace_sink));
     Movement { ground, collision, trace: trace.build() }.write(&mut writer).and_then(|()| writer.flush()).map_err(error)?;
+    complete()?;
     serde_json::to_string(&killer_platform::fs::opened_paths()).map_err(error)
 }
 
@@ -175,4 +186,21 @@ pub fn fingerprint_blob(file: web_sys::Blob) -> Result<String,JsValue> {
         for byte in &buffer[..count] { hash = (hash ^ u64::from(*byte)).wrapping_mul(0x0000_0100_0000_01b3); }
     }
     Ok(format!("{hash:016x}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_damaged_scene_is_noticed_while_it_is_unpacked() {
+        let mut writer = lz4_flex::frame::FrameEncoder::with_frame_info(checked(), Vec::new());
+        writer.write_all(&(0..200_000u32).flat_map(u32::to_le_bytes).collect::<Vec<_>>()).unwrap();
+        let good = writer.finish().unwrap();
+        let unpack = |file: &[u8]| lz4_flex::frame::FrameDecoder::new(file).read_to_end(&mut Vec::new());
+        assert_eq!(unpack(&good).unwrap(), 800_000);
+        let mut damaged = good.clone();
+        damaged[good.len() / 2] ^= 1;
+        assert!(unpack(&damaged).is_err());
+    }
 }

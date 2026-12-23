@@ -40,12 +40,18 @@ thread_local! {
     static BROKEN: RefCell<HashMap<Piece, String>> = RefCell::new(HashMap::new());
     static LINE: RefCell<Line> = const { RefCell::new(Line::new()) };
     static MISSING: RefCell<Vec<Piece>> = const { RefCell::new(Vec::new()) };
+    static TROUBLE: RefCell<line::Trouble> = RefCell::default();
     /// How long a read that holds up everything else waits for a lost connection. `None` means until it is back.
     static PATIENCE: Cell<Option<Duration>> = const { Cell::new(Some(DRAWING_PATIENCE)) };
 }
 
 /// While the engine waits it draws nothing and notices nothing, so at some point it has to give up.
 const DRAWING_PATIENCE: Duration = Duration::from_secs(20);
+
+/// Whether a read was given up that may work another time. What was made of the files is then incomplete.
+pub fn gave_up() -> bool {
+    TROUBLE.with(|trouble| trouble.borrow().ever())
+}
 
 /// For a worker of its own, which holds up nobody while it waits for the network.
 pub fn wait_for_network() {
@@ -72,8 +78,6 @@ const EDGE: u64 = 2;
 const DEFERRED_LIMIT: u64 = 64 << 20;
 /// How soon those who wait for the network notice that it is back.
 const NOTICE: Duration = Duration::from_millis(250);
-/// After so many answers that are too short the file on the server must be shorter than the list says.
-const SHORT_ANSWERS: u32 = 5;
 
 #[derive(Clone)]
 enum Origin {
@@ -229,10 +233,10 @@ async fn read_blob_async(blob: &web_sys::Blob, start: u64, end: u64) -> Result<V
 }
 
 /// Asks until the server has answered. A lost connection only delays the piece, so whoever waits for it goes on afterwards.
-/// An error is final.
+/// An error is final. So is a server that keeps answering with one.
 async fn download(remote: &Remote, start: u64, end: u64) -> Result<Vec<u8>, String> {
     let mut pause = line::FIRST_PAUSE;
-    let mut short = 0;
+    let mut answers = line::Answers::default();
     loop {
         while let Some(wait) = LINE.with(|line| line.borrow_mut().wait(Instant::now())) {
             sleep(wait.min(NOTICE)).await;
@@ -240,10 +244,8 @@ async fn download(remote: &Remote, start: u64, end: u64) -> Result<Vec<u8>, Stri
         let answer = match download_once(remote, start, end).await {
             Err(Failure::Passing) => None,
             Err(Failure::Final(reason)) => Some(Err(reason)),
-            Err(Failure::Short(reason)) => {
-                short += 1;
-                (short >= SHORT_ANSWERS).then_some(Err(reason))
-            }
+            Err(Failure::Short(reason)) => answers.short().then_some(Err(reason)),
+            Err(Failure::Status(reason)) => answers.failed().then_some(Err(reason)),
             Ok(bytes) => Some(Ok(bytes)),
         };
         if let Some(answer) = answer {
@@ -261,6 +263,8 @@ enum Failure {
     Passing,
     /// The browser can hand over the first part of an answer that was cut off as if it were all of it.
     Short(String),
+    /// An answer that may be another one next time.
+    Status(String),
     Final(String),
 }
 
@@ -275,10 +279,8 @@ async fn download_once(remote: &Remote, start: u64, end: u64) -> Result<Vec<u8>,
     let response: web_sys::Response = wasm_bindgen_futures::JsFuture::from(scope.fetch_with_str_and_init(&remote.url, &init)).await.map_err(|_| Failure::Passing)?.unchecked_into();
     let status = response.status();
     if status != 206 {
-        if line::may_pass(status) {
-            return Err(Failure::Passing);
-        }
-        return Err(Failure::Final(format!("failed to download {} (HTTP {status})", remote.url)));
+        let reason = format!("failed to download {} (HTTP {status})", remote.url);
+        return Err(if line::may_pass(status) { Failure::Status(reason) } else { Failure::Final(reason) });
     }
     let buffer = wasm_bindgen_futures::JsFuture::from(response.array_buffer().map_err(refused)?).await.map_err(|_| Failure::Passing)?;
     let bytes = whole(&buffer, start, end).map_err(Failure::Short)?;
@@ -358,9 +360,11 @@ fn fetch_span(remote: &Remote, start: u64, end: u64) -> io::Result<Vec<u8>> {
     result
 }
 
+/// Why a read that holds up the worker got nothing, like `Failure`.
 enum Refusal {
-    Passing(io::Error),
-    Short(io::Error),
+    Passing,
+    Short,
+    Status,
     Final(io::Error),
 }
 
@@ -368,19 +372,23 @@ enum Refusal {
 fn fetch_patiently(remote: &Remote, start: u64, end: u64) -> io::Result<Vec<u8>> {
     let started = Instant::now();
     let mut pause = line::FIRST_PAUSE;
-    let mut short = 0;
+    let mut answers = line::Answers::default();
     loop {
-        let reason = match fetch_range(remote, start, end) {
-            Ok(bytes) => return Ok(bytes),
-            Err(Refusal::Final(reason)) => return Err(reason),
-            Err(Refusal::Passing(reason)) => reason,
-            Err(Refusal::Short(reason)) => {
-                short += 1;
-                if short >= SHORT_ANSWERS { return Err(reason); }
-                reason
+        let enough = match fetch_range(remote, start, end) {
+            Ok(bytes) => {
+                TROUBLE.with(|trouble| trouble.borrow_mut().answered());
+                return Ok(bytes);
             }
+            Err(Refusal::Final(reason)) => return Err(reason),
+            Err(Refusal::Passing) => PATIENCE.get().is_some() && TROUBLE.with(|trouble| trouble.borrow().lasts()),
+            Err(Refusal::Short) => answers.short(),
+            Err(Refusal::Status) => answers.failed() || TROUBLE.with(|trouble| trouble.borrow().lasts()),
         };
-        if PATIENCE.get().is_some_and(|patience| started.elapsed() + pause > patience) { return Err(reason); }
+        // `l2-catalog` reads the package again later.
+        if enough || PATIENCE.get().is_some_and(|patience| started.elapsed() + pause > patience) {
+            TROUBLE.with(|trouble| trouble.borrow_mut().gave_up());
+            return Err(io::ErrorKind::ConnectionAborted.into());
+        }
         block(pause);
         pause = line::longer(pause);
     }
@@ -411,21 +419,19 @@ fn fetch_range(remote: &Remote, start: u64, end: u64) -> Result<Vec<u8>, Refusal
     request.open_with_async("GET", &remote.url, false).map_err(refused)?;
     request.set_response_type(web_sys::XmlHttpRequestResponseType::Arraybuffer);
     request.set_request_header("Range", &format!("bytes={start}-{end}")).map_err(refused)?;
-    let lost = || Refusal::Passing(io::Error::other(format!("failed to download {}: no connection", remote.url)));
-    request.send().map_err(|_| lost())?;
+    request.send().map_err(|_| Refusal::Passing)?;
     let status = request.status().map_err(refused)?;
-    if status == 0 { return Err(lost()); }
+    if status == 0 { return Err(Refusal::Passing); }
     let body = request.response().map_err(refused)?;
     let bytes = js_sys::Uint8Array::new(&body).to_vec();
     let expected = (end - start + 1) as usize;
-    let reason = || io::Error::other(format!("failed to download {} (HTTP {status}, {} bytes)", remote.url, bytes.len()));
     match status {
         206 if bytes.len() == expected => Ok(bytes),
         200 if bytes.len() as u64 == remote.size => Ok(bytes[start as usize..=end as usize].to_vec()),
         404 | 403 => Err(Refusal::Final(io::ErrorKind::NotFound.into())),
-        206 if bytes.len() < expected => Err(Refusal::Short(reason())),
-        status if line::may_pass(status) => Err(Refusal::Passing(reason())),
-        _ => Err(Refusal::Final(reason())),
+        200 | 206 => Err(Refusal::Short),
+        _ if line::may_pass(status) => Err(Refusal::Status),
+        _ => Err(Refusal::Final(io::Error::other(format!("failed to download {} (HTTP {status}, {} bytes)", remote.url, bytes.len())))),
     }
 }
 

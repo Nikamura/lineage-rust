@@ -76,6 +76,43 @@ test('prepared entry installs before draining packets in arrival order',async()=
     assert.equal(run('loading'),false);
 });
 
+test('a damaged prepared map is prepared anew once',async()=>{
+    for (const again of ['Promise.resolve({scene:"new",trace:"new",hit:false})','Promise.reject(new Error("quota"))']) {
+        const {state,messages,run}=worker();
+        await run(`
+            state.order=[];
+            client.settings=()=>"{}";
+            client.begin_world=scene=>{state.order.push(scene);state.scene=scene;};
+            client.step_world=()=>{if (state.scene==='damaged') throw new Error('scene cache: Truncated');return '{"entered":true}';};
+            client.finish_world=()=>{state.order.push('original');return '{"entered":true}';};
+            client.loading_stats=()=>"{}";
+            preparation={run:(tile,settings,neighbour,fresh)=>{state.order.push(Boolean(fresh));return fresh?${again}:Promise.resolve({scene:'damaged',trace:'damaged',hit:true});},cancel(){}};
+            loadWorld("23_24");
+        `);
+        assert.deepEqual(Array.from(state.order),[false,'damaged',true,again.includes('new",hit')?'new':'original']);
+        assert.equal(messages.some(message=>message.type==='entered'),true);
+        assert.equal(messages.some(message=>message.type==='disconnected'),false);
+    }
+});
+
+test('a freshly prepared map that is damaged ends the attempt',async()=>{
+    const {state,messages,run}=worker();
+    await run(`
+        client.settings=()=>"{}";
+        client.begin_world=()=>{throw new Error('scene cache: Truncated');};
+        preparation={run:()=>{state.runs=(state.runs||0)+1;return Promise.resolve({scene:'damaged',trace:'damaged',hit:state.runs===1});},cancel(){}};
+        loadWorld("23_24");
+    `);
+    assert.equal(state.runs,2);
+    assert.equal(messages.at(-1).type,'disconnected');
+});
+
+test('disconnect ends the preparation of the next map tile',()=>{
+    const {state,run}=worker();
+    run('tiles={cancel(){state.cancelled=true;}};disconnected(new Error("closed"));');
+    assert.equal(state.cancelled,true);
+});
+
 test('cache failure keeps the original load path available',async()=>{
     const {state,messages,run}=worker();
     await run(`

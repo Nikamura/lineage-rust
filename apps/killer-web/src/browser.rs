@@ -690,6 +690,9 @@ impl WebClient {
 
     pub fn take_tile_order(&mut self) -> Option<String> {self.runtime.as_mut()?.take_tile_order()}
 
+    /// Whether the last order still stands.
+    pub fn tile_wanted(&self) -> bool {self.runtime.as_ref().is_some_and(|runtime|runtime.tile_wanted())}
+
     pub fn tile_prepared(&mut self,id: u32,scene: web_sys::Blob,trace: web_sys::Blob) {
         if let Some(runtime)=&mut self.runtime {runtime.tile_prepared(id,Ok((scene,trace)),&mut self.renderer);}
     }
@@ -741,7 +744,7 @@ impl WebClient {
         self.environment = Environment::from_time(weather.base(), 12.0);
         self.timeenv=Some(weather);
         self.table_cache.keep(&mut runtime.client,tables);
-        for tile in ["","sky"] {self.renderer.set_tile_visible(tile,true);}
+        for tile in ["","sky"] {self.renderer.show_tile(tile);}
         // The page may have changed its size meanwhile.
         runtime.layout=self.touch_input.layout;
         runtime.resize((self.config.width,self.config.height),self.scale);
