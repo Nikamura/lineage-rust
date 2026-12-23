@@ -39,13 +39,17 @@ impl Surface {
 /// The pieces so far. The order they come in is the one that counts.
 #[derive(Default)]
 pub(super) struct Turns {
-    cells: FxHashMap<(IVec3, IVec3), Vec<Surface>>,
+    /// The last surface of a cube and direction.
+    cells: FxHashMap<u64, u32>,
+    /// Surfaces, each with the one before it in the same cube.
+    surfaces: Vec<(Surface, Option<u32>)>,
     pieces: Vec<(u32, (super::MaterialId, u32))>,
 }
 
 impl Turns {
+    /// Terrain and BSP have a place of their own in the order, so only the static meshes need this.
     pub fn take(&mut self, piece: &mut GpuDraw, draw: &MeshDraw) {
-        if !piece.solid || draw.kind == DrawKind::Bsp || !draw.instances.is_empty() {
+        if !piece.solid || draw.kind != DrawKind::StaticMesh || !draw.instances.is_empty() {
             return;
         }
         let number = self.pieces.len() as u32;
@@ -53,34 +57,42 @@ impl Turns {
         let mut turn = 0;
         for surface in surfaces(draw, number) {
             let steps = surface.normal * STEPS;
-            let [from, to] = [surface.low - NEAR, surface.high + NEAR].map(|corner| (corner / CELL).floor().as_ivec3());
-            for direction in rounded(steps) {
-                for x in from.x..=to.x {
-                    for y in from.y..=to.y {
-                        for z in from.z..=to.z {
-                            let Some(cell) = self.cells.get(&(direction, IVec3::new(x, y, z))) else { continue };
-                            for other in cell.iter().filter(|other| other.piece != number) {
-                                let (before, its_key) = self.pieces[other.piece as usize];
-                                if (before, its_key) > (turn, key) && surface.covers(other) {
-                                    turn = before + u32::from(its_key > key);
-                                }
-                            }
+            for cube in cubes(&surface) {
+                for direction in rounded(steps) {
+                    let mut next = self.cells.get(&cell(cube, direction)).copied();
+                    while let Some((other, before)) = next.map(|index| &self.surfaces[index as usize]) {
+                        next = *before;
+                        if other.piece == number {
+                            continue;
+                        }
+                        let (its_turn, its_key) = self.pieces[other.piece as usize];
+                        if (its_turn, its_key) > (turn, key) && surface.covers(other) {
+                            turn = its_turn + u32::from(its_key > key);
                         }
                     }
                 }
             }
             let direction = steps.round().as_ivec3();
-            for x in from.x..=to.x {
-                for y in from.y..=to.y {
-                    for z in from.z..=to.z {
-                        self.cells.entry((direction, IVec3::new(x, y, z))).or_default().push(surface);
-                    }
-                }
+            for cube in cubes(&surface) {
+                let index = self.surfaces.len() as u32;
+                let before = self.cells.insert(cell(cube, direction), index);
+                self.surfaces.push((surface, before));
             }
         }
         piece.turn = turn;
         self.pieces.push((turn, key));
     }
+}
+
+fn cubes(surface: &Surface) -> impl Iterator<Item = IVec3> + use<> {
+    let [from, to] = [surface.low - NEAR, surface.high + NEAR].map(|corner| (corner / CELL).floor().as_ivec3());
+    (from.x..=to.x).flat_map(move |x| (from.y..=to.y).flat_map(move |y| (from.z..=to.z).map(move |z| IVec3::new(x, y, z))))
+}
+
+/// One number for a cube and a direction. Two that are far apart may get the same one, which only costs time.
+fn cell(cube: IVec3, direction: IVec3) -> u64 {
+    let bits = |value: i32, count: u32| u64::from(value as u32 & ((1 << count) - 1));
+    [(cube.x, 14), (cube.y, 14), (cube.z, 14), (direction.x, 5), (direction.y, 5), (direction.z, 5)].into_iter().fold(0, |all, (value, count)| all << count | bits(value, count))
 }
 
 /// The step of a direction, and the next one where it is close to the border.

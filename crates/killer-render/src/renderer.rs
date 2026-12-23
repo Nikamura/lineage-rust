@@ -1938,11 +1938,16 @@ impl Renderer {
         let solid = |draw: &&GpuDraw| draw.solid && Self::fade_slot(&self.tiles, draw).is_none();
         for run in opaque.chunk_by_mut(|a, b| solid(a) == solid(b)) {
             if run.first().is_some_and(solid) {
-                // What was added later, as doors and spawned things are, stays after the rest.
                 run.sort_by_key(|draw| {
-                    let later = draw.moving.is_some() || draw.spawned.is_some();
-                    let grouped = after_the_shell(draw) && !later;
-                    (after_the_shell(draw), later, grouped.then_some((draw.turn, draw.material, draw.tile, draw.first_index)))
+                    // What was added later, as doors and spawned things are, stays after the rest.
+                    let group = match draw.kind {
+                        DrawKind::Bsp => 0,
+                        _ if draw.moving.is_some() || draw.spawned.is_some() => 3,
+                        DrawKind::Terrain => 1,
+                        _ => 2,
+                    };
+                    let grouped = matches!(group, 1 | 2);
+                    (group, grouped.then_some((draw.turn, draw.material, draw.tile, draw.first_index)))
                 });
             }
         }

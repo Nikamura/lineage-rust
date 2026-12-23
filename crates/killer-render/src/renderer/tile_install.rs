@@ -116,6 +116,7 @@ impl Renderer {
         self.terrain_range = scene.terrain_range;
         self.global_fog = scene.global_fog;
         self.fog_level = scene.global_fog.level;
+        self.pack_coming();
         true
     }
 
@@ -124,7 +125,6 @@ impl Renderer {
         let Some(tile) = self.tiles.iter_mut().find(|tile| tile.name == name) else { return false };
         tile.visible = true;
         tile.complete = true;
-        self.pack_coming();
         self.draws.show();
         true
     }
