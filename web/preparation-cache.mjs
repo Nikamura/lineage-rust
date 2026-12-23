@@ -10,7 +10,8 @@ export async function digest(value) {
 }
 
 export async function cacheKey(files,settings,tile,build) {
-    const options=Object.entries(JSON.parse(settings)).sort(([a],[b])=>compare(a,b));
+    // Where the windows are has no part in a map, and it changes with every window that is moved.
+    const options=Object.entries(JSON.parse(settings)).filter(([name])=>name!=='windowsinfo.ini').sort(([a],[b])=>compare(a,b));
     return digest(JSON.stringify({format:1,build,tile,options,files:manifest(files)}));
 }
 

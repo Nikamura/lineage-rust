@@ -8,7 +8,7 @@ pub struct Preferences {files: BTreeMap<String,String>,revision:u32}
 fn name(value: &str) -> Result<String,&'static str> {
     let value=value.to_ascii_lowercase();
     let order_file=value.strip_prefix("iwo/").is_some_and(|file| !file.is_empty() && file.bytes().all(|b| b.is_ascii_digit()||matches!(b,b'_'|b'.')||b.is_ascii_lowercase()));
-    if matches!(value.as_str(),"option.ini"|"chatfilter.ini") || order_file {Ok(value)}
+    if matches!(value.as_str(),"option.ini"|"chatfilter.ini"|"windowsinfo.ini") || order_file {Ok(value)}
     else {Err("file not allowed in web preferences")}
 }
 
@@ -45,6 +45,7 @@ mod tests {
     fn item_order_files_of_the_iwo_folder_are_allowed_and_nothing_else_outside_the_list() {
         let mut settings=Preferences::default();
         settings.set("iwo/1234_1.dat","01000000".into()).unwrap();
+        settings.set("WindowsInfo.ini","[7]\nposX=1\n".into()).unwrap();
         assert!(settings.set("iwo/../x","".into()).is_err());
         assert!(settings.set("iwo/","".into()).is_err());
         assert!(settings.set("other.ini","".into()).is_err());
