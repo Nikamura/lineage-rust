@@ -10,6 +10,7 @@ pub struct TileInstall {
     /// The projector of every draw that has one, by the number of the draw.
     projectors: rustc_hash::FxHashMap<usize, usize>,
     drawn: usize,
+    turns: Turns,
 }
 
 impl Renderer {
@@ -39,12 +40,12 @@ impl Renderer {
         });
         self.update_projector_visibility();
         let projectors = scene.projectors.iter().enumerate().flat_map(|(projector, state)| state.draws.iter().map(move |&draw| (draw, projector))).collect();
-        TileInstall { name: name.to_owned(), projectors, drawn: 0 }
+        TileInstall { name: name.to_owned(), projectors, drawn: 0, turns: Turns::default() }
     }
 
     /// Prepares draws for a tile that is there already, to take the place of others with `exchange_draws`.
     pub fn begin_exchange(&self, name: &str) -> TileInstall {
-        TileInstall { name: name.to_owned(), projectors: Default::default(), drawn: 0 }
+        TileInstall { name: name.to_owned(), projectors: Default::default(), drawn: 0, turns: Turns::default() }
     }
 
     fn installing(&self, install: &TileInstall) -> Option<usize> {
@@ -67,6 +68,8 @@ impl Renderer {
         let Some(tile) = self.installing(install) else { return false };
         for (draw, geometry) in draws.iter().zip(self.shared_geometry(draws)) {
             if let Some(mut gpu) = self.gpu_draw_geometry(draw, textures, tile, geometry) {
+                gpu.loose = Some(draw.indices.as_slice().into());
+                install.turns.take(&mut gpu, draw);
                 gpu.projector = install.projectors.get(&install.drawn).copied();
                 self.draws.prepare(gpu);
             }
@@ -121,6 +124,7 @@ impl Renderer {
         let Some(tile) = self.tiles.iter_mut().find(|tile| tile.name == name) else { return false };
         tile.visible = true;
         tile.complete = true;
+        self.pack_coming();
         self.draws.show();
         true
     }
@@ -128,8 +132,9 @@ impl Renderer {
     /// Shows the prepared draws instead of those of the same kind, like `replace_draws`.
     pub fn exchange_draws(&mut self, name: &str, kind: DrawKind) -> bool {
         let Some(tile) = self.tiles.iter().position(|tile| tile.name == name) else { return false };
-        let old = self.draws.remove_shown(|draw| draw.tile == tile && draw.material.context.kind == kind && !draw.is_decoration());
+        let old = self.draws.remove_shown(|draw| draw.tile == tile && draw.kind == kind && !draw.is_decoration());
         self.release_draws(old);
+        self.pack_coming();
         self.draws.show();
         true
     }

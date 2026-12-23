@@ -1,7 +1,7 @@
 //! The pieces of the loaded map. A town has tens of thousands of them and a view shows a few hundred, so an index by place
 //! keeps the rest out of the frame.
 
-use super::{GpuDraw, GpuMaterial};
+use super::GpuDraw;
 use crate::camera::Frustum;
 use glam::{Vec3, Vec4};
 use killer_assets::scene::ZoneLighting;
@@ -53,10 +53,6 @@ impl Draws {
         self.list.iter_mut().chain(&mut self.coming)
     }
 
-    pub fn materials_mut(&mut self) -> impl Iterator<Item = &mut GpuMaterial> {
-        self.list.iter_mut().chain(&mut self.coming).map(|draw| &mut draw.material)
-    }
-
     pub fn push(&mut self, draw: GpuDraw) {
         self.index = None;
         self.list.push(draw);
@@ -80,6 +76,11 @@ impl Draws {
     /// Adds a piece that is drawn only after `show`.
     pub fn prepare(&mut self, draw: GpuDraw) {
         self.coming.push(draw);
+    }
+
+    /// What waits for `show`, for changes that keep it unseen.
+    pub fn coming_mut(&mut self) -> &mut [GpuDraw] {
+        &mut self.coming
     }
 
     pub fn show(&mut self) {

@@ -155,6 +155,7 @@ pub fn kind_index(kind: DrawKind) -> u32 {
     }
 }
 
+#[derive(Clone, PartialEq)]
 pub struct DrawContext {
     pub ambient: killer_assets::scene::actor_lighting::Ambient,
     pub kind: DrawKind,
@@ -293,6 +294,11 @@ impl PipelineKey {
             (false, _) => CullMode::Back,
         };
         Self { src: pass.src, dst: pass.dst, alpha_blend: pass.alpha_blend, z_write: pass.z_write, z_test: pass.z_test, cull, bsp_projector: false, vertices, recipe }
+    }
+
+    /// Whether the pass replaces the picture wherever nothing is in front of it.
+    pub fn replaces(&self) -> bool {
+        self.src == BlendFactor::One && self.dst == BlendFactor::Zero && self.z_write && self.z_test
     }
 
     /// The pipeline of a pass under `UL2ColorModifier`'s alpha: `ONE/ZERO` is promoted to `SRCALPHA/INVSRCALPHA` and the alpha comes from the instance.

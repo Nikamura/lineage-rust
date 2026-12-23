@@ -113,7 +113,7 @@ impl Renderer {
             let mut output = Vec::new();
             for (source_index, source) in part.draws.iter().enumerate() {
                 for _ in 0..copies(e) {
-                    if let Some(mut gpu) = self.gpu_draw_at(source, textures, usize::MAX, u32::from(source.zone), None) {
+                    if let Some(mut gpu) = self.gpu_draw_with(source, textures, usize::MAX, u32::from(source.zone), None, self.own_geometry(source), false) {
                         gpu.source = source_index;
                         output.push(gpu);
                     }
@@ -139,7 +139,7 @@ impl Renderer {
         }
         for draw in actor.draws.iter_mut().flatten() {
             draw.zone = zone;
-            draw.material.context.zone = zone;
+            self.shared.get_mut(draw.material).context.zone = zone;
         }
     }
 
@@ -187,7 +187,7 @@ impl Renderer {
     pub fn remove_effect(&mut self, id: EffectId) {
         let Some(index) = self.particle_actors.iter().position(|a| a.effect.is_some_and(|e| e.id == id)) else { return };
         let actor = self.particle_actors.remove(index);
-        for draw in actor.draws.into_iter().flatten() { for pass in draw.material.passes { self.textures.release_material(pass.slot); self.materials.free.push(pass.slot); } }
+        self.release_draws(actor.draws.into_iter().flatten().collect());
     }
 
     pub fn effect_finished(&self, id: EffectId) -> bool {
@@ -262,7 +262,7 @@ impl Renderer {
                 let mut output = Vec::new();
                 for (source_index, source) in part.draws.iter().enumerate() {
                     for _ in 0..copies(e) {
-                        if let Some(mut gpu) = self.gpu_draw(source, textures, tile) {
+                        if let Some(mut gpu) = self.particle_draw(source, textures, tile) {
                             gpu.source = source_index;
                             output.push(gpu);
                         }
@@ -271,7 +271,7 @@ impl Renderer {
                             projected.material = material.clone();
                             projected.kind = killer_assets::scene::DrawKind::Projector;
                             projected.pass = Pass::Projector;
-                            if let Some(mut gpu) = self.gpu_draw(&projected, textures, tile) {
+                            if let Some(mut gpu) = self.particle_draw(&projected, textures, tile) {
                                 gpu.projector = Some(*projector);
                                 gpu.source = source_index;
                                 output.push(gpu);
@@ -299,16 +299,16 @@ impl Renderer {
             }
         }
         let mut kept = Vec::new();
-        for mut actor in self.particle_actors.drain(..) {
+        for mut actor in std::mem::take(&mut self.particle_actors) {
             if actor.effect.is_none() && actor.tile == index {
-                for draw in actor.draws.into_iter().flatten() { for pass in draw.material.passes { self.textures.release_material(pass.slot); self.materials.free.push(pass.slot); } }
+                self.release_draws(actor.draws.into_iter().flatten().collect());
             } else {
                 if actor.effect.is_none() && actor.tile > index {
                     actor.tile -= 1;
                     for draw in actor.draws.iter_mut().flatten() {
                         draw.tile -= 1;
                         draw.zone -= self.tiles[index].zone_count as u32;
-                        draw.material.context.zone = draw.zone;
+                        self.shared.get_mut(draw.material).context.zone = draw.zone;
                     }
                 }
                 kept.push(actor);
@@ -432,8 +432,9 @@ impl Renderer {
                     draw.index_count = indices.len() as u32;
                     draw.center = Vec3::from(actor.system.actor.location);
                     draw.radius = vertices.iter().map(|v| Vec3::from(v.position).distance(draw.center)).fold(0.0, f32::max);
-                    for pass in &draw.material.passes {
-                        let mut gpu = MaterialGpu::new(&draw.material.material, &draw.material.material.passes[pass.pass], &draw.material.context, state.elapsed);
+                    let material = self.shared.get(draw.material);
+                    for pass in &material.passes {
+                        let mut gpu = MaterialGpu::new(&material.material, &material.material.passes[pass.pass], &material.context, state.elapsed);
                         gpu.padding[0] = u32::from(definition.disable_fogging || actor.system.actor.disable_fogging);
                         if own_blend { gpu.tfactor = factor; }
                         self.materials.write(&self.queue, pass.slot, &gpu);

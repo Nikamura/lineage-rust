@@ -249,6 +249,11 @@ impl GpuTextures {
         }
     }
 
+    /// Whether the material of `slot` has a texture that moves by itself.
+    pub fn is_water(&self, slot: u32) -> bool {
+        self.wet.borrow().targets.contains_key(&slot)
+    }
+
     pub fn evaluate_material(&self, queue: &wgpu::Queue, slot: u32, time: f64) {
         let mut runtime = self.wet.borrow_mut();
         let WetRuntime { states, targets, random } = &mut *runtime;
