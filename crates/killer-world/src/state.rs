@@ -1,6 +1,7 @@
 use std::collections::{HashMap, VecDeque};
 use killer_platform::time::Instant;
 
+use glam::Vec3;
 use l2_net::game::{
     AcquireSkillInfo, AcquireSkillList, AskJoinAlliance, AskJoinParty, AskJoinPledge, BuyListSeed, DoorStatusUpdate,
     Earthquake, Friend, FriendRecvMsg, HennaEquipList, HennaInfo, HennaItemInfo, Hit, InventoryItem, ManagePledgePower,
@@ -259,13 +260,15 @@ pub struct StaticTarget {
     pub hp: Option<(i32, i32)>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// How far a ship's mesh is turned from its heading (Engine.dll 10491e50 and 10491fb3): the bow is at -Y.
+pub const VEHICLE_YAW: f32 = 16384.0;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Vehicle {
-    pub x: i32,
-    pub y: i32,
-    pub z: i32,
-    pub heading: i32,
-    pub dest: Option<[i32; 3]>,
+    pub position: Vec3,
+    /// The server's heading, 65536 to a turn. The ship itself lies at [`Vehicle::yaw`].
+    pub heading: f32,
+    pub dest: Option<Vec3>,
     pub move_speed: i32,
     pub rotation_speed: i32,
     pub state: i32,
@@ -274,10 +277,8 @@ pub struct Vehicle {
 impl Vehicle {
     pub fn from_info(info: &VehicleInfo) -> Vehicle {
         Vehicle {
-            x: info.x,
-            y: info.y,
-            z: info.z,
-            heading: info.heading,
+            position: Vec3::new(info.x as f32, info.y as f32, info.z as f32),
+            heading: info.heading as f32,
             dest: None,
             move_speed: 0,
             rotation_speed: 0,
@@ -288,7 +289,51 @@ impl Vehicle {
     pub fn depart(&mut self, departure: &VehicleDeparture) {
         self.move_speed = departure.move_speed;
         self.rotation_speed = departure.rotation_speed;
-        self.dest = Some([departure.to_x, departure.to_y, departure.to_z]);
+        self.dest = Some(Vec3::new(departure.to_x as f32, departure.to_y as f32, departure.to_z as f32));
+    }
+
+    /// Straight on to the destination, like the server's boat, while the ship comes about at its own pace.
+    pub fn sail(&mut self, dt: f32) {
+        let Some(dest) = self.dest else { return };
+        let left = dest - self.position;
+        if left.x != 0.0 || left.y != 0.0 {
+            let course = f64::from(left.y).atan2(f64::from(left.x)) * crate::movement::ROTATION_UNITS_PER_RADIAN;
+            let turn = (course as f32 - self.heading + 32768.0).rem_euclid(65536.0) - 32768.0;
+            let most = self.rotation_speed.max(0) as f32 * dt;
+            self.heading = (self.heading + turn.clamp(-most, most)).rem_euclid(65536.0);
+        }
+        let distance = left.length();
+        let advance = self.move_speed.max(0) as f32 * dt;
+        if advance >= distance {
+            self.position = dest;
+            self.dest = None;
+        } else {
+            self.position += left * (advance / distance);
+        }
+    }
+
+    /// The yaw of the ship's mesh and of the frame that places aboard are told in.
+    pub fn yaw(&self) -> i32 {
+        (self.heading + VEHICLE_YAW).round() as i32 & 0xffff
+    }
+
+    fn turned(&self, offset: Vec3, side: f32) -> Vec3 {
+        let (sin, cos) = (side * (self.heading + VEHICLE_YAW) * std::f32::consts::TAU / 65536.0).sin_cos();
+        Vec3::new(offset.x * cos - offset.y * sin, offset.x * sin + offset.y * cos, offset.z)
+    }
+
+    pub fn world(&self, local: Vec3) -> Vec3 {
+        self.position + self.turned(local, 1.0)
+    }
+
+    pub fn local(&self, world: Vec3) -> Vec3 {
+        self.turned(world - self.position, -1.0)
+    }
+
+    /// Where a place that was `place` aboard `old` has come to. Without a turn it is moved by the same amount as the ship,
+    /// so that nothing is lost to rounding on a long way.
+    pub fn carried(&self, old: &Vehicle, place: Vec3) -> Vec3 {
+        if self.heading == old.heading { place + (self.position - old.position) } else { self.world(old.local(place)) }
     }
 }
 

@@ -58,6 +58,9 @@ pub struct Runtime {
     cache: CharacterCache,
     items: crate::items::Items,
     fences: crate::server_objects::Fences,
+    ferries: crate::ferries::Ferries,
+    /// Ships whose files are still being read.
+    ship_requests: Vec<(crate::ferries::Request,killer_platform::deferred_io::Ticket)>,
     sound_bank: crate::world_sound::SoundBank,
     interface_sounds: crate::interface_sounds::InterfaceSounds,
     shakes: killer_world::camera_shake::ShakeSet,
@@ -209,7 +212,7 @@ impl Runtime {
         slices::breathe().await;
         let abnormal=crate::abnormal_host::AbnormalStates::prepared(&mut client);
         slices::breathe().await;
-        Ok(Self { layout,mobile:Default::default(),joystick:Default::default(),joystick_sent:None,surface_size:size,client,audio,audio_frame:None,audio_time:0.0,world,ui,orbit,ground,trace,tables,cache:{let mut cache=CharacterCache::default();cache.set_sound_config(sound_config);cache},items:Default::default(),fences:Default::default(),sound_bank:Default::default(),interface_sounds:Default::default(),shakes:Default::default(),fade:Default::default(),fade_shown:false,effects:Default::default(),flying_classes:Default::default(),abnormal,shared,walk_warned:Default::default(),walk_state:Default::default(),marks:Default::default(),level,zones,neighbours,moving_trace:Default::default(),options,video:None,labels:Vec::new(),lights,display,
+        Ok(Self { layout,mobile:Default::default(),joystick:Default::default(),joystick_sent:None,surface_size:size,client,audio,audio_frame:None,audio_time:0.0,world,ui,orbit,ground,trace,tables,cache:{let mut cache=CharacterCache::default();cache.set_sound_config(sound_config);cache},items:Default::default(),fences:Default::default(),ferries:Default::default(),ship_requests:Vec::new(),sound_bank:Default::default(),interface_sounds:Default::default(),shakes:Default::default(),fade:Default::default(),fade_shown:false,effects:Default::default(),flying_classes:Default::default(),abnormal,shared,walk_warned:Default::default(),walk_state:Default::default(),marks:Default::default(),level,zones,neighbours,moving_trace:Default::default(),options,video:None,labels:Vec::new(),lights,display,
             bank:TextureBank::new(),radar_toggle:false,binds,modern,context:egui::Context::default(),painter:egui_wgpu::Renderer::new(&device,format,Default::default()),chat:Vec::new(),crest_inbox:Default::default(),scale,tile:killer_assets::tiles::tile_name(anchor.x,anchor.y),online:spawn.is_some(),spectating:false,show_interface:false,camera_rest:0.0,camera_turn:0.0,camera_check:0.0,director:None,disconnect_accepted:false,leave_requested:false,exit_requested:false,keyboard_moving:false,walk_keys:Default::default(),keyboard_sent:None,turn_keys:0.0,cursor:None,hovered:None,loading_profile:[setup_ms,ui_ms-setup_ms,started.elapsed().as_secs_f64()*1000.0-ui_ms],profile:[0.0;4],profile_frames:0,load_worst:0.0,load_total:0.0,loads:0,inflight:Default::default(),item_queue:Default::default(),texture_queue:Default::default(),grass_queue:Default::default(),tile_work:Default::default(),banks_age:0.0,zone_music:Default::default(),music_zone:None,music_times,fishing_host:Default::default(),fishing_target:None,appendix:Default::default(),windows_age:0.0,unseen_age:0.0,windows_saved:None,console_mark:Default::default() })
     }
 
@@ -387,6 +390,8 @@ impl Runtime {
                 self.trace=crate::trace::TraceMesh::from_owned_scene(scene);
                 self.items.clear();
                 self.fences.clear();
+                self.ferries.clear();
+                self.ship_requests.clear();
                 self.clear_marks(renderer);
                 self.tile=tile;
                 for entity in self.world.me.iter_mut().chain(self.world.entities.values_mut()) {
@@ -618,11 +623,28 @@ impl Runtime {
         if let Some(me)=self.world.me.as_ref() {
             let target=hit.hit.position.to_array().map(|v|v as i32);
             let command=killer_world::NetCommand::MoveTo {target,origin:me.position.to_array().map(|v|v as i32)};
+            let command=self.around_ships(command,false,renderer);
             self.world.walk_ahead(Vec3::new(target[0] as f32,target[1] as f32,target[2] as f32));
             self.ui.keys.send(command);
             if let Some(command)=self.ui.tutorial.fire(killer_ui::tutorial::EVENT_MOVE) {self.ui.keys.send(command);}
         }
         Ok(())
+    }
+
+    /// What the server put into the world for somebody to bump into or stand on.
+    fn solid_objects(&self) -> Vec<killer_assets::collision::world::Spawned> {
+        let mut solid=self.fences.colliders(&self.world);
+        solid.extend(self.ferries.colliders(&self.world));
+        solid
+    }
+
+    fn around_ships(&mut self,command: killer_world::NetCommand,keys: bool,renderer: &Renderer) -> killer_world::NetCommand {
+        if self.world.vehicles.is_empty() {return command;}
+        let origin=self.world.me.as_ref().map_or(Vec3::ZERO,|me|me.position);
+        let view=crate::items::GeometryView {neighbours:&self.neighbours,lighting:&self.lights,bsp_tree:&self.level.bsp_tree,zones:self.zones};
+        let (views,spawned)=(crate::items::views(&view,Some(renderer),origin),self.solid_objects());
+        let (client,resources)=(&mut self.client,&mut self.shared.collision);
+        self.ferries.move_command(&self.world,command,keys,|from,to|crate::walk_world::floor_between(client,resources,&views,&spawned,from,to))
     }
 
     fn pick(&mut self,camera: &Camera,pixel: (f32,f32),renderer: &Renderer,swimming: bool) -> Result<Option<killer_assets::collision::world::Selection>,String> {
@@ -633,7 +655,7 @@ impl Runtime {
         let me=self.world.me.as_ref().map(|me|me.object_id);
         let targets=crate::input::move_click_targets(self.items.targets(&self.world),me,swimming);
         let query=crate::input::pick_query(origin,direction,self.ui.keys.shift);
-        let spawned=self.fences.colliders(&self.world);
+        let spawned=self.solid_objects();
         let selection=killer_assets::collision::world::trace_targets(&mut self.client,&mut self.shared.collision,&views,query,&targets,&spawned)?;
         Ok(selection.map(|selection|crate::input::bind_server_object(&self.world,selection)))
     }
@@ -787,6 +809,8 @@ impl Runtime {
         }
         self.advance_neighbours(renderer);
         renderer.set_movers_auto_tick(false);
+        self.world.tick_vehicles(dt);
+        self.ferries.sync(&self.world,renderer);
         renderer.tick_movers(dt);
         self.moving_trace.sync(renderer);
         let before=self.walk_state.snapshot(&self.world);
@@ -804,13 +828,17 @@ impl Runtime {
             let origin=self.world.me.as_ref().map_or(Vec3::ZERO,|me|me.position);
             let view=crate::items::GeometryView {neighbours:&self.neighbours,lighting:&self.lights,bsp_tree:&self.level.bsp_tree,zones:self.zones};
             let views=crate::items::views(&view,Some(renderer),origin);
-            let spawned=self.fences.colliders(&self.world);
+            let spawned=self.solid_objects();
             self.music_zone=killer_assets::collision::world::music_volume_at(&mut self.client,&mut self.shared.collision,&views,origin).unwrap_or_else(|error|{if self.walk_warned.insert(error.clone()) {log::warn!("zona de música: {error}");}None});
             let (_,error)=crate::walk_world::walk_entities(&mut self.client,&mut self.shared.collision,&mut self.walk_state,&mut self.world,crate::walk_world::Frame {before:&before,views:&views,spawned:&spawned,dt,options:&self.options});
             let calls=std::mem::take(&mut self.walk_state.calls);
             let (commands,stopped)=crate::walk_world::controller_commands(&mut self.world,&calls);
             if stopped {self.marks.state.delete(false);}
             for command in commands {self.ui.keys.send(command);}
+            if !self.spectating {
+                let (client,resources)=(&mut self.client,&mut self.shared.collision);
+                for command in self.ferries.step(&mut self.world,dt,|from,to|crate::walk_world::floor_between(client,resources,&views,&spawned,from,to)) {self.ui.keys.send(command);}
+            }
             self.cache.set_foot_volumes(&self.walk_state.foot);
             self.cache.set_swim_ticks(&self.walk_state.swim);
             if let Some(error)=error && self.walk_warned.insert(error.clone()) {log::warn!("física de andar: {error}");}
@@ -832,7 +860,7 @@ impl Runtime {
             crate::items::views(&view,Some(renderer),origin)
         };
         let extent=if self.orbit.settings.hit_check && !self.orbit.settings.volume_camera {0.1} else {0.0};
-        let camera_spawned=self.fences.colliders(&self.world);
+        let camera_spawned=self.solid_objects();
         let engine=std::cell::RefCell::new((&mut self.client,&mut self.shared.collision,&mut self.walk_warned));
         let trace=|from,to|{
             let mut guard=engine.borrow_mut();
@@ -976,6 +1004,20 @@ impl Runtime {
         for request in fence_requests {
             if let LoadResult::Fence {batch}=crate::loader::handle(&mut self.client,&mut self.shared,request) {self.fences.install(batch,renderer,&mut self.client);}
         }
+        let waiting=&mut self.ship_requests;
+        self.ferries.request_with(&self.world,&view,renderer,self.options.clipping,|request|{
+            if let LoadRequest::Ship {request}=request {waiting.push((request,Default::default()));}
+            true
+        });
+        for (request,ticket) in std::mem::take(&mut self.ship_requests) {
+            if !killer_platform::deferred_io::ready(&ticket) {self.ship_requests.push((request,ticket));continue;}
+            let resources=&mut self.shared.collision;
+            match self.client.attempt(|client|crate::ferries::build(client,resources,&request)) {
+                Ok(built)=>self.ferries.install(request.vehicle_id,built,renderer,&mut self.client),
+                Err(missing)=>self.ship_requests.push((request,missing)),
+            }
+            killer_platform::deferred_io::dispatch();
+        }
         let mut lines=crate::server_objects::lines(&self.world);
         if let Some(me)=self.world.me.as_ref().map(|me|me.object_id) {
             let eye=camera.eye;
@@ -1044,18 +1086,20 @@ impl Runtime {
             self.joystick.set_scale(layout.density as f64);
             self.mobile.tick_shot(&mut self.ui,&self.world,Instant::now());
             if self.mobile.busy(&self.ui) { self.joystick.reset(); }
-            if let Some(command)=self.joystick.drive(&mut self.world,&camera,&mut self.joystick_sent,|p| {
+            let command=self.joystick.drive(&mut self.world,&camera,&mut self.joystick_sent,|p| {
                 self.neighbours.ground_at(p,&self.ground).ground_at(p.x,p.y,p.z+200.,p.z-400.)
-            }) { self.ui.keys.send(command); }
+            });
+            if let Some(command)=command {let command=self.around_ships(command,true,renderer);self.ui.keys.send(command);}
         }
         if self.joystick.vector().is_none() {
             let keys=self.walk_keys;
             let held=self.ui.movement_keys_enabled() && !self.world.camera_fixed
                 && self.world.me.as_ref().is_some_and(|me|!me.dead);
             let vector=held.then(||crate::joystick::key_vector(keys.forward,keys.back,keys.left,keys.right)).flatten();
-            if let Some(command)=crate::joystick::drive_toward(vector,&mut self.world,&camera,&mut self.keyboard_sent,|p| {
+            let command=crate::joystick::drive_toward(vector,&mut self.world,&camera,&mut self.keyboard_sent,|p| {
                 self.neighbours.ground_at(p,&self.ground).ground_at(p.x,p.y,p.z+200.,p.z-400.)
-            }) { self.ui.keys.send(command); }
+            });
+            if let Some(command)=command {let command=self.around_ships(command,true,renderer);self.ui.keys.send(command);}
         }
         for cell in self.ui.take_zone_texture_requests() {
             let texture=self.client.catalog().texture_raw(&killer_ui::zone_title::zone_texture_name(cell)).and_then(|raw|{
