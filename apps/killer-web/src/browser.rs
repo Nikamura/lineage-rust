@@ -115,7 +115,7 @@ fn depth(device: &wgpu::Device, width: u32, height: u32) -> wgpu::Texture {
         label: Some("web-depth"),
         size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
         mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2,
-        format: DEPTH_FORMAT, usage: wgpu::TextureUsages::RENDER_ATTACHMENT, view_formats: &[],
+        format: DEPTH_FORMAT, usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING, view_formats: &[],
     })
 }
 
@@ -238,6 +238,13 @@ impl WebClient {
     pub fn saved_login(&self) -> String { killer_platform::saved_login() }
 
     pub fn restore_saved_login(&mut self, text: String) { killer_platform::set_saved_login(text); }
+
+    /// The frame limit of Options → Video, kept by the page in `localStorage`. The page's worker leaves the frames out.
+    pub fn frame_limit(&self) -> u32 { killer_platform::frame_limit() }
+
+    pub fn set_frame_limit(&mut self, limit: u32) {
+        killer_platform::set_frame_limit(if crate::runtime::options::FRAME_LIMITS.contains(&limit) { limit } else { 0 });
+    }
 
     pub fn login_start(&mut self, account: String, mut password: String) -> Result<(),JsValue> {
         if self.runtime.is_some() {self.load_lobby()?;}

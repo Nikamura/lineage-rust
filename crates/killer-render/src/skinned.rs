@@ -161,7 +161,7 @@ mod tests {
     use crate::headless::{CLEAR_RGBA, Headless};
     use crate::textures::TextureSource;
     use glam::{Vec3, vec3};
-    use killer_assets::scene::{Pass, Scene, ZoneLighting, texture_material};
+    use killer_assets::scene::{DrawKind, MeshDraw, Pass, Scene, Vertex, ZoneLighting, texture_material};
     use killer_assets::textures::{TextureData, TextureFormatKind, checker_image};
     use killer_assets::timeenv::TimeEnv;
     use std::sync::Arc;
@@ -326,13 +326,104 @@ mod tests {
     }
 
     #[test]
-    fn pawn_shadow_capture_uses_one_native_target_when_in_range() {
+    fn a_person_in_range_has_a_shadow() {
         let Ok(mut headless) = Headless::new(64, 64) else { return };
         let id = headless.renderer_mut().upload_character(&two_quads_two_bones(), &mut Checker);
         headless.renderer_mut().set_viewer(crate::renderer::Viewer { zone: 0, position: Vec3::new(0.0, -300.0, 0.0), dt: 0.0, veil: None });
         headless.renderer_mut().set_instances(&[instance(id, 0.0, vec![Mat4::IDENTITY; 2])]);
         headless.render(&camera(), &noon()).unwrap();
         assert_eq!(headless.renderer_mut().shadow_count(), 1);
+    }
+
+    /// The picture of two boards standing on a floor, side by side as two parts of one person, with the sun behind the camera.
+    fn person_on_a_floor(headless: &mut Headless, kind: DrawKind) {
+        let at = vec3(98000.0, 146000.0, -3300.0);
+        let corner = |x: f32, y: f32| Vertex { position: (at + vec3(x, y, -23.0)).to_array(), normal: [0.0, 0.0, 1.0], color: [1.0; 4], uv: [0.0; 2], mask_uv: [0.0; 2] };
+        let floor = MeshDraw {
+            instances: Vec::new(),
+            vertices: vec![corner(-900.0, -900.0), corner(900.0, -900.0), corner(900.0, 900.0), corner(-900.0, 900.0)],
+            // Seen from above whichever way it's wound.
+            indices: vec![0, 1, 2, 0, 2, 3, 0, 2, 1, 0, 3, 2],
+            material: texture_material(""),
+            mask: None,
+            kind,
+            sun_affect: true,
+            pass: Pass::Opaque,
+            zone: 0,
+            lightmap: None,
+            modulate_2x: true,
+            sector: None,
+            fade: None,
+            tint: None,
+            actor: None,
+        };
+        let renderer = headless.renderer_mut();
+        renderer.upload(&Scene { draws: vec![floor], zones: vec![ZoneLighting::default()], ..Default::default() }, &mut Checker);
+        let board = |low: f32, high: f32| CharacterMesh {
+            bones: vec![bone("Bip01")],
+            vertices: vec![vertex(-8.0, low, 0), vertex(8.0, low, 0), vertex(8.0, high, 0), vertex(-8.0, high, 0)],
+            indices: vec![0, 2, 1, 0, 3, 2],
+            sections: vec![section(0, 6)],
+            bind: vec![Mat4::IDENTITY],
+            inverse_bind: vec![Mat4::IDENTITY],
+            ..CharacterMesh::empty()
+        };
+        let parts = [board(-23.0, -10.0), board(-10.0, 23.0)].map(|mesh| {
+            let id = renderer.upload_character(&mesh, &mut Checker);
+            CharacterInstance { actor_position: at, light_sphere: [at.x, at.y, at.z, 40.0], world: Mat4::from_translation(at), ..instance(id, 0.0, vec![Mat4::IDENTITY]) }
+        });
+        renderer.set_viewer(crate::renderer::Viewer { zone: 0, position: at, dt: 0.0, veil: None });
+        renderer.set_instances(&parts);
+    }
+
+    /// How bright the floor is along the shadow, from the feet away from the sun, once without and once with the shadow.
+    fn along_the_shadow(headless: &mut Headless) -> [Vec<f32>; 2] {
+        let at = vec3(98000.0, 146000.0, -3300.0);
+        let environment = Environment { hour: 12.0, sun_dir: vec3(0.0, 1.0, -1.0), ..noon() };
+        let camera = Camera { eye: at + vec3(0.0, -10.0, 400.0), target: at + vec3(0.0, 0.0, -23.0), fov_x_deg: 30.0, near: 10.0, far: 60000.0 };
+        [false, true].map(|shadows| {
+            headless.renderer_mut().set_pawn_shadow(shadows, false);
+            let rgba = headless.render(&camera, &environment).unwrap();
+            let view_proj = camera.relative_view_proj(1.0);
+            (1..60).map(|step| {
+                let clip = view_proj * (at + vec3(0.0, step as f32, -23.0) - camera.eye).extend(1.0);
+                let pixel = [(clip.x / clip.w + 1.0) * 80.0, (1.0 - clip.y / clip.w) * 80.0].map(|v| v as usize);
+                rgba[(pixel[1] * 160 + pixel[0]) * 4..][..3].iter().map(|&v| f32::from(v)).sum()
+            }).collect()
+        })
+    }
+
+    #[test]
+    fn the_whole_body_has_a_shadow_on_every_kind_of_floor() {
+        for kind in [DrawKind::Bsp, DrawKind::Terrain, DrawKind::StaticMesh] {
+            for antialiasing in [0, 2] {
+                let Ok(mut headless) = Headless::new(160, 160) else { return };
+                let adapter = pollster::block_on(wgpu::Instance::default().request_adapter(&Default::default())).unwrap();
+                headless.renderer_mut().set_antialiasing(&adapter, antialiasing);
+                person_on_a_floor(&mut headless, kind);
+                let [without, with] = along_the_shadow(&mut headless);
+                assert_eq!(headless.renderer_mut().shadow_count(), 1);
+                let darker: Vec<bool> = without.iter().zip(&with).map(|(without, with)| *with < without * 0.8).collect();
+                // The sun is at 45 degrees, so the shadow is as long as the person is tall.
+                assert!(without.iter().all(|&light| light > 30.0) && darker[4..42].iter().all(|&dark| dark), "{kind:?} {antialiasing}: {darker:?}");
+                assert!(darker[50..].iter().all(|&dark| !dark), "{kind:?} {antialiasing}: {darker:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn lower_detail_leaves_no_shadow_behind() {
+        let Ok(mut headless) = Headless::new(160, 160) else { return };
+        person_on_a_floor(&mut headless, DrawKind::Bsp);
+        let [without, with] = along_the_shadow(&mut headless);
+        assert_ne!(without, with);
+        assert_eq!(headless.renderer_mut().shadow_count(), 1);
+        let environment = Environment { hour: 12.0, sun_dir: vec3(0.0, 1.0, -1.0), ..noon() };
+        for (shadows, lower_detail) in [(true, true), (false, false)] {
+            headless.renderer_mut().set_pawn_shadow(shadows, lower_detail);
+            headless.render(&camera(), &environment).unwrap();
+            assert_eq!(headless.renderer_mut().shadow_count(), 0);
+        }
     }
 
     #[test]

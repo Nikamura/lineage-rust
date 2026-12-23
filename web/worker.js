@@ -1,7 +1,9 @@
 import {Preparation} from './preparation-cache.mjs';
+import {FramePacer} from './frame-pacer.mjs';
 
 Error.stackTraceLimit=200;
 let client;
+const pacer=new FramePacer();
 let mobileView, keyboardRects;
 let preparation;
 let mountedFiles=[];
@@ -291,6 +293,7 @@ async function start(data) {
     mobileView=data.mobileView;
     if (mobileView) client.set_mobile_view(...mobileView);
     client.set_progress((name)=>stage('complete',name));
+    client.set_frame_limit(data.frameLimit || 0);
     beginFrames(data.preferences);
     postMessage({type:'engineReady'});
     client.restore_preferences(data.preferences);
@@ -400,10 +403,11 @@ function beginFrames(initialPreferences) {
     let preferences = initialPreferences;
     let settingsRevision = client.settings_revision();
     let login = client.saved_login();
+    pacer.limit = client.frame_limit();
     let measuredAt=performance.now(),frames=0,cpu=0,worst=0;
     const frame = time => {
         if (failed) return;
-        if (depth>0) {requestAnimationFrame(frame);return;}
+        if (depth>0 || !pacer.due(time)) {requestAnimationFrame(frame);return;}
         try {
             const frameStarted=performance.now();
             client.frame(time / 1000);
@@ -438,6 +442,8 @@ function beginFrames(initialPreferences) {
             if (revision !== settingsRevision) {settingsRevision=revision;postMessage({type:'settings',text:client.settings()});}
             const savedLogin = client.saved_login();
             if (savedLogin !== login) { login = savedLogin; postMessage({type:'login',text:savedLogin}); }
+            const limit = client.frame_limit();
+            if (limit !== pacer.limit) {pacer.limit=limit;postMessage({type:'frameLimit',value:limit});}
             requestAnimationFrame(frame);
         } catch (error) { failure(error); }
     };
@@ -449,8 +455,9 @@ onmessage = ({ data }) => idle(()=>handle(data));
 function handle(data) {
     if (failed) return;
     if (data.type === 'watch') {channel={name:data.name,url:data.feed};if (started) void watch(channel.name,channel.url);return;}
-    if (data.type === 'start') { channel={name:data.watch,url:data.feed};start(data).catch(failure); return; }
+    if (data.type === 'start') { channel={name:data.watch,url:data.feed};pacer.active=data.active!==false;start(data).catch(failure); return; }
     if (data.type === 'files') {deliverFiles(data);return;}
+    if (data.type === 'active') {pacer.active=data.value;return;}
     if (!client) return;
     if (data.type === 'refresh') {refreshFile(data.name,data.file);return;}
     if (data.type === 'refreshAll') {

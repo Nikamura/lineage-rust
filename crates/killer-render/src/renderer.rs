@@ -4,6 +4,7 @@ use crate::fog::{FogFrame, FogInput, FogState};
 use crate::headless::CLEAR_RGBA;
 use crate::pipeline::{COLOR_FORMAT, CUBE_BINDING, CameraUniform, DrawContext, LIGHTMAP_BINDING, MASK_BINDING, MATERIAL_BINDING, MATERIAL_STRIDE, MAX_STAGES, MaterialGpu, PipelineId, PipelineKey, Pipelines, STAGE_BINDINGS, Vertices, ZoneUniform, modifier_class};
 use crate::present::Present;
+use crate::shadows::{self, Caster, Shadows};
 use crate::recipe::{Bindings, Recipe};
 use crate::skinned::{CharacterId, CharacterInstance, ObjectUniform, Palette, SkinnedVertex, aligned_stride, valid_sections};
 use crate::sky::{QUAD_INDICES, body_quad, flare_quad, flare_visible, lens_flare, pixel_projection, place_body, project, sky_camera};
@@ -16,14 +17,13 @@ use killer_assets::scene::sky::{Flare, SkyBodyDraw, SkyTint, flare_material};
 use killer_assets::scene::actor_view::{ActorView, FrameInput, Levels, LodInput};
 use killer_assets::scene::props::{lod_for, time_reactor_shows};
 use killer_assets::scene::lights::{MAX_HARDWARE_LIGHTS, PointLight};
-use killer_assets::scene::{texture_material, ActorCull, DrawKind, GlobalFog, MeshDraw, Pass, Scene, SectorBounds, ZoneLighting};
+use killer_assets::scene::{ActorCull, DrawKind, GlobalFog, MeshDraw, Pass, Scene, SectorBounds, ZoneLighting};
 use ue2_level::L2FogInfo;
 use killer_assets::textures::TextureData;
 use killer_assets::tiles::tile_name;
 use std::sync::Arc;
-use std::collections::HashSet;
 use killer_ui::draw::DrawList;
-use l2_catalog::{AlphaOp, BlendFactor, ColorOp, CoordSource, FogMode, Material, StageSource};
+use l2_catalog::{Material, StageSource};
 use std::num::NonZeroU64;
 use wgpu::util::DeviceExt;
 
@@ -254,87 +254,8 @@ struct DrawInstance {
     collision_height: f32,
     shadow_caster: bool,
     radius: f32,
-}
-
-struct ShadowTarget {
-    _color: wgpu::Texture,
-    color_view: wgpu::TextureView,
-    _blurred: wgpu::Texture,
-    blurred_view: wgpu::TextureView,
-    blurred_array_view: wgpu::TextureView,
-    blur_group: wgpu::BindGroup,
-    _depth: wgpu::Texture,
-    depth_view: wgpu::TextureView,
-    owner: Option<i32>,
-}
-
-struct ShadowTargets {
-    entries: Vec<ShadowTarget>,
-}
-
-impl ShadowTargets {
-    fn new(device: &wgpu::Device, blur: &crate::shadow_blur::ShadowBlur) -> Self {
-        let entries = (0..crate::shadow::SHADOW_TARGETS)
-            .map(|_| {
-                let color = device.create_texture(&wgpu::TextureDescriptor {
-                    label: Some("sombra do pawn"),
-                    size: wgpu::Extent3d { width: crate::shadow::SHADOW_SIZE, height: crate::shadow::SHADOW_SIZE, depth_or_array_layers: 1 },
-                    mip_level_count: 1,
-                    sample_count: 1,
-                    dimension: wgpu::TextureDimension::D2,
-                    format: crate::pipeline::COLOR_FORMAT,
-                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-                    view_formats: &[],
-                });
-                let depth = device.create_texture(&wgpu::TextureDescriptor {
-                    label: Some("profundidade da sombra do pawn"),
-                    size: wgpu::Extent3d { width: crate::shadow::SHADOW_SIZE, height: crate::shadow::SHADOW_SIZE, depth_or_array_layers: 1 },
-                    mip_level_count: 1,
-                    sample_count: 1,
-                    dimension: wgpu::TextureDimension::D2,
-                    format: crate::pipeline::DEPTH_FORMAT,
-                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-                    view_formats: &[],
-                });
-                let color_view = color.create_view(&wgpu::TextureViewDescriptor::default());
-                let color_array_view = color.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), array_layer_count: Some(1), ..Default::default() });
-                let blurred = device.create_texture(&wgpu::TextureDescriptor {
-                    label: Some("sombra do pawn desfocada"),
-                    size: wgpu::Extent3d { width: crate::shadow::SHADOW_SIZE, height: crate::shadow::SHADOW_SIZE, depth_or_array_layers: 1 },
-                    mip_level_count: 1,
-                    sample_count: 1,
-                    dimension: wgpu::TextureDimension::D2,
-                    format: crate::pipeline::COLOR_FORMAT,
-                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-                    view_formats: &[],
-                });
-                let blurred_view = blurred.create_view(&wgpu::TextureViewDescriptor::default());
-                let blurred_array_view = blurred.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), array_layer_count: Some(1), ..Default::default() });
-                let blur_group = blur.group(device, &color_array_view);
-                let depth_view = depth.create_view(&wgpu::TextureViewDescriptor::default());
-                ShadowTarget { _color: color, color_view, _blurred: blurred, blurred_view, blurred_array_view, blur_group, _depth: depth, depth_view, owner: None }
-            })
-            .collect();
-        Self { entries }
-    }
-
-    fn begin_frame(&mut self) {
-        for target in &mut self.entries {
-            target.owner = None;
-        }
-    }
-
-    fn acquire(&mut self, actor_id: i32) -> Option<usize> {
-        let index = self.entries.iter().position(|target| target.owner == Some(actor_id)).or_else(|| self.entries.iter().position(|target| target.owner.is_none()))?;
-        self.entries[index].owner = Some(actor_id);
-        Some(index)
-    }
-}
-
-struct ShadowProjector {
-    material: GpuMaterial,
-    over_instances: PipelineId,
-    projection: crate::shadow::Projection,
+    /// What the body takes up: its middle, then its radius.
+    sphere: glam::Vec4,
 }
 
 struct ObjectBuffers {
@@ -393,6 +314,8 @@ pub struct Renderer {
     samplers: [wgpu::Sampler; 2],
     texture_filtering: crate::video::TextureFiltering,
     color_format: wgpu::TextureFormat,
+    /// The samples per pixel the player asked for. `sample_count` is what is in use.
+    antialiasing: u32,
     sample_count: u32,
     multisample_frame: Option<crate::video::MultisampleFrame>,
     draws: Draws,
@@ -439,9 +362,7 @@ pub struct Renderer {
     object_bytes: Vec<u8>,
     palette_matrices: Vec<[[f32; 4]; 4]>,
     object_buffers: ObjectBuffers,
-    shadow_targets: ShadowTargets,
-    shadow_blur: crate::shadow_blur::ShadowBlur,
-    shadow_projectors: Vec<ShadowProjector>,
+    shadows: Shadows,
     pawn_shadow: bool,
     keep_min_frame_rate: bool,
     materials: MaterialSlots,
@@ -481,8 +402,7 @@ impl Renderer {
         let stride = aligned_stride(size_of::<ObjectUniform>() as u64, u64::from(device.limits().min_uniform_buffer_offset_alignment));
         let object_buffers = object_buffers(&device, &pipelines.object_layout, stride, OBJECT_SLOTS, PALETTE_MATRICES);
         let materials = MaterialSlots::new(&device, MATERIAL_SLOTS);
-        let shadow_blur = crate::shadow_blur::ShadowBlur::new(&device, &queue, COLOR_FORMAT, crate::shadow::SHADOW_SIZE);
-        let shadow_targets = ShadowTargets::new(&device, &shadow_blur);
+        let shadows = Shadows::new(&device);
         let ui = UiRenderer::new(&device, COLOR_FORMAT);
         let world_text = UiRenderer::new_premultiplied(&device, COLOR_FORMAT);
         let lines = crate::lines::LineRenderer::new(&device, COLOR_FORMAT, 1);
@@ -498,6 +418,7 @@ impl Renderer {
             samplers,
             texture_filtering: crate::video::TextureFiltering { trilinear: true, mipmaps: true },
             color_format,
+            antialiasing: 1,
             sample_count: 1,
             multisample_frame: None,
             draws: Draws::default(),
@@ -544,9 +465,7 @@ impl Renderer {
             object_bytes: Vec::new(),
             palette_matrices: Vec::new(),
             object_buffers,
-            shadow_targets,
-            shadow_blur,
-            shadow_projectors: Vec::new(),
+            shadows,
             pawn_shadow: true,
             keep_min_frame_rate: false,
             materials,
@@ -636,10 +555,10 @@ impl Renderer {
     pub fn set_postprocess(&mut self, settings: crate::postprocess::PostProcessSettings) -> Result<(), &'static str> {
         settings.validate()?;
         if settings.active() && !crate::postprocess::supported(&self.device) { return Err("postprocess target formats unavailable"); }
-        if settings.active() && self.sample_count != 1 { return Err("postprocess requires antialiasing disabled"); }
         if !settings.active() {
             self.pipelines.set_color_format(&self.device, COLOR_FORMAT);
             if let Some(postprocess) = &mut self.postprocess { postprocess.settings = settings; }
+            self.update_sample_count();
             return Ok(());
         }
         self.present.get_or_insert_with(|| Present::new(&self.device, self.color_format));
@@ -648,15 +567,21 @@ impl Renderer {
             self.postprocess = Some(crate::postprocess::PostProcess::new(&self.device, settings, self.time));
         } else if let Some(postprocess) = &mut self.postprocess { postprocess.set_settings(&self.device, settings); }
         self.pipelines.set_color_format(&self.device, format);
+        self.update_sample_count();
         Ok(())
     }
 
-    pub fn set_antialiasing(&mut self, adapter: &wgpu::Adapter, index: i32) -> Result<(), &'static str> {
-        if index < 0 || index > crate::video::multisample_capability(adapter, &self.device) {
-            return Err("unsupported multisample selection");
-        }
-        let count = match index { 1 => 2, 2 => 4, _ => 1 };
-        if count != 1 && self.postprocess.as_ref().is_some_and(|postprocess| postprocess.settings.active()) { return Err("antialiasing requires postprocess disabled"); }
+    /// `value` is `AntiAliasing` of `option.ini`, which can hold anything: what this device can't do is off.
+    pub fn set_antialiasing(&mut self, adapter: &wgpu::Adapter, value: i32) {
+        let counts = crate::video::multisample_counts(adapter, &self.device);
+        let choice = crate::video::antialiasing_choice(counts, value) as usize;
+        self.antialiasing = if choice == 0 { 1 } else { counts[choice - 1] };
+        self.update_sample_count();
+    }
+
+    /// The screen effects draw with one sample per pixel, so there is no antialiasing while one of them is on.
+    fn update_sample_count(&mut self) {
+        let count = if self.postprocess.as_ref().is_some_and(|postprocess| postprocess.settings.active()) { 1 } else { self.antialiasing };
         if count != self.sample_count {
             self.pipelines.set_sample_count(&self.device, count);
             self.ui.set_sample_count(&self.device, COLOR_FORMAT, count);
@@ -665,7 +590,6 @@ impl Renderer {
             self.sample_count = count;
             self.multisample_frame = None;
         }
-        Ok(())
     }
 
     pub fn texture_filtering(&self) -> crate::video::TextureFiltering {
@@ -841,7 +765,7 @@ impl Renderer {
     pub fn clear(&mut self) {
         self.door_bindings.clear();
         self.l2_event_actors.clear();
-        self.clear_shadow_projectors();
+        self.shadows.clear();
         self.moving_time = self.time;
         let (effects, map): (Vec<_>, Vec<_>) = self.particle_actors.drain(..).partition(|actor| actor.effect.is_some());
         self.particle_actors = effects;
@@ -1464,6 +1388,7 @@ impl Renderer {
                 collision_height: instance.collision_height,
                 shadow_caster: instance.shadow_caster,
                 radius,
+                sphere: instance.light_sphere.into(),
             });
         }
         if !self.instances.is_empty()
@@ -1487,8 +1412,9 @@ impl Renderer {
         (self.object_bytes.len() / self.object_buffers.stride as usize, self.palette_matrices.len())
     }
 
+    /// How many people had a shadow in the last picture.
     pub fn shadow_count(&self) -> usize {
-        self.shadow_targets.entries.iter().filter(|target| target.owner.is_some()).count()
+        self.shadows.count()
     }
 
     pub fn visible_draw_count(&self, camera: &Camera, aspect: f32) -> usize {
@@ -1622,133 +1548,70 @@ impl Renderer {
         self.slot_group(&CameraUniform { view_proj: camera.view_proj(aspect).to_cols_array_2d(), view: camera.view().to_cols_array_2d(), eye: camera.eye.extend(1.0).to_array(), relative_view_proj: camera.relative_view_proj(aspect).to_cols_array_2d() })
     }
 
-    fn shadow_group0(&self, projection: &crate::shadow::Projection) -> wgpu::BindGroup {
-        self.slot_group(&CameraUniform { view_proj: projection.view_proj.to_cols_array_2d(), view: Mat4::IDENTITY.to_cols_array_2d(), eye: projection.camera.extend(1.0).to_array(), relative_view_proj: CameraUniform::relative(projection.view_proj, projection.camera) })
-    }
-
-    fn shadow_material(&mut self, target: usize, projection: &crate::shadow::Projection) -> Option<GpuMaterial> {
-        let mut material = texture_material("");
-        material.root_class = "projectormaterial".to_owned();
-        material.transparent = true;
-        material.stages[0].coord_source = CoordSource::Projection { matrix: projection.texture_matrix.to_cols_array_2d(), divide_z: true };
-        material.stages[0].color_op = ColorOp::SelectTexture;
-        material.stages[0].alpha_op = AlphaOp::Texture;
-        {
-            let pass = material.passes.first_mut()?;
-            pass.src = BlendFactor::SrcAlpha;
-            pass.dst = BlendFactor::InvSrcAlpha;
-            pass.alpha_blend = true;
-            pass.z_write = false;
-            pass.z_test = true;
-            pass.fog = FogMode::Black;
-            pass.lit = false;
-            pass.light_after = 1;
+    /// The people with a shadow in this picture, whose outlines it draws.
+    fn outline_shadows(&mut self, encoder: &mut wgpu::CommandEncoder, camera: &Camera, aspect: f32, environment: &Environment, depth: &wgpu::TextureView) -> Vec<Caster> {
+        self.shadows.clear();
+        if !self.pawn_shadow || self.keep_min_frame_rate || !Shadows::can_read(depth) {
+            return Vec::new();
         }
-        let pass = material.passes.first()?;
-        self.reserve_materials(1);
-        let slot = self.materials.take()?;
-        let gpu = MaterialGpu::new(&material, pass, &DrawContext { ambient: Default::default(), kind: DrawKind::Projector, sun_affect: false, zone: 0, has_mask: false, lightmap_slices: 0, modulate_2x: false, fade: None, tint: None }, self.time);
-        self.materials.write(&self.queue, slot, &gpu);
-        let key = PipelineKey::of(pass, DrawKind::Projector, Vertices::Static, Recipe::of(&gpu));
-        let pipeline = self.pipelines.prepare(&self.device, key);
-        let target_view = Arc::new(self.shadow_targets.entries[target].blurred_array_view.clone());
-        let views = PassViews {
-            textures: std::iter::once(target_view).chain((1..MAX_STAGES).map(|_| self.textures.white_array())).collect(),
-            clamps: vec![true; MAX_STAGES],
-            cube: self.textures.white_cube(),
-            mask: self.textures.white(),
-            lightmap: self.textures.white_array(),
-        };
-        let bind_group = bind_material(&self.device, &mut self.pipelines, &self.samplers, &self.materials.buffer, slot, &views, key.recipe.bindings());
-        Some(GpuMaterial { material, context: DrawContext { ambient: Default::default(), kind: DrawKind::Projector, sun_affect: false, zone: 0, has_mask: false, lightmap_slices: 0, modulate_2x: false, fade: None, tint: None }, passes: vec![GpuPass { key, pipeline, faded: None, bind_group, views, slot, animated: false, pass: 0, fades: false }] })
-    }
-
-    fn clear_shadow_projectors(&mut self) {
-        for projector in self.shadow_projectors.drain(..) {
-            for pass in projector.material.passes {
-                self.textures.release_material(pass.slot); self.materials.free.push(pass.slot);
-            }
-        }
-    }
-
-    fn render_shadows(&mut self, encoder: &mut wgpu::CommandEncoder, environment: &Environment) {
-        if !self.pawn_shadow || self.keep_min_frame_rate {
-            return;
-        }
-        let Some(viewer) = self.viewer else { return };
-        self.clear_shadow_projectors();
-        self.shadow_targets.begin_frame();
-        let mut seen = HashSet::new();
-        let candidates: Vec<_> = self.instances.iter().filter(|instance| instance.shadow_caster && seen.insert(instance.actor_id)).copied().collect();
-        for instance in candidates {
-            if crate::shadow::hidden(false, true, instance.position.to_array(), None, Some(crate::shadow::Viewer { controller: viewer.position.to_array(), pawn: None }), 0.2) {
-                continue;
-            }
-            let mut light = crate::shadow::LightInfo { blob: false, direction: [0.0, 0.0, 10.0], distance: 1500.0, max_trace_distance: 1500 };
-            light.update(crate::shadow::LightContext {
-                default_shadow: 0,
-                has_viewport: true,
-                pawn: Some(viewer.position.to_array()),
-                projector: instance.position.to_array(),
-                owner: None,
-                clipping_range: 0.2,
-                sun: Some(crate::shadow::Sun { hour: f64::from(environment.hour), direction: environment.sun_dir.to_array() }),
-                has_actor: true,
-                collision_height: instance.collision_height,
-            });
-            let projection = crate::shadow::projection(instance.position, instance.radius, glam::Vec3::from(light.direction), light.distance);
-            let Some(target_index) = self.shadow_targets.acquire(instance.actor_id) else { break };
-            let target = &self.shadow_targets.entries[target_index];
-            let group0 = self.shadow_group0(&projection);
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("silhueta da sombra"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: &target.color_view, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store }, depth_slice: None })],
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment { view: &target.depth_view, depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Store }), stencil_ops: None }),
-                ..Default::default()
-            });
-            pass.set_pipeline(&self.pipelines.shadow);
-            pass.set_bind_group(0, &group0, &[]);
-            pass.set_bind_group(1, &self.object_buffers.bind_group, &[instance.offset]);
-            let Some(character) = self.characters.get(instance.character).and_then(Option::as_ref) else { continue };
-            pass.set_vertex_buffer(0, character.vertices.slice(..));
-            pass.set_index_buffer(character.indices.slice(..), wgpu::IndexFormat::Uint32);
-            for section in &character.sections {
-                pass.draw_indexed(section.first_index..section.first_index + section.index_count, 0, 0..1);
-            }
-            drop(pass);
-            self.shadow_blur.draw(encoder, &self.shadow_targets.entries[target_index].blur_group, &self.shadow_targets.entries[target_index].blurred_view);
-            if let Some(material) = self.shadow_material(target_index, &projection) && let Some(pass) = material.passes.first() {
-                let over_instances = self.pipelines.prepare(&self.device, PipelineKey { vertices: Vertices::Instanced, ..pass.key });
-                self.shadow_projectors.push(ShadowProjector { material, over_instances, projection });
-            }
-        }
-    }
-
-    fn draw_shadow_projectors<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>, near: &[u32]) {
-        for projector in &self.shadow_projectors {
-            let Some(gpu_pass) = projector.material.passes.first() else { continue };
-            let camera = crate::camera::Camera {
-                eye: projector.projection.camera,
-                target: projector.projection.origin,
-                fov_x_deg: projector.projection.fov_deg,
-                near: 1.0,
-                far: projector.projection.distance * 2.0,
-            };
-            let frustum = camera.frustum(1.0);
-            pass.set_bind_group(1, &gpu_pass.bind_group, &[0]);
-            let mut bound: Option<(&wgpu::Buffer, &wgpu::Buffer)> = None;
-            for draw in near.iter().map(|&draw| self.draws.get(draw)).filter(|draw| draw.index_count != 0 && matches!(draw.material.context.kind, DrawKind::Bsp | DrawKind::Terrain | DrawKind::StaticMesh) && self.tile_visible(draw) && frustum.contains_sphere(draw.center, draw.radius)) {
-                let Some(pipeline) = self.pipelines.get(if draw.instances.is_some() { projector.over_instances } else { gpu_pass.pipeline }) else { continue };
-                pass.set_pipeline(pipeline);
-                if let Some(instances) = &draw.instances { pass.set_vertex_buffer(1, instances.slice(..)); }
-                if bound != Some((&draw.vertices, &draw.indices)) {
-                    pass.set_vertex_buffer(0, draw.vertices.slice(..));
-                    pass.set_index_buffer(draw.indices.slice(..), wgpu::IndexFormat::Uint32);
-                    bound = Some((&draw.vertices, &draw.indices));
+        let Some(viewer) = self.viewer else { return Vec::new() };
+        let player = self.view_target.unwrap_or(viewer.position);
+        let frustum = camera.frustum(aspect);
+        let mut people: Vec<(f32, Caster, &[DrawInstance])> = self
+            .instances
+            .chunk_by(|a, b| a.actor_id == b.actor_id)
+            .filter_map(|parts| {
+                let first = parts.iter().find(|part| part.shadow_caster)?;
+                let distance = first.position.distance(player);
+                if distance >= shadows::RANGE {
+                    return None;
                 }
-                pass.draw_indexed(draw.first_index..draw.first_index + draw.index_count, draw.base_vertex, 0..draw.instance_count);
-            }
+                let center = first.sphere.truncate();
+                let radius = parts.iter().filter(|part| part.shadow_caster).map(|part| part.sphere.truncate().distance(center) + part.sphere.w).fold(1.0, f32::max);
+                let mut light = crate::shadow::LightInfo { blob: false, direction: [0.0, 0.0, 10.0], distance: 1500.0, max_trace_distance: 1500 };
+                light.update(crate::shadow::LightContext {
+                    default_shadow: 0,
+                    has_viewport: true,
+                    pawn: Some(player.to_array()),
+                    projector: first.position.to_array(),
+                    owner: None,
+                    clipping_range: 0.2,
+                    sun: Some(crate::shadow::Sun { hour: f64::from(environment.hour), direction: environment.sun_dir.to_array() }),
+                    has_actor: true,
+                    collision_height: first.collision_height,
+                });
+                let caster = Caster::new(center, radius, first.collision_height, light.direction.into(), 1.0);
+                let (middle, reach) = caster.bounds();
+                frustum.contains_sphere(middle, reach).then_some((distance, caster, parts))
+            })
+            .collect();
+        people.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let first_without = people.get(shadows::MAX_CASTERS).map(|person| person.0);
+        people.truncate(shadows::MAX_CASTERS);
+        for (distance, caster, _) in &mut people {
+            caster.opacity = shadows::opacity(*distance, first_without);
         }
+        let groups: Vec<wgpu::BindGroup> = people
+            .iter()
+            .map(|(_, caster, _)| {
+                let outline = caster.outline().to_cols_array_2d();
+                self.slot_group(&CameraUniform { view_proj: outline, view: Mat4::IDENTITY.to_cols_array_2d(), eye: caster.center.extend(1.0).to_array(), relative_view_proj: outline })
+            })
+            .collect();
+        self.shadows.outline(encoder, people.len(), |pass, index| {
+            pass.set_pipeline(&self.pipelines.shadow);
+            pass.set_bind_group(0, &groups[index], &[]);
+            for part in people[index].2.iter().filter(|part| part.shadow_caster) {
+                let Some(character) = self.characters.get(part.character).and_then(Option::as_ref) else { continue };
+                pass.set_bind_group(1, &self.object_buffers.bind_group, &[part.offset]);
+                pass.set_vertex_buffer(0, character.vertices.slice(..));
+                pass.set_index_buffer(character.indices.slice(..), wgpu::IndexFormat::Uint32);
+                for section in character.sections.iter().filter(|section| !section.translucent) {
+                    pass.draw_indexed(section.first_index..section.first_index + section.index_count, 0, 0..1);
+                }
+            }
+        });
+        people.into_iter().map(|(_, caster, _)| caster).collect()
     }
 
     pub fn render(&mut self, encoder: &mut wgpu::CommandEncoder, output: &wgpu::TextureView, depth: &wgpu::TextureView, size: (u32, u32), camera: &Camera, environment: &Environment) {
@@ -1820,7 +1683,7 @@ impl Renderer {
         self.last_fog = Some(fog);
         self.queue.write_buffer(&self.env_buffer, 0, bytemuck::bytes_of(&env_uniform));
         self.uniform_slots.get_mut().next = 0;
-        self.render_shadows(encoder, environment);
+        let casters = self.outline_shadows(encoder, camera, aspect, environment, depth);
         let viewer_zone = self.viewer.map_or_else(ZoneLighting::default, |viewer| self.zone(self.zone_base_at(viewer.position) + u32::from(viewer.zone)));
         let clear = match (viewer_zone.clear_to_fog, viewer_zone.fog) {
             (true, Some(zone_fog)) => wgpu::Color { r: f64::from(zone_fog.color[0]), g: f64::from(zone_fog.color[1]), b: f64::from(zone_fog.color[2]), a: 1.0 },
@@ -1853,7 +1716,12 @@ impl Renderer {
         let split = draws.iter().position(|draw| draw.pass == Pass::Translucent).unwrap_or(draws.len());
         let (solid, translucent) = draws.split_at(split);
         self.draw_all(&mut pass, solid);
-        self.draw_shadow_projectors(&mut pass, &near);
+        if !casters.is_empty() {
+            drop(pass);
+            self.shadows.lay(&self.device, &self.queue, encoder, (color, self.pipelines.color_format()), depth, &casters, camera.relative_view_proj(aspect), camera.eye);
+            pass = world_pass(encoder, "mundo", color, depth, wgpu::LoadOp::Load, wgpu::LoadOp::Load);
+            pass.set_bind_group(0, &group0, &[]);
+        }
         self.draw_characters(&mut pass, false, camera.eye);
         self.draw_all(&mut pass, translucent);
         self.draw_characters(&mut pass, true, camera.eye);
@@ -2100,10 +1968,14 @@ fn fade_buffer(device: &wgpu::Device, capacity: usize) -> wgpu::Buffer {
 }
 
 fn begin_pass<'a>(encoder: &'a mut wgpu::CommandEncoder, label: &str, color: &'a wgpu::TextureView, depth: &'a wgpu::TextureView, color_load: wgpu::LoadOp<wgpu::Color>) -> wgpu::RenderPass<'a> {
+    world_pass(encoder, label, color, depth, color_load, wgpu::LoadOp::Clear(1.0))
+}
+
+fn world_pass<'a>(encoder: &'a mut wgpu::CommandEncoder, label: &str, color: &wgpu::TextureView, depth: &wgpu::TextureView, color_load: wgpu::LoadOp<wgpu::Color>, depth_load: wgpu::LoadOp<f32>) -> wgpu::RenderPass<'a> {
     encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some(label),
         color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: color, resolve_target: None, ops: wgpu::Operations { load: color_load, store: wgpu::StoreOp::Store }, depth_slice: None })],
-        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment { view: depth, depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Store }), stencil_ops: None }),
+        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment { view: depth, depth_ops: Some(wgpu::Operations { load: depth_load, store: wgpu::StoreOp::Store }), stencil_ops: None }),
         ..Default::default()
     })
 }

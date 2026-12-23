@@ -16,8 +16,7 @@ pub const PAWN_CLIPPING: f32 = 1.5;
 /// it. So it is switched off once for everybody, and the mark leaves what the player chooses afterwards alone. A player who
 /// switched it off before keeps the rest of their options too.
 ///
-/// "Lower Detail" also hides the shadows under people, and they stay hidden: they show little more than the boots, and in a
-/// crowd near the camera they take twice as much power as everything else.
+/// "Lower Detail" also hides the shadows under people, and they stay hidden until the player asks for them.
 pub fn for_a_computer(text: &str) -> Option<String> {
     let ini = parse_ini(text);
     if ini.get(MARK.0, MARK.1).is_some() {

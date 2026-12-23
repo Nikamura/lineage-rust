@@ -1,10 +1,13 @@
 use killer_render::display_modes::{DisplayMode, refresh_rates, resolutions};
 use killer_render::renderer::Renderer;
-use killer_render::video::{GammaSettings, TextureFiltering};
+use killer_render::video::{GammaSettings, TextureFiltering, antialiasing_choice};
 use killer_ui::option_video::{VideoCapabilities, VideoChoices, VideoPage, VideoSettings};
 use killer_ui::option_video_apply::{ResolutionParams, ResolutionRequest, VideoApplyState};
 use winit::dpi::PhysicalSize;
 use winit::window::{Fullscreen, Window};
+
+/// The game's text for four samples per pixel, which is its third choice.
+const ANTIALIASING_4X: u32 = 871;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ResolutionProgress {
@@ -295,12 +298,16 @@ impl<D: DisplayBackend> VideoOptionRuntime<D> {
         })
     }
 
-    pub fn show(&mut self, page: &mut VideoPage, antialiasing: i32, lookup: impl Fn(u32) -> Option<String>) {
+    /// `samples` are the renderer's `multisample_counts`.
+    pub fn show(&mut self, page: &mut VideoPage, samples: &[u32], lookup: impl Fn(u32) -> Option<String>) {
+        let antialiasing = samples.len() as i32;
         let modes = self.display.modes();
         let params = self.display.params();
         self.state.settings.mode = (params.width, params.height, params.bytes_per_pixel * 8);
         self.state.settings.refresh_rate = params.refresh_rate;
         let rates = self.display.rates(self.state.settings.mode);
+        let only_4x = (samples == [4]).then(|| lookup(ANTIALIASING_4X)).flatten();
+        self.state.settings.antialiasing = antialiasing_choice(samples, self.state.settings.antialiasing);
         page.clear();
         page.append_choices(
             &VideoChoices {
@@ -312,6 +319,9 @@ impl<D: DisplayBackend> VideoOptionRuntime<D> {
             },
             lookup,
         );
+        if let Some(label) = only_4x {
+            page.combos[10].entries[1] = label;
+        }
         page.read_settings(
             &mut self.state.settings,
             &VideoCapabilities {
@@ -649,11 +659,8 @@ impl<R: VideoResourceEffects> killer_ui::option_video_apply::VideoApplyBackend f
                 return false;
             }
         }
-        if request.refresh_rate.is_none()
-            && let Err(error) = self.renderer.set_antialiasing(self.adapter, settings.antialiasing)
-        {
-            self.fail(error.into());
-            return false;
+        if request.refresh_rate.is_none() {
+            self.renderer.set_antialiasing(self.adapter, settings.antialiasing);
         }
         match self.runtime.display.request(self.window, request) {
             ResolutionProgress::Waiting => {
@@ -757,7 +764,7 @@ mod tests {
             RendererVideoCapabilities { water: 0, shaders: (20, 20), hdr: true }).unwrap();
         runtime.state.screenshot_quality = option.int("Game", "ScreenShotQuality").unwrap_or(0);
         let mut page = VideoPage::new(|id| Some(id.to_string()));
-        runtime.show(&mut page, 4, |id| Some(id.to_string()));
+        runtime.show(&mut page, &[2, 4], |id| Some(id.to_string()));
         let mut state = runtime.state.clone();
         let mut recorder = Recorder { edits: Vec::new(), resolution: Vec::new(), textures: false, params: runtime.display.params };
         page.apply(&mut state, &mut recorder);
