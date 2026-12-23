@@ -18,6 +18,7 @@ use killer_render::camera::Camera;
 use killer_render::skinned::{CharacterId, CharacterInstance, Palette};
 use killer_ui::font::BitmapFont;
 use killer_ui::ini::IniFile;
+use killer_world::anim::CastInfo;
 use killer_world::anim::names::social_anim_duration;
 use killer_world::world::{DEFAULT_WALK_ANIM_FRAME_IN_MOVE, WHITE_NAME_COLOR};
 use killer_world::{
@@ -445,22 +446,36 @@ pub struct EffectModifiers {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CastEffect {
     pub caster: i32,
+    /// `CastInfo::id`
+    pub cast: u64,
     /// Where the beam of a channelling effect ends. INFERRED: such an effect ends with the cast even when the cast
     /// runs its full course, as some would never end by themselves.
     pub channel: Option<Vec3>,
 }
 
-/// The casts whose effects are to go: all of them, or only those of the channelling.
+/// The casts of one caster whose effects are to go: all of them, or only those of the channelling. Effects can still be
+/// waiting for their files, so the next cast may have begun: `up_to` is the last one that is over.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CastOver {
     pub caster: i32,
+    pub up_to: u64,
     pub stopped: bool,
 }
 
 impl CastOver {
     pub fn ends(&self, modifiers: &EffectModifiers) -> bool {
-        modifiers.cast.is_some_and(|cast| cast.caster == self.caster && (self.stopped || cast.channel.is_some()))
+        modifiers.cast.is_some_and(|cast| cast.caster == self.caster && cast.cast <= self.up_to && (self.stopped || cast.channel.is_some()))
     }
+}
+
+/// A caster whose latest cast has effects.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Caster {
+    object_id: i32,
+    /// `Entity::spawned`: who went out of sight and came back is somebody else.
+    spawned: u64,
+    cast: u64,
+    channelling: bool,
 }
 
 impl EffectModifiers {
@@ -815,6 +830,7 @@ fn run_skill_effects<'a>(
     level: i32,
     target_id: i32,
     shot_time: f32,
+    cast: CastInfo,
     area: &[i32],
     zone_of: &impl Fn(Vec3) -> u8,
     tables: &DatTables,
@@ -846,7 +862,7 @@ fn run_skill_effects<'a>(
     // with a `skill.usk` effect the engine runs the data-driven triggers instead of the hard-coded steps (Engine.dll,
     // PDWORD_1046d0f8), lights and shot smoke included
     if let Some(visual) = visual_effect_of(tables, skill_id, level) {
-        run_visual_skill_effects(cache, find, visual, phase, object_id, key, skill_id, level, target_id, area, zone_of, tables, flies);
+        run_visual_skill_effects(cache, find, visual, phase, object_id, key, skill_id, level, target_id, cast, area, zone_of, tables, flies);
         return;
     }
     if phase == Phase::Shot
@@ -929,12 +945,22 @@ fn host_of(entity: &Entity) -> Option<(i32, AppearanceKey)> {
     entity_key(entity).map(|key| (entity.object_id, key))
 }
 
-/// The effects of a channelling whose caster is done with the cast, or gone.
-fn end_channels<'a>(cache: &mut CharacterCache, find: &impl Fn(i32) -> Option<&'a Entity>) {
-    let casting = |id: i32| find(id).is_some_and(|entity| matches!(entity.anim.action, killer_world::anim::Action::Magic(_)));
-    let (running, over): (Vec<i32>, Vec<i32>) = std::mem::take(&mut cache.channels).into_iter().partition(|id| casting(*id));
-    cache.channels = running;
-    cache.casts_over.extend(over.into_iter().map(|caster| CastOver { caster, stopped: false }));
+/// The effects of a channelling whose caster is done with the cast, and all of a caster who is gone.
+fn end_casts<'a>(cache: &mut CharacterCache, find: &impl Fn(i32) -> Option<&'a Entity>) {
+    let CharacterCache { casters, casts_over, .. } = cache;
+    casters.retain_mut(|caster| {
+        let over = |stopped| CastOver { caster: caster.object_id, up_to: caster.cast, stopped };
+        let Some(entity) = find(caster.object_id).filter(|entity| entity.spawned == caster.spawned) else {
+            casts_over.push(over(true));
+            return false;
+        };
+        let casting = matches!(&entity.anim.action, killer_world::anim::Action::Magic(magic) if magic.cast.id == caster.cast);
+        if caster.channelling && !casting {
+            casts_over.push(over(false));
+            caster.channelling = false;
+        }
+        true
+    });
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -948,6 +974,7 @@ fn run_visual_skill_effects<'a>(
     skill_id: i32,
     level: i32,
     target_id: i32,
+    info: CastInfo,
     area: &[i32],
     zone_of: &impl Fn(Vec3) -> u8,
     tables: &DatTables,
@@ -970,11 +997,7 @@ fn run_visual_skill_effects<'a>(
         area_hosts.push(host_of(entity));
     }
     let aim_host = target_entity.and_then(host_of);
-    let magic = match &caster.anim.action {
-        killer_world::anim::Action::Magic(magic) if magic.skill_id == skill_id => Some(magic),
-        _ => None,
-    };
-    let cast_time = magic.map_or(0.0, |magic| magic.hit_seconds);
+    let cast_time = info.hit_seconds;
     let style = u32::try_from(skill_id).ok().zip(u32::try_from(level).ok()).and_then(|id| tables.skillgrp.get(&id)).map_or(0, |skill| skill.cast_style as i32);
     let visual_modifiers = |placement: &killer_assets::skill_visual::Placement| visual_modifiers(placement, cast_time);
     let hosts = |on_target: bool, target: Option<usize>| match on_target {
@@ -988,22 +1011,22 @@ fn run_visual_skill_effects<'a>(
         Phase::Cast => {
             for placement in killer_assets::skill_visual::cast(visual, &cast) {
                 let life = cast_life(timing(placement.delay, cast_time), cast_time, style);
-                let cast = (cast_time > 0.0).then_some(CastEffect { caster: object_id, channel: None });
+                let cast = (cast_time > 0.0).then_some(CastEffect { caster: object_id, cast: info.id, channel: None });
+                if cast.is_some() {
+                    cache.track_cast(caster, info.id, false);
+                }
                 let modifiers = EffectModifiers { life, cast, ..visual_modifiers(&placement) };
                 spawn_visual_placement(cache, zone_of, hosts(placement.on_target, None), &placement, modifiers, None);
             }
         }
         Phase::Channel => {
-            let intro = magic.and_then(|magic| magic.timeline.ends.first().copied()).unwrap_or(0.0);
             for action in &visual.channeling {
                 let Some(placement) = place(&action.locate_effect, &cast) else { continue };
-                let life = channel_life(timing(placement.delay, cast_time), cast_time, intro);
-                let cast = CastEffect { caster: object_id, channel: Some(caster_actor.position) };
+                let life = channel_life(timing(placement.delay, cast_time), cast_time, info.intro);
+                let cast = CastEffect { caster: object_id, cast: info.id, channel: Some(caster_actor.position) };
                 let modifiers = EffectModifiers { life, cast: Some(cast), ..visual_modifiers(&placement) };
                 spawn_visual_placement(cache, zone_of, hosts(placement.on_target, None), &placement, modifiers, None);
-                if !cache.channels.contains(&object_id) {
-                    cache.channels.push(object_id);
-                }
+                cache.track_cast(caster, info.id, true);
             }
         }
         Phase::PreShot => {
@@ -1910,9 +1933,9 @@ pub struct CharacterCache {
     instance_lighting: HashMap<i32, InstanceLighting>,
     arrow_spawns: Vec<ArrowSpawn>,
     arrow_impacts: Vec<(i32, AnimHit)>,
-    /// Whose channelling effects are running.
-    channels: Vec<i32>,
     casts_over: Vec<CastOver>,
+    /// Whose casts have effects.
+    casters: Vec<Caster>,
     notify_effects: Vec<(i32, AppearanceKey, crate::notifies::EffectSpawn, u8)>,
     sound_plans: Vec<crate::world_sound::SoundPlan>,
     foot_volumes: HashMap<i32, crate::walk_world::FootVolume>,
@@ -2044,8 +2067,28 @@ impl CharacterCache {
         self.arrow_impacts.push((victim, hit));
     }
 
+    fn track_cast(&mut self, caster: &Entity, cast: u64, channelling: bool) {
+        match self.casters.iter_mut().find(|known| known.object_id == caster.object_id) {
+            Some(known) if known.spawned == caster.spawned && known.cast == cast => known.channelling |= channelling,
+            Some(known) => {
+                if known.spawned != caster.spawned || known.channelling {
+                    self.casts_over.push(CastOver { caster: known.object_id, up_to: known.cast, stopped: known.spawned != caster.spawned });
+                }
+                (known.spawned, known.cast, known.channelling) = (caster.spawned, cast, channelling);
+            }
+            None => self.casters.push(Caster { object_id: caster.object_id, spawned: caster.spawned, cast, channelling }),
+        }
+    }
+
+    /// The casts that are over. Their effects that nobody has fetched yet are gone after this.
     pub fn take_casts_over(&mut self) -> Vec<CastOver> {
-        std::mem::take(&mut self.casts_over)
+        let over = std::mem::take(&mut self.casts_over);
+        let ended = |modifiers: &EffectModifiers| over.iter().any(|over| over.ends(modifiers));
+        self.world_spawns.retain(|spawn| !ended(&spawn.modifiers));
+        let handles: Vec<u64> = self.transient_spawns.iter().filter(|spawn| ended(&spawn.modifiers)).map(|spawn| spawn.handle).collect();
+        self.transient_spawns.retain(|spawn| !handles.contains(&spawn.handle));
+        self.transients.retain(|transient| !handles.contains(&transient.handle));
+        over
     }
 
     pub fn take_arrow_spawns(&mut self) -> Vec<ArrowSpawn> {
@@ -2639,11 +2682,11 @@ pub fn instances_drawn(
                             log::debug!("{} ({}): flecha solta em {}", entity.name, entity.object_id, hit.target);
                             hits.push((entity.object_id, hit, HitKind::Ranged))
                         }
-                        AnimEvent::CastStart { skill_id, level, target, shot_time } => casts.push((entity.object_id, key, skill_id, level, target, shot_time)),
-                        AnimEvent::MagicShot { skill_id, level, target, shot_time, associated } => magic_shots.push((entity.object_id, key, skill_id, level, target, shot_time, associated)),
-                        AnimEvent::MagicPreShot { skill_id, level, target, shot_time } => pre_shots.push((entity.object_id, key, skill_id, level, target, shot_time)),
-                        AnimEvent::MagicChanneling { skill_id, level, target } => channelings.push((entity.object_id, key, skill_id, level, target)),
-                        AnimEvent::MagicStop => magic_stops.push(entity.object_id),
+                        AnimEvent::CastStart { cast, skill_id, level, target, shot_time } => casts.push((entity.object_id, key, skill_id, level, target, shot_time, cast)),
+                        AnimEvent::MagicShot { cast, skill_id, level, target, shot_time, associated } => magic_shots.push((entity.object_id, key, skill_id, level, target, shot_time, cast, associated)),
+                        AnimEvent::MagicPreShot { cast, skill_id, level, target, shot_time } => pre_shots.push((entity.object_id, key, skill_id, level, target, shot_time, cast)),
+                        AnimEvent::MagicChanneling { cast, skill_id, level, target } => channelings.push((entity.object_id, key, skill_id, level, target, cast)),
+                        AnimEvent::MagicStop { up_to } => magic_stops.push((entity.object_id, up_to)),
                         AnimEvent::Notify(kind) => entity_notifies.push(kind),
                         _ => {}
                     }
@@ -2869,8 +2912,8 @@ pub fn instances_drawn(
     for (key, distance) in mount_wants {
         cache.want_at(key, distance);
     }
-    for object_id in magic_stops {
-        cache.casts_over.push(CastOver { caster: object_id, stopped: true });
+    for (object_id, up_to) in magic_stops {
+        cache.casts_over.push(CastOver { caster: object_id, up_to, stopped: true });
         if let Some(lights) = cache.pawn_lights.get_mut(&object_id) {
             killer_assets::pawn_light::remove_kind(lights, killer_assets::pawn_light::KIND_SKILL);
         }
@@ -2989,19 +3032,19 @@ pub fn instances_drawn(
         world.effects.camera_commands.push_back(killer_world::CameraCommand::Normal);
     }
     let find = |id: i32| world.me.iter().find(|me| me.object_id == id).or_else(|| world.entities.get(&id));
-    for (object_id, key, skill_id, level, target, shot_time) in casts {
-        run_skill_effects(cache, &find, killer_assets::skill_effects::Phase::Cast, object_id, key, skill_id, level, target, shot_time, &[], &zone_of, tables, flies);
+    for (object_id, key, skill_id, level, target, shot_time, cast) in casts {
+        run_skill_effects(cache, &find, killer_assets::skill_effects::Phase::Cast, object_id, key, skill_id, level, target, shot_time, cast, &[], &zone_of, tables, flies);
     }
-    end_channels(cache, &find);
-    for (object_id, key, skill_id, level, target) in channelings {
-        run_skill_effects(cache, &find, killer_assets::skill_effects::Phase::Channel, object_id, key, skill_id, level, target, 0.0, &[], &zone_of, tables, flies);
+    end_casts(cache, &find);
+    for (object_id, key, skill_id, level, target, cast) in channelings {
+        run_skill_effects(cache, &find, killer_assets::skill_effects::Phase::Channel, object_id, key, skill_id, level, target, 0.0, cast, &[], &zone_of, tables, flies);
     }
-    for (object_id, key, skill_id, level, target, shot_time) in pre_shots {
-        run_skill_effects(cache, &find, killer_assets::skill_effects::Phase::PreShot, object_id, key, skill_id, level, target, shot_time, &[], &zone_of, tables, flies);
+    for (object_id, key, skill_id, level, target, shot_time, cast) in pre_shots {
+        run_skill_effects(cache, &find, killer_assets::skill_effects::Phase::PreShot, object_id, key, skill_id, level, target, shot_time, cast, &[], &zone_of, tables, flies);
     }
-    for (object_id, key, skill_id, level, target, shot_time, associated) in magic_shots {
+    for (object_id, key, skill_id, level, target, shot_time, cast, associated) in magic_shots {
         skill_hits(&find, object_id, skill_id, target, &associated, &mut hits);
-        run_skill_effects(cache, &find, killer_assets::skill_effects::Phase::Shot, object_id, key, skill_id, level, target, shot_time, &associated, &zone_of, tables, flies);
+        run_skill_effects(cache, &find, killer_assets::skill_effects::Phase::Shot, object_id, key, skill_id, level, target, shot_time, cast, &associated, &zone_of, tables, flies);
     }
     for arrival in std::mem::take(&mut cache.arrivals) {
         run_explosion(cache, &find, &arrival, &zone_of, tables);
@@ -3090,7 +3133,7 @@ fn log_anim_event(entity: &Entity, event: &AnimEvent) {
         AnimEvent::MagicPreShot { skill_id, target, .. } => {
             log::debug!("{} ({}): pré-tiro da magia {skill_id} em {target}", entity.name, entity.object_id)
         }
-        AnimEvent::CastStart { .. } | AnimEvent::MagicChanneling { .. } | AnimEvent::MagicStop | AnimEvent::MoveStop | AnimEvent::Notify(_) => {}
+        AnimEvent::CastStart { .. } | AnimEvent::MagicChanneling { .. } | AnimEvent::MagicStop { .. } | AnimEvent::MoveStop | AnimEvent::Notify(_) => {}
     }
 }
 
@@ -3886,11 +3929,13 @@ mod tests {
             cache.take_sound_plans().into_iter().map(|plan| plan.name).collect()
         }
 
+        const CAST: CastInfo = CastInfo { id: 4, hit_seconds: 15.0, intro: 1.0 };
+
         fn casting(target: i32) -> Entity {
             use killer_world::anim::{Action, Magic, SkillTimeline};
             let mut caster = demo_entity(7, gremlin_kind(), Vec3::ZERO, 0, 24.0);
             let timeline = SkillTimeline { ends: vec![1.0, 14.0, 15.0], rate: 1.0, first_tween: 0.2, shot_time: 14.0, hold: Some(1) };
-            caster.anim.action = Action::Magic(Magic { skill_id: 2, level: 1, target, stages: Vec::new(), hit_seconds: 15.0, timeline, elapsed: 0.5, stage: Some(0), associated: Vec::new() });
+            caster.anim.action = Action::Magic(Magic { cast: CAST, skill_id: 2, level: 1, target, stages: Vec::new(), timeline, elapsed: 0.5, stage: Some(0), associated: Vec::new() });
             caster
         }
 
@@ -3906,9 +3951,9 @@ mod tests {
             {
                 let find = |id: i32| [&caster, &target].into_iter().find(|entity| entity.object_id == id);
                 for phase in [Phase::Cast, Phase::Channel] {
-                    run_skill_effects(&mut cache, &find, phase, 7, key, 2, 1, 8, 1.0, &[], &|_| 0, &tables, &|_: &str| false);
+                    run_skill_effects(&mut cache, &find, phase, 7, key, 2, 1, 8, 1.0, CAST, &[], &|_| 0, &tables, &|_: &str| false);
                 }
-                end_channels(&mut cache, &find);
+                end_casts(&mut cache, &find);
             }
             let spawns = cache.take_world_spawns();
             assert_eq!(spawn_classes(&spawns), ["LineageEffect.cast", "LineageEffect.beam"]);
@@ -3923,14 +3968,56 @@ mod tests {
             assert_eq!((beam.endpoint_by, beam.endpoints[0].offset), (5, caster.position.to_array().map(|at| [at, at])));
             assert_eq!(emitter.sprites[0].max_particles, 289, "a new one every 0.05 s for the 14.47 s that are left");
 
-            let stopped = CastOver { caster: 7, stopped: true };
+            let stopped = CastOver { caster: 7, up_to: 4, stopped: true };
             assert!(spawns.iter().all(|spawn| stopped.ends(&spawn.modifiers)));
-            assert!(!CastOver { caster: 8, stopped: true }.ends(&spawns[1].modifiers));
+            assert!(!CastOver { caster: 8, up_to: 4, stopped: true }.ends(&spawns[1].modifiers));
             caster.anim.action = killer_world::anim::Action::None;
-            end_channels(&mut cache, &|id: i32| (id == 7).then_some(&caster));
+            end_casts(&mut cache, &|id: i32| (id == 7).then_some(&caster));
             let over = cache.take_casts_over();
-            assert_eq!(over, [CastOver { caster: 7, stopped: false }]);
+            assert_eq!(over, [CastOver { caster: 7, up_to: 4, stopped: false }]);
             assert_eq!(spawns.iter().map(|spawn| over[0].ends(&spawn.modifiers)).collect::<Vec<_>>(), [false, true]);
+        }
+
+        /// Draws the cast effect of `cast` for a caster who may already do something else.
+        fn draw_cast(cache: &mut CharacterCache, caster: &Entity, tables: &DatTables, cast: CastInfo) {
+            let find = |id: i32| (id == 7).then_some(caster);
+            run_skill_effects(cache, &find, Phase::Cast, 7, npc_key(1), 2, 1, 7, 1.0, cast, &[], &|_| 0, tables, &|_: &str| false);
+        }
+
+        #[test]
+        fn a_cancelled_cast_leaves_no_effect_also_when_its_effect_is_drawn_after_the_cancel() {
+            let tables = visual_tables(named_visual("LineageEffect.cast", "LineageEffect.shot", "LineageEffect.boom", false, None));
+            let mut cache = cache_with(&[npc_key(1)]);
+            let caster = demo_entity(7, gremlin_kind(), Vec3::ZERO, 0, 24.0);
+            cache.casts_over.push(CastOver { caster: 7, up_to: 4, stopped: true });
+            draw_cast(&mut cache, &caster, &tables, CAST);
+            draw_cast(&mut cache, &caster, &tables, CastInfo { id: 5, ..CAST });
+            let waiting: Vec<_> = cache.world_spawns.iter().map(|spawn| spawn.modifiers).collect();
+            assert_eq!(waiting.iter().map(|modifiers| modifiers.life).collect::<Vec<_>>(), [Some(15.2); 2], "the time of the cast, though the caster stands");
+            let over = cache.take_casts_over();
+            assert_eq!(waiting.iter().map(|modifiers| over[0].ends(modifiers)).collect::<Vec<_>>(), [true, false]);
+            let left = cache.take_world_spawns();
+            assert_eq!(left.iter().map(|spawn| spawn.modifiers.cast.unwrap().cast).collect::<Vec<_>>(), [5], "only the next cast");
+        }
+
+        #[test]
+        fn a_caster_who_leaves_takes_every_effect_of_the_cast_along() {
+            let tables = visual_tables(named_visual("LineageEffect.cast", "LineageEffect.shot", "LineageEffect.boom", false, None));
+            let mut caster = demo_entity(7, gremlin_kind(), Vec3::ZERO, 0, 24.0);
+            for came_back in [false, true] {
+                let mut cache = cache_with(&[npc_key(1)]);
+                caster.spawned = 1;
+                draw_cast(&mut cache, &caster, &tables, CAST);
+                end_casts(&mut cache, &|id: i32| (id == 7).then_some(&caster));
+                assert_eq!(cache.take_casts_over(), []);
+                let spawn = cache.take_world_spawns().remove(0);
+                caster.spawned = 2;
+                end_casts(&mut cache, &|id: i32| (id == 7 && came_back).then_some(&caster));
+                let over = cache.take_casts_over();
+                assert!(over.len() == 1 && over[0].ends(&spawn.modifiers));
+                end_casts(&mut cache, &|_| None);
+                assert_eq!(cache.take_casts_over(), [], "once");
+            }
         }
 
         #[test]
@@ -3967,18 +4054,18 @@ mod tests {
             let key = npc_key(1);
             let mut cache = cache_with(&[key]);
             let no_flies = |_: &str| false;
-            run_skill_effects(&mut cache, &find, Phase::Cast, 7, key, 2, 1, 8, 1.0, &[], &zone_of, &empty_tables(), &no_flies);
+            run_skill_effects(&mut cache, &find, Phase::Cast, 7, key, 2, 1, 8, 1.0, CastInfo::default(), &[], &zone_of, &empty_tables(), &no_flies);
             assert!(spawn_classes(&cache.take_world_spawns()).contains(&"LineageEffect.m_u018_a"));
             let visual = named_visual("LineageEffect.visual_cast", "LineageEffect.visual_shot", "LineageEffect.visual_boom", false, None);
             let tables = visual_tables(visual);
-            run_skill_effects(&mut cache, &find, Phase::Cast, 7, key, 2, 1, 8, 1.0, &[], &zone_of, &tables, &no_flies);
+            run_skill_effects(&mut cache, &find, Phase::Cast, 7, key, 2, 1, 8, 1.0, CastInfo::default(), &[], &zone_of, &tables, &no_flies);
             let spawns = cache.take_world_spawns();
             assert_eq!(spawn_classes(&spawns), ["LineageEffect.visual_cast"]);
             let spawn = &spawns[0];
             assert_eq!(spawn.location, caster.position);
             assert!(spawn.projectile.is_none());
             assert_eq!(spawn.modifiers.life, None);
-            run_skill_effects(&mut cache, &find, Phase::Shot, 7, key, 2, 1, 8, 1.0, &[], &zone_of, &tables, &no_flies);
+            run_skill_effects(&mut cache, &find, Phase::Shot, 7, key, 2, 1, 8, 1.0, CastInfo::default(), &[], &zone_of, &tables, &no_flies);
             let spawns = cache.take_world_spawns();
             assert_eq!(spawn_classes(&spawns), ["LineageEffect.visual_shot", "LineageEffect.visual_boom"]);
             assert_eq!(spawns[0].location, target.position);
@@ -4004,7 +4091,7 @@ mod tests {
             let tables = visual_tables(visual);
             let mut cache = cache_with(&[key]);
             let no_flies = |_: &str| false;
-            run_skill_effects(&mut cache, &find, Phase::Shot, 7, key, 2, 1, 8, 1.0, &[8, 9, 10], &zone_of, &tables, &no_flies);
+            run_skill_effects(&mut cache, &find, Phase::Shot, 7, key, 2, 1, 8, 1.0, CastInfo::default(), &[8, 9, 10], &zone_of, &tables, &no_flies);
             let spawns = cache.take_world_spawns();
             assert_eq!(spawn_classes(&spawns), ["LineageEffect.visual_shot"; 3]);
             for (spawn, &(_, at)) in spawns.iter().zip(&targets) {
@@ -4029,7 +4116,7 @@ mod tests {
             let tables = visual_tables(visual);
             let mut cache = cache_with(&[key]);
             let no_flies = |_: &str| false;
-            run_skill_effects(&mut cache, &find, Phase::Shot, 7, key, 2, 1, 8, 1.0, &[], &zone_of, &tables, &no_flies);
+            run_skill_effects(&mut cache, &find, Phase::Shot, 7, key, 2, 1, 8, 1.0, CastInfo::default(), &[], &zone_of, &tables, &no_flies);
             let spawns = cache.take_world_spawns();
             assert_eq!(spawn_classes(&spawns), ["LineageEffect.visual_shot"]);
             assert_eq!(sound_names(&mut cache), ["SkillSound.shot"]);
@@ -4088,10 +4175,10 @@ mod tests {
         let find = |id: i32| (id == 7).then_some(&caster);
         let zone_of = |_: super::Vec3| 0u8;
         let mut cache = super::CharacterCache::default();
-        super::run_skill_effects(&mut cache, &find, Phase::Cast, 7, key, skill, 1, 8, 1.0, &[], &zone_of, &tables, &|_: &str| false);
+        super::run_skill_effects(&mut cache, &find, Phase::Cast, 7, key, skill, 1, 8, 1.0, CastInfo::default(), &[], &zone_of, &tables, &|_: &str| false);
         let cast: Vec<String> = cache.take_sound_plans().into_iter().map(|plan| plan.name).collect();
         assert_eq!(cast, ["SkillSound5.judgment_cast"]);
-        super::run_skill_effects(&mut cache, &find, Phase::Shot, 7, key, skill, 1, 8, 1.0, &[], &zone_of, &tables, &|_: &str| false);
+        super::run_skill_effects(&mut cache, &find, Phase::Shot, 7, key, skill, 1, 8, 1.0, CastInfo::default(), &[], &zone_of, &tables, &|_: &str| false);
         let shot: Vec<String> = cache.take_sound_plans().into_iter().map(|plan| plan.name).collect();
         assert_eq!(shot, ["SkillSound5.judgment_shot"]);
     }

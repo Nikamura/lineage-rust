@@ -416,7 +416,8 @@ pub fn walk_entities(client: &mut Client, resources: &mut Resources, state: &mut
             continue;
         }
         let velocity = (entity.position - from).with_z(0.0) / dt;
-        if velocity.length() > MAX_PLANAR_SPEED {
+        // whoever was put somewhere has not walked there
+        if velocity.length() > MAX_PLANAR_SPEED || entity.rest.is_some_and(|rest| rest.put) {
             state.grounded.remove(&object_id);
             state.falling.remove(&object_id);
             continue;
@@ -650,6 +651,61 @@ mod tests {
             crossed += usize::from(world.me.unwrap().position.y > edge);
         }
         assert!(crossed >= 30, "{crossed} of 40 crossed the edge");
+    }
+
+    /// The server says somebody stands on the far side of a wall in Giran. Lying or standing, they are stopped by the wall
+    /// and then put there, however little further it is: the wall must not catch them again in the same step.
+    #[test]
+    #[ignore]
+    fn a_correction_collides_and_ends_at_the_real_place_behind_a_wall() {
+        let root = std::path::PathBuf::from(std::env::var_os("KILLER_CLIENT_DIR").expect("KILLER_CLIENT_DIR"));
+        let mut client = Client::open(&root).unwrap();
+        let options = killer_assets::options::ClientOptions::load(&mut client).unwrap();
+        let level = client.load_level("22_22").unwrap().level;
+        let mut ground = crate::ground::GroundGrid::build(&killer_assets::scene::build_scene_with(&mut client, &level, &options, Default::default()));
+        let views = [View { name: "22_22".into(), level: Arc::new(level), poses: Default::default() }];
+        let mut resources = Resources::default();
+        let extent = Vec3::new(8.0, 8.0, 23.0);
+        let (mut near, mut far) = (0, 0);
+        for i in 0..400 {
+            let from = Vec3::new(82000.0 + (i % 20) as f32 * 75.0, 147900.0 + (i / 20) as f32 * 75.0, -3440.0);
+            let mut someone = crate::characters::demo_entity(2, killer_world::EntityKind::Npc { npc_id: 1, rhand: 0, chest: 0, lhand: 0, attackable: false }, from, 0, 23.0);
+            (someone.collision_radius, someone.running, someone.run_speed) = (8.0, true, 120);
+            if !ground.place(&mut someone) {
+                continue;
+            }
+            let from = someone.position;
+            let off = [55.0, 150.0][i % 2];
+            let place = from + Vec3::X * off;
+            let wall = trace_spawned(&mut client, &mut resources, &views, TraceQuery { start: from, end: place, extent, flags: WORLD_FLAGS }, &[], &[]).unwrap();
+            let free = !killer_assets::collision::world::point_check(&mut client, &mut resources, &views, &[], place, extent).unwrap();
+            if wall.is_none_or(|wall| wall.hit.time > 0.6) || !free {
+                continue;
+            }
+            someone.fake_dead = i % 4 < 2;
+            killer_world::movement::rest_at(&mut someone, place);
+            let mut world = killer_world::World::default();
+            world.entities.insert(2, someone);
+            let mut state = WalkState::default();
+            let mut put = false;
+            for _ in 0..240 {
+                let before = state.snapshot(&world);
+                let at = world.entities[&2].position;
+                world.tick(1.0 / 30.0);
+                put |= world.entities[&2].rest.is_some_and(|rest| rest.put);
+                let (_, error) = walk_entities(&mut client, &mut resources, &mut state, &mut world, Frame { before: &before, views: &views, spawned: &[], dt: 1.0 / 30.0, options: &options });
+                assert_eq!(error, None);
+                let step = killer_world::movement::planar_distance(at, world.entities[&2].position);
+                assert!(put || step < 10.0, "{step} in one step from {at}");
+            }
+            let end = world.entities[&2].position;
+            assert!(killer_world::movement::planar_distance(end, place) <= 20.0, "{end} instead of {place}, put {put}");
+            if put {
+                *(if off < 60.0 { &mut near } else { &mut far }) += 1;
+            }
+        }
+        println!("{near} near and {far} far places behind a wall");
+        assert!(near > 0 && far > 0);
     }
 
     #[test]

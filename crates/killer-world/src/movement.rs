@@ -32,7 +32,8 @@ pub fn physics_rotation(entity: &mut Entity, dt: f32) {
 fn walk(entity: &mut Entity, dt: f32) {
     let Some(dest) = entity.dest else { return };
     let delta = (dest - entity.position).with_z(0.0);
-    if delta.x != 0.0 || delta.y != 0.0 {
+    // a body that slides does not turn
+    if (delta.x != 0.0 || delta.y != 0.0) && !entity.fake_dead {
         entity.desired_heading = heading_of(delta);
     }
     let remaining = delta.length();
@@ -160,12 +161,14 @@ pub struct Rest {
     /// Until the walk starts, then until it is given up.
     left: f32,
     walking: bool,
+    /// Put there in this step, past what was in the way.
+    pub put: bool,
 }
 
 /// Somebody stopped and no later packet may correct their place. People stop all the time in a fight, so they are not
 /// moved at once: `correct_rest` walks them over when they are left standing.
 pub fn rest_at(entity: &mut Entity, place: Vec3) {
-    entity.rest = (entity.vehicle.is_none() && !entity.dead).then_some(Rest { place, left: REST_SECONDS, walking: false });
+    entity.rest = (entity.vehicle.is_none() && !entity.dead).then_some(Rest { place, left: REST_SECONDS, walking: false, put: false });
 }
 
 fn correct_rest(entity: &mut Entity, dt: f32) {
@@ -177,25 +180,26 @@ fn correct_rest(entity: &mut Entity, dt: f32) {
         entity.rest = None;
         return;
     }
-    if entity.fake_dead {
-        // the body slides, because nobody lying down can walk
-        entity.position += (rest.place - entity.position) * (entity.speed() * dt / off).min(1.0);
-        return;
+    // Whoever plays dead slides over at once, also in a fight: their body lies there to be found.
+    let busy = !entity.fake_dead
+        && (entity.in_combat || entity.casting.is_some_and(|casting| casting.running()) || !matches!(entity.anim.action, crate::anim::Action::None));
+    if busy && rest.walking {
+        stop(entity);
     }
-    let busy = entity.in_combat || entity.casting.is_some() || !matches!(entity.anim.action, crate::anim::Action::None);
     if busy || (rest.walking && entity.dest.is_none()) {
-        rest = Rest { place: rest.place, left: REST_SECONDS, walking: false };
+        rest = Rest { left: REST_SECONDS, walking: false, ..rest };
     } else {
         rest.left -= dt;
         if rest.left <= 0.0 && rest.walking {
-            // something is in the way
+            // Something is in the way that they went around. The server had them walk there, so they can stand there, and
+            // on this side of it they would be out of reach for as long as they stay.
             stop(entity);
             entity.position = rest.place;
-            entity.rest = None;
+            entity.rest = Some(Rest { put: true, ..rest });
             return;
         }
-        if rest.left <= 0.0 && entity.speed() > 0.0 {
-            let heading = entity.heading;
+        if (rest.left <= 0.0 || entity.fake_dead && !rest.walking) && entity.speed() > 0.0 {
+            let heading = entity.desired_heading;
             add_move_to(entity, rest.place, rest.place);
             entity.stop_heading = Some(heading);
             rest.left = off / entity.speed() + REST_WALK_SPARE_SECONDS;
@@ -377,10 +381,27 @@ mod tests {
         run(&mut e, 2.0);
         assert!(e.dest.is_some());
         // hit on the way
-        stop(&mut e);
         e.in_combat = true;
-        assert_eq!(run(&mut e, 10.0), 0.0);
+        assert_eq!(run(&mut e, 10.0), 0.0, "the walk ends at once");
+        assert_eq!(e.dest, None);
         e.in_combat = false;
+        run(&mut e, 5.0);
+        assert!((e.position.x - 150.0).abs() <= REST_DISTANCE);
+    }
+
+    fn cast(milliseconds: i32) -> Option<crate::world::Casting> {
+        Some(crate::world::Casting { skill_id: 1, skill_level: 1, hit_time: milliseconds, target_id: 1, started: killer_platform::time::Instant::now() })
+    }
+
+    #[test]
+    fn a_cast_stops_the_correction_until_its_time_is_over() {
+        let mut e = left_standing(150.0);
+        run(&mut e, 2.0);
+        assert!(e.dest.is_some());
+        e.casting = cast(60_000);
+        assert_eq!(run(&mut e, 10.0), 0.0);
+        // a soulshot takes no time, and neither a launch nor a cancel follows it
+        e.casting = cast(0);
         run(&mut e, 5.0);
         assert!((e.position.x - 150.0).abs() <= REST_DISTANCE);
     }
@@ -400,9 +421,11 @@ mod tests {
     fn someone_playing_dead_slides_to_their_real_place() {
         let mut e = left_standing(190.0);
         (e.fake_dead, e.in_combat) = (true, true);
+        step(&mut e, 1.0 / 30.0);
+        assert!(e.position.x > 0.0 && e.dest.is_some(), "at once, and by a walk, which collides");
         assert!(run(&mut e, 2.0) <= 120.0 / 30.0 + 0.01);
         assert!((e.position.x - 190.0).abs() <= REST_DISTANCE);
-        assert_eq!(e.dest, None);
+        assert_eq!((e.dest, e.heading), (None, 777), "the body does not turn");
     }
 
     #[test]
@@ -410,7 +433,9 @@ mod tests {
         let mut e = left_standing(120.0);
         for _ in 0..200 {
             step(&mut e, 1.0 / 30.0);
-            e.position.x = e.position.x.min(30.0).max(if e.rest.is_none() { 120.0 } else { 0.0 });
+            if e.rest.is_some_and(|rest| !rest.put) {
+                e.position.x = e.position.x.min(30.0);
+            }
         }
         assert_eq!((e.position.x, e.dest, e.rest), (120.0, None, None));
     }

@@ -4624,6 +4624,16 @@ impl GameUi {
         self.chat.focused && self.dialog.is_none()
     }
 
+    /// The on-screen keyboard replaces a character of the chat line. `false` when the chat does not have the keyboard.
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    pub fn chat_take_back(&mut self) -> bool {
+        let chat = self.chat_holds_keyboard();
+        if chat {
+            self.chat.input.take_back();
+        }
+        chat
+    }
+
     pub fn key(&mut self, key: InputKey) -> KeyAction {
         if !self.chat_holds_keyboard()
             && let Some(action) = self.field_key(key)

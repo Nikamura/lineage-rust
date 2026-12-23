@@ -343,14 +343,19 @@ pub struct TextInput {
     pub text: String,
     pub cursor: usize,
     pub anchor: Option<usize>,
+    /// Whether each character typed since the last other key was taken, or refused for want of room.
+    taken: Vec<bool>,
 }
 
 impl TextInput {
     pub fn new(text: &str) -> TextInput {
-        TextInput { text: text.to_string(), cursor: text.chars().count(), anchor: None }
+        TextInput { text: text.to_string(), cursor: text.chars().count(), ..TextInput::default() }
     }
 
     pub fn key(&mut self, key: InputKey) -> Option<String> {
+        if !matches!(key, InputKey::Char(_)) {
+            self.taken.clear();
+        }
         match key {
             InputKey::Char(c) if !c.is_control() => {
                 self.delete_selection();
@@ -421,9 +426,21 @@ impl TextInput {
         let mut typed = self.clone();
         typed.key(InputKey::Char(c));
         let units = message_units(&typed.text, old_chat);
-        if units <= MAX_MESSAGE || units <= message_units(&self.text, old_chat) {
+        let fits = units <= MAX_MESSAGE || units <= message_units(&self.text, old_chat);
+        if fits {
             *self = typed;
         }
+        self.taken.push(fits);
+    }
+
+    /// An on-screen keyboard takes back the last character it typed, to put another in its place. It does not know that a
+    /// full line refused that character, and then nothing goes.
+    pub fn take_back(&mut self) {
+        let mut taken = std::mem::take(&mut self.taken);
+        if taken.pop() != Some(false) {
+            self.key(InputKey::Backspace);
+        }
+        self.taken = taken;
     }
 
     pub fn selection(&self) -> Option<(usize, usize)> {
@@ -437,6 +454,7 @@ impl TextInput {
     }
 
     pub fn click(&mut self, at: usize, double: bool) {
+        self.taken.clear();
         let len = self.text.chars().count();
         self.cursor = at.min(len);
         self.anchor = None;
@@ -1195,6 +1213,34 @@ mod tests {
     }
 
     /// Sem prefixo, o canal é o da aba ativa — o `switch` sobre `+0x1d0` em `FUN_10058330`.
+    #[test]
+    fn a_composed_character_that_a_full_line_refused_takes_nothing_accepted_back() {
+        let full = "x".repeat(MAX_MESSAGE);
+        let mut input = TextInput::new(&full[1..]);
+        for c in ['x', 'a'] {
+            input.chat_char(c, false);
+        }
+        // `a` becomes `á`
+        input.take_back();
+        input.chat_char('á', false);
+        assert_eq!(input.text, full);
+        // and the word goes: the refused character first, then the one that was taken, then what was there before
+        for left in [MAX_MESSAGE, MAX_MESSAGE - 1, MAX_MESSAGE - 2] {
+            input.take_back();
+            assert_eq!(input.text.len(), left);
+        }
+        input.chat_char('a', false);
+        input.take_back();
+        input.chat_char('á', false);
+        assert!(input.text.ends_with("xá"));
+        // a Backspace of the player always deletes
+        for _ in 0..3 {
+            input.chat_char('b', false);
+        }
+        input.key(InputKey::Backspace);
+        assert_eq!(input.text, format!("{}á", "x".repeat(MAX_MESSAGE - 2)));
+    }
+
     #[test]
     fn resize_10054da0_quantizes_by_fifteen_and_keeps_the_native_limits() {
         let mut view = view();

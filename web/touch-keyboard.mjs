@@ -8,6 +8,9 @@ export const SENTINEL = '\u200b';
 
 const NAMED = {Enter:13,Tab:9,Escape:27,Backspace:8,Delete:46,Home:36,End:35,ArrowLeft:37,ArrowUp:38,ArrowRight:39,ArrowDown:40};
 
+// VK_PROCESSKEY. The keyboard takes back a character it typed itself, which a full chat line may have refused.
+const TAKE_BACK = 0xe5;
+
 export function namedKey(key) {
     return Object.hasOwn(NAMED, key) ? NAMED[key] : undefined;
 }
@@ -17,14 +20,14 @@ export function charKey(char) {
     return char === ' ' ? 32 : 0;
 }
 
-// Keys that turn the text `before` into `after`: Backspace for each removed character after the
-// shared start, then each added character (autocorrect replaces a word this way).
+// Keys that turn the text `before` into `after`, both typed here: a Backspace for each removed character
+// after the shared start, marked as taking back, then each added character (autocorrect replaces a word this way).
 export function inputKeys(before, after) {
     const a = [...before], b = [...after];
     let same = 0;
     while (same < a.length && same < b.length && a[same] === b[same]) same++;
     const keys = [];
-    for (let i = same; i < a.length; i++) keys.push(['Backspace', NAMED.Backspace]);
+    for (let i = same; i < a.length; i++) keys.push(['Backspace', TAKE_BACK]);
     for (const char of b.slice(same)) keys.push(char === '\n' ? ['Enter', NAMED.Enter] : [char, charKey(char)]);
     return keys;
 }

@@ -20,7 +20,7 @@ pub use channel::{Channel, SeqInfo, Sequences, Step};
 pub use notify::{AttackVoice, EffectNotify, NotifyKind, ScreenFade, SeqNotify, SoundNotify, ViewShake};
 pub use names::{FishingType, MoveType, PawnView, Physics, WaitType};
 pub use player::{
-    Action, AnimEvent, AnimPlayer, Attack, AttackKind, Hit, Magic, SkillData, Tables, Trigger, UpdateMovementAnim,
+    Action, AnimEvent, AnimPlayer, Attack, AttackKind, CastInfo, Hit, Magic, SkillData, Tables, Trigger, UpdateMovementAnim,
     WaitChange,
 };
 pub use skill::{SkillAnim, SkillTimeline, StageSeq, cast_lead, skill_anim, skill_timeline};

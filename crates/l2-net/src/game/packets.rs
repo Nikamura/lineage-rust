@@ -823,7 +823,8 @@ pub struct CharInfo {
     pub y: i32,
     pub z: i32,
     /// 0 on foot. Chronicle 4 doesn't send it.
-    pub vehicle_id: i32,
+    /// What somebody is aboard, 0 ashore. `None` where the packet does not say, as in C4.
+    pub vehicle_id: Option<i32>,
     pub heading: i32,
     pub object_id: i32,
     pub name: String,
@@ -882,7 +883,10 @@ pub struct CharInfo {
 }
 
 pub fn read_char_info(body: &[u8]) -> Result<CharInfo> {
-    let mut r = Reader::new(body);
+    char_info(&mut Reader::new(body))
+}
+
+pub(super) fn char_info(r: &mut Reader) -> Result<CharInfo> {
     r.read_c()?;
     let x = r.read_d()?;
     let y = r.read_d()?;
@@ -954,7 +958,7 @@ pub fn read_char_info(body: &[u8]) -> Result<CharInfo> {
     let fish_z = r.read_d()?;
     let name_color = r.read_d()?;
     Ok(CharInfo {
-        vehicle_id: 0,
+        vehicle_id: None,
         x,
         y,
         z,
