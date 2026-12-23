@@ -1763,11 +1763,13 @@ impl World {
             }
             WorldEvent::GetOnVehicle(b) => {
                 let place = self.place_aboard(b.object_id, b.vehicle_id, Vec3::new(b.x as f32, b.y as f32, b.z as f32));
+                // she may have left since I asked, and then I am no longer where I stood on her
+                let at_rest = self.vehicles.get(&b.vehicle_id).is_some_and(|vehicle| vehicle.dest.is_none());
                 let mine = self.is_me(b.object_id);
                 self.update(b.object_id, |e| {
                     e.vehicle = Some(b.vehicle_id);
                     // I have walked on since I asked
-                    if mine && place.is_some_and(|place| place.distance(e.position) < ANSWER_DISTANCE) {
+                    if mine && at_rest && place.is_some_and(|place| place.distance(e.position) < ANSWER_DISTANCE) {
                         return;
                     }
                     e.dest = None;
@@ -4074,6 +4076,19 @@ mod tests {
             world.apply_world(&WorldEvent::StopMove(StopMove { object_id, x, y, z, heading: 0 }));
             assert_eq!(state(&world), (before.0, None, false));
         }
+    }
+
+    #[test]
+    fn a_late_answer_still_puts_me_on_the_deck_of_a_ship_that_has_left() {
+        let mut world = a_ferry_with_passengers(32768);
+        world.me.as_mut().unwrap().vehicle = None;
+        world.apply_world(&departure(-121385, 261660));
+        sail_for(&mut world, 0.4);
+        let object_id = world.me.as_ref().unwrap().object_id;
+        world.apply_world(&WorldEvent::GetOnVehicle(VehicleBoarding { object_id, vehicle_id: 500, x: 0, y: -400, z: 50 }));
+        let me = world.me.as_ref().unwrap();
+        assert_eq!(me.vehicle, Some(500));
+        assert!(me.position.distance(world.vehicles[&500].world(Vec3::new(0.0, -400.0, 50.0))) < 0.1, "{}", me.position);
     }
 
     #[test]

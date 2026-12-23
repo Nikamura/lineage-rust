@@ -765,7 +765,8 @@ impl App {
         self.back_to_login(String::new());
     }
 
-    fn send(&self, command: NetCommand) {
+    fn send(&mut self, command: NetCommand) {
+        self.ferries.heed(&command);
         if let Some(net) = &self.net {
             let _ = net.commands.send(command);
         }
@@ -1580,7 +1581,9 @@ impl App {
         let command = self.around_ships(command, false);
         self.world.walk_ahead(Vec3::new(target[0] as f32, target[1] as f32, target[2] as f32));
         log::debug!("andar para {} {} {}", target[0], target[1], target[2]);
-        self.send(command);
+        if let Some(command) = command {
+            self.send(command);
+        }
         if let Some(command) = self.game_ui.as_mut().and_then(|ui| ui.tutorial.fire(killer_ui::tutorial::EVENT_MOVE)) {
             self.send(command);
         }
@@ -1600,15 +1603,14 @@ impl App {
         let command = self.joystick.drive(&mut self.world, &view.current(), &mut self.joystick_sent, |p| {
             view.ground_for(p).ground_at(p.x, p.y, p.z + 200., p.z - 400.)
         });
-        if let Some(command) = command {
-            let command = self.around_ships(command, true);
+        if let Some(command) = command.and_then(|command| self.around_ships(command, true)) {
             self.send(command);
         }
     }
 
-    fn around_ships(&mut self, command: NetCommand, keys: bool) -> NetCommand {
-        if self.world.vehicles.is_empty() { return command; }
-        let Some(view) = &self.world_view else { return command };
+    fn around_ships(&mut self, command: NetCommand, keys: bool) -> Option<NetCommand> {
+        if self.world.vehicles.is_empty() { return Some(command); }
+        let Some(view) = &self.world_view else { return Some(command) };
         let origin = self.world.me.as_ref().map_or(Vec3::ZERO, |me| me.position);
         let views = crate::items::views(view, self.stage.as_ref().map(|stage| &stage.renderer), origin);
         let spawned = solid_objects(&self.fences, &self.ferries, &self.world);

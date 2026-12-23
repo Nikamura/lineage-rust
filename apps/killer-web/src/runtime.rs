@@ -627,7 +627,7 @@ impl Runtime {
             let command=killer_world::NetCommand::MoveTo {target,origin:me.position.to_array().map(|v|v as i32)};
             let command=self.around_ships(command,false,renderer);
             self.world.walk_ahead(Vec3::new(target[0] as f32,target[1] as f32,target[2] as f32));
-            self.ui.keys.send(command);
+            if let Some(command)=command {self.ui.keys.send(command);}
             if let Some(command)=self.ui.tutorial.fire(killer_ui::tutorial::EVENT_MOVE) {self.ui.keys.send(command);}
         }
         Ok(())
@@ -640,8 +640,8 @@ impl Runtime {
         solid
     }
 
-    fn around_ships(&mut self,command: killer_world::NetCommand,keys: bool,renderer: &Renderer) -> killer_world::NetCommand {
-        if self.world.vehicles.is_empty() {return command;}
+    fn around_ships(&mut self,command: killer_world::NetCommand,keys: bool,renderer: &Renderer) -> Option<killer_world::NetCommand> {
+        if self.world.vehicles.is_empty() {return Some(command);}
         let origin=self.world.me.as_ref().map_or(Vec3::ZERO,|me|me.position);
         let view=crate::items::GeometryView {neighbours:&self.neighbours,lighting:&self.lights,bsp_tree:&self.level.bsp_tree,zones:self.zones};
         let (views,spawned)=(crate::items::views(&view,Some(renderer),origin),self.solid_objects());
@@ -731,7 +731,7 @@ impl Runtime {
                 UiCommand::Net(killer_world::NetCommand::AutoSoulShot {item_id,enable}) if !self.online && self.layout.is_some()=>{
                     self.world.apply_world(&killer_world::WorldEvent::AutoSoulShot(l2_net::game::AutoSoulShot {values:[item_id,i32::from(enable)]}));
                 }
-                UiCommand::Net(command)=>outgoing.push(command),
+                UiCommand::Net(command)=>{self.ferries.heed(&command);outgoing.push(command);}
                 UiCommand::ServerTransfer {..}=>outgoing.push(killer_world::NetCommand::Logout),
                 UiCommand::ReplayRecord(_)=>{},
                 UiCommand::DebugCommand {window}=>self.ui.keys.debug_command(window,&mut self.ui.desktop),
@@ -1094,7 +1094,7 @@ impl Runtime {
             let command=self.joystick.drive(&mut self.world,&camera,&mut self.joystick_sent,|p| {
                 self.neighbours.ground_at(p,&self.ground).ground_at(p.x,p.y,p.z+200.,p.z-400.)
             });
-            if let Some(command)=command {let command=self.around_ships(command,true,renderer);self.ui.keys.send(command);}
+            if let Some(command)=command.and_then(|command|self.around_ships(command,true,renderer)) {self.ui.keys.send(command);}
         }
         if self.joystick.vector().is_none() {
             let keys=self.walk_keys;
@@ -1104,7 +1104,7 @@ impl Runtime {
             let command=crate::joystick::drive_toward(vector,&mut self.world,&camera,&mut self.keyboard_sent,|p| {
                 self.neighbours.ground_at(p,&self.ground).ground_at(p.x,p.y,p.z+200.,p.z-400.)
             });
-            if let Some(command)=command {let command=self.around_ships(command,true,renderer);self.ui.keys.send(command);}
+            if let Some(command)=command.and_then(|command|self.around_ships(command,true,renderer)) {self.ui.keys.send(command);}
         }
         for cell in self.ui.take_zone_texture_requests() {
             let texture=self.client.catalog().texture_raw(&killer_ui::zone_title::zone_texture_name(cell)).and_then(|raw|{
