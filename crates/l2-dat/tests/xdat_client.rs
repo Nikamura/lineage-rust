@@ -69,7 +69,7 @@ fn high_five_dump_of_known_windows() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs KILLER_INTERLUDE_DIR, an Interlude client whose Interface.xdat has 172 windows; the 2007 client has 140"]
 fn interlude_interface_xdat_header_decrypts() {
     let Some(bytes) = interface_file("KILLER_INTERLUDE_DIR") else { return };
     assert!(bytes.len() > 1_000_000);

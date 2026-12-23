@@ -4,13 +4,13 @@ use std::io::Write;
 use std::process::{Command, Stdio};
 
 #[test]
-#[ignore = "needs the reference script scripts/skeletal_rotation_reference.py, which is not in this repository"]
+#[ignore = "needs KILLER_ORACLE_PYTHON and the reference script scripts/skeletal_rotation_reference.py, which is not in this repository"]
 fn inverse_rotation_10327a50_matches_native_with_supplied_table() {
     compare_rotation(false);
 }
 
 #[test]
-#[ignore = "needs the reference script scripts/skeletal_rotation_reference.py, which is not in this repository"]
+#[ignore = "needs KILLER_ORACLE_PYTHON and the reference script scripts/skeletal_rotation_reference.py, which is not in this repository"]
 fn sine_table_1014f1f0_and_inverse_rotation_match_original() {
     compare_rotation(true);
 }

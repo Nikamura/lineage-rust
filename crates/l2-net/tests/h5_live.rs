@@ -37,7 +37,7 @@ fn live_init_and_game_guard_without_credentials() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs KILLER_H5_HOST, a running High Five server, and an account on it in KILLER_TEST_USER and KILLER_TEST_PASS"]
 fn live_full_login_with_account_from_environment() {
     let (Ok(user), Ok(password)) = (std::env::var("KILLER_TEST_USER"), std::env::var("KILLER_TEST_PASS")) else {
         eprintln!("KILLER_TEST_USER / KILLER_TEST_PASS não definidas: passo com conta ignorado");
@@ -98,7 +98,7 @@ fn live_game_protocol_version_is_answered_with_the_key_packet_without_credential
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs KILLER_H5_HOST, a running High Five server, and an account on it in KILLER_TEST_USER and KILLER_TEST_PASS"]
 fn live_game_reaches_the_character_selection_info_with_account_from_environment() {
     use l2_net::game::{GameCrypt, high_five};
     use l2_net::transport::GameConnection;

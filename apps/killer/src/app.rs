@@ -5355,6 +5355,11 @@ mod tests {
     #[test]
     #[ignore]
     fn inventory_drag_crosses_app_ray_dialog_and_drop_packet_with_client_data() {
+        // in a debug build this needs more than the 2 MB of stack a test thread gets
+        std::thread::Builder::new().stack_size(16 << 20).spawn(inventory_drag_with_client_data).unwrap().join().unwrap();
+    }
+
+    fn inventory_drag_with_client_data() {
         let root = std::env::var_os("KILLER_CLIENT_DIR").map(PathBuf::from).expect("KILLER_CLIENT_DIR");
         let mut loaded = load_tile(&root, "22_22", Some((Vec3::new(83400.0, 148000.0, -3400.0), 16384)), true, Some((1280, 720))).unwrap();
         let trace = TraceMesh::from_scene(&loaded.scene);

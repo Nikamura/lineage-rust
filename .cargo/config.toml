@@ -1,6 +1,2 @@
 [target.wasm32-unknown-unknown]
 rustflags = ["-C", "target-feature=+simd128"]
-
-# in a debug build some tests need more than the 2 MB of stack a test thread gets
-[env]
-RUST_MIN_STACK = "16777216"

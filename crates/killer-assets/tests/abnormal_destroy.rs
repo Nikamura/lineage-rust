@@ -150,7 +150,7 @@ fn invalid_overlay_owner_is_reported_instead_of_dereferenced() {
 }
 
 #[test]
-#[ignore = "needs the reference script scripts/abnormal_destroy_reference.py, which is not in this repository"]
+#[ignore = "needs KILLER_ORACLE_PYTHON and the reference script scripts/abnormal_destroy_reference.py, which is not in this repository"]
 fn abnormal_destructor_104924d0_matches_original_calls_and_writes() {
     let mut cases = Vec::new();
     for mask in (0..17).map(|bit| 1u32 << bit).chain([0, 0x8001, 0x80000000, u32::MAX]) {

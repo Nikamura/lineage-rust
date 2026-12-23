@@ -238,7 +238,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "needs the reference script scripts/skeletal_material_reference.py, which is not in this repository"]
+    #[ignore = "needs KILLER_ORACLE_PYTHON and the reference script scripts/skeletal_material_reference.py, which is not in this repository"]
     fn all_chargrp_lod_sections_match_native_material_selection() {
         let root = std::env::var("KILLER_CLIENT_DIR").expect("KILLER_CLIENT_DIR");
         let mut client = crate::client::Client::open(std::path::Path::new(&root)).unwrap();

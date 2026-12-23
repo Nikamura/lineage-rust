@@ -3,7 +3,7 @@ use std::io::Write;
 use std::process::{Command, Stdio};
 
 #[test]
-#[ignore = "needs the reference script scripts/skeletal_perspective_reference.py, which is not in this repository"]
+#[ignore = "needs KILLER_ORACLE_PYTHON and the reference script scripts/skeletal_perspective_reference.py, which is not in this repository"]
 fn camera_projection_106162ff_matches_all_mode_branches() {
     let mut cases = Vec::new();
     let mut matrices = Vec::new();
@@ -47,7 +47,7 @@ fn camera_projection_106162ff_matches_all_mode_branches() {
 }
 
 #[test]
-#[ignore = "needs the reference script scripts/skeletal_perspective_reference.py, which is not in this repository"]
+#[ignore = "needs KILLER_ORACLE_PYTHON and the reference script scripts/skeletal_perspective_reference.py, which is not in this repository"]
 fn perspective_10614ff0_matches_native_constructor() {
     let mut inputs = Vec::new();
     for fov in [1.0f32, 30.0, 50.0, 60.0, 90.0, 120.0, 179.0] {

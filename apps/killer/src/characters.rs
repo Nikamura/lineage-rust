@@ -4223,7 +4223,8 @@ mod tests {
         let timeenv = TimeEnv::load(&mut client, 0).unwrap();
         // C4's env.int multiplies the particles of a +16 weapon by 4.5, Interlude's by 1
         let env = client.read_system_text("env.int").unwrap();
-        let row = env.lines().find(|line| line.starts_with("Enchant16=")).unwrap();
+        let mut section = env.lines().skip_while(|line| line.trim() != "[EnchantEffect]").skip(1).take_while(|line| !line.starts_with('['));
+        let row = section.find(|line| line.starts_with("Enchant16=")).unwrap();
         let num: f64 = row.split_once(",Num=").unwrap().1.trim_end().trim_end_matches(')').parse().unwrap();
         let mut shared = Shared::default();
         for (weapon, class) in [(80, "LineageEffect.c_u006"), (150, "LineageEffect.c_u004")] {
