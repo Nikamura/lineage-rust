@@ -44,8 +44,26 @@ pub struct Attack {
     pub fired: usize,
 }
 
+/// What the effects of a cast need to know about it, whatever the pawn does by the time they are drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct CastInfo {
+    /// A later cast has a higher one, also one of somebody else.
+    pub id: u64,
+    pub hit_seconds: f32,
+    /// How long the first animation takes. The channelling starts after it.
+    pub intro: f32,
+}
+
+impl CastInfo {
+    fn new(hit_seconds: f32, intro: f32) -> Self {
+        static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        CastInfo { id: LAST.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1, hit_seconds, intro }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Magic {
+    pub cast: CastInfo,
     pub skill_id: i32,
     pub level: i32,
     pub target: i32,
@@ -110,6 +128,7 @@ pub enum Trigger {
     MagicSkillLaunched { skill_id: i32, targets: Vec<i32> },
     MagicCancel,
     ActionStop,
+    Teleport,
     FishingStart,
     FishingPull,
     FishingEnd,
@@ -131,12 +150,14 @@ pub trait Tables: Sequences {
 pub enum AnimEvent {
     AttackShot(Hit),
     ArrowReleased(Hit),
-    MagicShot { skill_id: i32, level: i32, target: i32, shot_time: f32, associated: Vec<i32> },
-    MagicPreShot { skill_id: i32, level: i32, target: i32, shot_time: f32 },
+    MagicShot { cast: CastInfo, skill_id: i32, level: i32, target: i32, shot_time: f32, associated: Vec<i32> },
+    MagicPreShot { cast: CastInfo, skill_id: i32, level: i32, target: i32, shot_time: f32 },
+    MagicChanneling { cast: CastInfo, skill_id: i32, level: i32, target: i32 },
     Social { id: u32, duration: f32 },
     TransientEffect { skill_id: i32, level: i32, target: i32 },
-    CastStart { skill_id: i32, level: i32, target: i32, shot_time: f32 },
-    MagicStop,
+    CastStart { cast: CastInfo, skill_id: i32, level: i32, target: i32, shot_time: f32 },
+    /// Ends the effects of the pawn's casts up to this one.
+    MagicStop { up_to: u64 },
     MoveStop,
     Notify(NotifyKind),
 }
@@ -150,6 +171,8 @@ pub struct AnimPlayer {
     pub last_yaw: f32,
     pub hide_weapons: HideWeapons,
     pub pending: Vec<Trigger>,
+    /// The id of the latest cast.
+    pub last_cast: u64,
     pub npc_class_id: i32,
     pub npc_speed: f32,
     pub seed: u32,
@@ -168,6 +191,7 @@ impl Default for AnimPlayer {
             last_yaw: 0.0,
             hide_weapons: HideWeapons::default(),
             pending: Vec::new(),
+            last_cast: 0,
             npc_class_id: 0,
             npc_speed: 0.0,
             seed: 0x2545_f491,
@@ -263,6 +287,7 @@ impl AnimPlayer {
             match notify.kind {
                 NotifyKind::AttackShot => self.on_attack_shot(&mut events),
                 NotifyKind::AttackPreShot => self.on_attack_pre_shot(&mut events),
+                NotifyKind::Channeling => self.on_channeling(&mut events),
                 kind => events.push(AnimEvent::Notify(kind)),
             }
         }
@@ -516,7 +541,7 @@ impl AnimPlayer {
             let wait = cur_wait_anim_name(set, view).map(str::to_string);
             self.play_anim(wait.as_deref(), view.non_attack_speed_rate, 0.0, true, UpdateMovementAnim::None, seqs);
         }
-        events.push(AnimEvent::MagicStop);
+        events.push(AnimEvent::MagicStop { up_to: self.last_cast });
         self.update_movement_anim = UpdateMovementAnim::None;
     }
 
@@ -566,7 +591,14 @@ impl AnimPlayer {
         if let Action::Magic(magic) = &self.action
             && magic.target != 0
         {
-            events.push(AnimEvent::MagicPreShot { skill_id: magic.skill_id, level: magic.level, target: magic.target, shot_time: magic.timeline.shot_time });
+            events.push(AnimEvent::MagicPreShot { cast: magic.cast, skill_id: magic.skill_id, level: magic.level, target: magic.target, shot_time: magic.timeline.shot_time });
+        }
+    }
+
+    /// `UAnimNotify_Channeling::Notify` (Engine.dll). `CastLong` of every player class has one.
+    fn on_channeling(&self, events: &mut Vec<AnimEvent>) {
+        if let Action::Magic(magic) = &self.action {
+            events.push(AnimEvent::MagicChanneling { cast: magic.cast, skill_id: magic.skill_id, level: magic.level, target: magic.target });
         }
     }
 
@@ -581,7 +613,7 @@ impl AnimPlayer {
             }
             Action::Magic(magic) => {
                 let associated = std::mem::take(&mut magic.associated);
-                events.push(AnimEvent::MagicShot { skill_id: magic.skill_id, level: magic.level, target: magic.target, shot_time: magic.timeline.shot_time, associated });
+                events.push(AnimEvent::MagicShot { cast: magic.cast, skill_id: magic.skill_id, level: magic.level, target: magic.target, shot_time: magic.timeline.shot_time, associated });
             }
             _ => {}
         }
@@ -751,9 +783,12 @@ impl AnimPlayer {
                     return;
                 }
                 self.naction_stop(view, set, tables, events);
+                let hit_seconds = hit_time as f32 * 0.001;
+                let mut cast = CastInfo::new(hit_seconds, 0.0);
+                self.last_cast = cast.id;
                 let npc_seq = view.npc.then(|| tables.npc_skill_anim(self.npc_class_id, skill_id)).flatten();
                 let Some(anim) = skill_anim(&skill.animation, set, view.weapon_type, npc_seq.as_deref()) else {
-                    events.push(AnimEvent::CastStart { skill_id, level, target, shot_time: 0.0 });
+                    events.push(AnimEvent::CastStart { cast, skill_id, level, target, shot_time: 0.0 });
                     return;
                 };
                 let stages: Vec<Option<StageSeq>> = anim
@@ -767,15 +802,15 @@ impl AnimPlayer {
                     })
                     .collect();
                 let lead = cast_lead(skill.cast_style, skill.visual_effect_lead);
-                let hit_seconds = hit_time as f32 * 0.001;
                 let Some(timeline) = skill_timeline(&stages, anim.hold, hit_seconds, view.skill_speed_rate, lead)
                 else {
-                    events.push(AnimEvent::CastStart { skill_id, level, target, shot_time: 0.0 });
+                    events.push(AnimEvent::CastStart { cast, skill_id, level, target, shot_time: 0.0 });
                     return;
                 };
-                events.push(AnimEvent::CastStart { skill_id, level, target, shot_time: timeline.shot_time });
+                cast.intro = timeline.ends.first().copied().unwrap_or(0.0);
+                events.push(AnimEvent::CastStart { cast, skill_id, level, target, shot_time: timeline.shot_time });
                 self.action =
-                    Action::Magic(Magic { skill_id, level, target, stages: anim.stages, timeline, elapsed: 0.0, stage: None, associated: Vec::new() });
+                    Action::Magic(Magic { cast, skill_id, level, target, stages: anim.stages, timeline, elapsed: 0.0, stage: None, associated: Vec::new() });
             }
             Trigger::MagicSkillLaunched { skill_id, targets } => {
                 if view.dead {
@@ -793,6 +828,14 @@ impl AnimPlayer {
                 self.magic_stop(view, set, tables, events);
             }
             Trigger::ActionStop => self.naction_stop(view, set, tables, events),
+            Trigger::Teleport => {
+                let casting = matches!(self.action, Action::Magic(_));
+                self.naction_stop(view, set, tables, events);
+                if !casting {
+                    // what a cast that is over has left behind stays behind too
+                    events.push(AnimEvent::MagicStop { up_to: self.last_cast });
+                }
+            }
             Trigger::FishingStart | Trigger::FishingPull | Trigger::FishingEnd => {
                 let kind = match trigger {
                     Trigger::FishingStart => FishingKind::Start,
@@ -1268,6 +1311,9 @@ mod tests {
         player.tick(0.0, &view, &set, &Mock, false, 0.0);
         player.on_attack_pre_shot(&mut events);
         assert!(matches!(events[..], [AnimEvent::MagicPreShot { skill_id: 1, target: 5, .. }]));
+        events.clear();
+        player.on_channeling(&mut events);
+        assert!(matches!(events[..], [AnimEvent::MagicChanneling { skill_id: 1, target: 5, .. }]));
         if let Action::Magic(magic) = &mut player.action {
             magic.target = 0;
         }
@@ -1326,7 +1372,7 @@ mod tests {
         assert_eq!(player.current(), Some("CastEnd_MFighter"));
         player.push(Trigger::MagicCancel);
         let events = player.tick(0.0, &view, &set, &Mock, false, 0.0);
-        assert_eq!(events, [AnimEvent::MagicStop]);
+        assert_eq!(events, [AnimEvent::MagicStop { up_to: player.last_cast }]);
         assert_eq!(player.current(), Some("wait_Hand_MFighter"));
         assert!(!player.channel.is_tweening());
         assert_eq!(player.action, Action::None);
@@ -1344,18 +1390,43 @@ mod tests {
         player.tick(0.0, &view, &set, &Mock, false, 0.0);
         assert!(matches!(player.action, Action::Magic(_)));
         player.push(Trigger::ActionStop);
-        assert_eq!(player.tick(0.0, &view, &set, &Mock, false, 0.0), [AnimEvent::MagicStop]);
+        assert!(matches!(player.tick(0.0, &view, &set, &Mock, false, 0.0)[..], [AnimEvent::MagicStop { .. }]));
         player.push(Trigger::MagicSkillUse { skill_id: 1, level: 1, hit_time: 3000, target: 5 });
         player.tick(0.0, &view, &set, &Mock, false, 0.0);
         player.push(Trigger::MagicSkillUse { skill_id: 1, level: 1, hit_time: 3000, target: 6 });
         let events = player.tick(0.0, &view, &set, &Mock, false, 0.0);
-        assert!(matches!(events[..], [AnimEvent::MagicStop, AnimEvent::CastStart { target: 6, .. }]));
+        assert!(matches!(events[..], [AnimEvent::MagicStop { up_to }, AnimEvent::CastStart { cast, target: 6, .. }] if up_to < cast.id));
         player.action = Action::None;
         player.push(Trigger::MagicCancel);
-        assert_eq!(player.tick(0.0, &view, &set, &Mock, false, 0.0), [AnimEvent::MagicStop]);
+        assert!(matches!(player.tick(0.0, &view, &set, &Mock, false, 0.0)[..], [AnimEvent::MagicStop { .. }]));
         let mut events = Vec::new();
         player.magic_stop(&view, &set, &Mock, &mut events);
-        assert_eq!(events, [AnimEvent::MagicStop]);
+        assert_eq!(events, [AnimEvent::MagicStop { up_to: player.last_cast }]);
+    }
+
+    #[test]
+    fn a_stop_names_the_casts_it_ends_also_when_it_comes_in_the_tick_of_their_start() {
+        let set = fighter();
+        let mut view = PawnView::standing(0);
+        view.skill_speed_rate = 1.0;
+        let mut player = spawned(&view, &set);
+        let cast = Trigger::MagicSkillUse { skill_id: 1, level: 1, hit_time: 3000, target: 5 };
+        for stop in [Trigger::MagicCancel, Trigger::Teleport] {
+            for trigger in [cast.clone(), stop, cast.clone()] {
+                player.push(trigger);
+            }
+            let events = player.tick(0.0, &view, &set, &Mock, false, 0.0);
+            let casts: Vec<CastInfo> = events.iter().filter_map(|event| if let AnimEvent::CastStart { cast, .. } = event { Some(*cast) } else { None }).collect();
+            let [first, second] = casts[..] else { panic!("{events:?}") };
+            assert!((first.hit_seconds - 3.0).abs() < 0.001 && first.hit_seconds == second.hit_seconds);
+            assert!(first.intro > 0.0 && first.id < second.id);
+            let up_to = events.iter().rev().find_map(|event| if let AnimEvent::MagicStop { up_to } = event { Some(*up_to) } else { None });
+            assert_eq!(up_to, Some(first.id));
+        }
+        // the effects of a cast may outlive its animation
+        player.action = Action::None;
+        player.push(Trigger::Teleport);
+        assert!(matches!(player.tick(0.0, &view, &set, &Mock, false, 0.0)[..], [AnimEvent::MagicStop { up_to }] if up_to == player.last_cast));
     }
 
     #[test]

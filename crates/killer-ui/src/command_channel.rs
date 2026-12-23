@@ -170,12 +170,14 @@ pub struct CommandChannelView {
 
 impl CommandChannelView {
     pub fn new(labels: Labels) -> Self {
+        let mut edit = EditBox::from_contract(&EDIT);
+        edit.set_max_len(crate::chat::MAX_MESSAGE as i32);
         let mut view = CommandChannelView {
             id: WINDOW_ID,
             tab: 0,
             labels: Labels::default(),
             chat: TextList::new(CHAT_ID, CHAT_RECT, CHAT_LINES, CHAT_VISIBLE, true),
-            edit: EditBox::from_contract(&EDIT),
+            edit,
             all_members: false,
             owner: String::new(),
             parties: 0,
@@ -593,6 +595,8 @@ mod tests {
         type_text(&mut view, "a");
         assert_eq!(view.key(InputKey::Enter, &font()), (true, Some(Action::Say { kind: SAY_ALL_MEMBERS, text: "a".into() })));
         assert_eq!(view.check_hint(), "s1227");
+        type_text(&mut view, &"i".repeat(300));
+        assert_eq!(view.edit.get_text(), Some("i".repeat(crate::chat::MAX_MESSAGE)));
     }
 
     #[test]

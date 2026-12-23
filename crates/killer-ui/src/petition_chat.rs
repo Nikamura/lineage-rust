@@ -25,7 +25,8 @@ pub const BACK: &str = "L2UI_ch3.PetitionWnd.petition2_back";
 pub const BACK_ORIGIN: (i32, i32) = (0, 20);
 pub const LIST_MAX_LINES: usize = 200;
 pub const LIST_VISIBLE_ROWS: i32 = 17;
-pub const EDIT_MAX_LEN: i32 = 0x400;
+/// The original takes 0x400, but the server refuses a longer chat message.
+pub const EDIT_MAX_LEN: i32 = crate::chat::MAX_MESSAGE as i32;
 pub const PLAYER_LIST_ID: u32 = 0xf0a0b1;
 pub const GM_LIST_ID: u32 = 0xf0a0c1;
 pub const SAY_PETITION_PLAYER: i32 = 6;

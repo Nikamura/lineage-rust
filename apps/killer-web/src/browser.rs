@@ -840,6 +840,8 @@ impl WebClient {
 
     pub fn keyboard(&mut self, text: &str, vk: u32, alt: bool, pressed: bool, repeat: bool) {
         if pressed {self.paste_refused=false;}
+        // VK_PROCESSKEY: the touch keyboard takes back a character it typed itself (`web/touch-keyboard.mjs`).
+        let (take_back,vk)=if vk==0xe5 {(true,0x08)} else {(false,vk)};
         if self.c4_lobby() {
             if vk==0x10 {self.lobby_shift=pressed;}
             let shift=self.lobby_shift;
@@ -865,6 +867,7 @@ impl WebClient {
             return;
         }
         if alt {runtime.key_bind(vk,true);return;}
+        if take_back && runtime.ui.chat_take_back() {return;}
         use killer_ui::chat::InputKey;
         let key = match text {
             "Enter"=>Some(InputKey::Enter),"Escape"=>Some(InputKey::Escape),"Backspace"=>Some(InputKey::Backspace),

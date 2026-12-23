@@ -256,6 +256,28 @@ mod tests {
         assert!(runtime.errors.is_empty(), "{:?}", runtime.errors);
     }
 
+    /// The guide window's own script reads the event that the raid record becomes.
+    #[test]
+    #[ignore]
+    fn world_info_shows_my_rank_my_points_and_the_points_of_each_boss() {
+        use l2_net::game::interlude::{BossPoints, BossRecord};
+        let root = std::path::PathBuf::from(std::env::var_os("KILLER_CLIENT_DIR").expect("KILLER_CLIENT_DIR"));
+        let mut client = killer_assets::client::Client::open(&root).unwrap();
+        let vm = Runtime::load_packages(&root.join("system")).unwrap();
+        let mut runtime = Runtime::from_vm(vm, &[("GuideWnd".to_string(), "GuideWnd".to_string())]);
+        runtime.host.load_data(&mut client);
+        runtime.host.attach_tables(std::sync::Arc::new(client.tables().unwrap()));
+        runtime.load();
+        let boss = runtime.host.raids.values().next().unwrap().npc_id;
+        let record = BossRecord { rank: 3, points: 150, bosses: vec![BossPoints { npc_id: boss, points: 77, total: 0 }] };
+        runtime.event(120, &crate::interlude_script::events::raid_record_param(&record));
+        assert_eq!(runtime.host.overlay.texts["GuideWnd.Ranking"], "3");
+        assert_eq!(runtime.host.overlay.texts["GuideWnd.SeasonTotalPoint"].trim(), "150");
+        let shown = runtime.host.controls.list_ctrls.values().flat_map(|list| &list.records).filter(|row| row.cells.last().is_some_and(|cell| cell.text == "77")).count();
+        assert_eq!(shown, 1);
+        assert!(runtime.errors.is_empty(), "{:?}", runtime.errors);
+    }
+
     #[test]
     fn loading_registers_every_window_in_script_order_and_events_reach_them_in_that_order() {
         let mut runtime = Runtime::standard();

@@ -51,3 +51,27 @@ fn the_interlude_client_skill_usk_loads_with_the_expected_shape() {
     assert_eq!(judgement.shot.len(), 1);
     assert_eq!(judgement.casting[0].locate_effect.effect_class, "LineageEffect.at_sting_ca");
 }
+
+/// Only five skills channel, and no action uses a negative `SpawnDelay` or a foot. This fails if another client's file
+/// does, as feet are not drawn.
+#[test]
+#[ignore]
+fn the_interlude_client_channels_with_three_effects_and_attaches_nothing_to_a_foot() {
+    let mut client = killer_assets::client::Client::open(&interlude_client()).unwrap();
+    let tables = client.tables().unwrap();
+    let mut channelling: Vec<u32> = tables
+        .skillgrp
+        .keys()
+        .filter(|(id, level)| tables.skill_visual_effect(*id, *level).is_some_and(|effect| !effect.channeling.is_empty()))
+        .map(|(id, _)| *id)
+        .collect();
+    channelling.sort_unstable();
+    channelling.dedup();
+    assert_eq!(channelling, [426, 427, 3626, 3627, 3628]);
+    for (key, effect) in tables.skill_visual.effects() {
+        for action in phases(effect).into_iter().flatten().map(|action| &action.locate_effect) {
+            assert!(action.spawn_delay >= 0.0, "{key}: {}", action.effect_class);
+            assert!(!matches!(action.attach_on, skill_visual::AttachOn::EAM_RF | skill_visual::AttachOn::EAM_LF), "{key}: {}", action.effect_class);
+        }
+    }
+}

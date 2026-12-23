@@ -193,6 +193,7 @@ pub enum NetCommand {
     PreviewItem { header: i32, list_id: i32, items: Vec<i32> },
     SendFriendMsg { message: String, receiver: String },
     ShowMinimap,
+    BossRecord,
     CursedWeaponList,
     CursedWeaponLocation,
     FriendInvite { name: String },
@@ -271,6 +272,7 @@ pub fn encode_for(chronicle: l2_dat::Chronicle, command: &NetCommand) -> Option<
     }
     if chronicle == l2_dat::Chronicle::Interlude {
         match command {
+            NetCommand::BossRecord => return Some(l2_net::game::interlude::request_get_boss_record()),
             NetCommand::CursedWeaponList => return Some(l2_net::game::interlude::request_cursed_weapon_list()),
             NetCommand::CursedWeaponLocation => return Some(l2_net::game::interlude::request_cursed_weapon_location()),
             _ => {}
@@ -617,7 +619,7 @@ pub fn encode(command: &NetCommand) -> Option<Vec<u8>> {
         NetCommand::SendFriendMsg { message, receiver } => Some(request_send_friend_msg(message, receiver)),
         NetCommand::ShowMinimap => Some(request_show_minimap()),
         // Cursed weapons came with Interlude; C4 has no such request.
-        NetCommand::CursedWeaponList | NetCommand::CursedWeaponLocation => None,
+        NetCommand::BossRecord | NetCommand::CursedWeaponList | NetCommand::CursedWeaponLocation => None,
         NetCommand::FriendInvite { name } => Some(request_friend_invite(name)),
         NetCommand::AnswerFriendInvite { accept } => Some(request_answer_friend_invite(*accept)),
         NetCommand::FriendList => Some(request_friend_list()),
