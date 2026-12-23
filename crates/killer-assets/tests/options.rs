@@ -3,7 +3,7 @@ use killer_assets::options::{ClientOptions, range_units};
 use std::path::PathBuf;
 
 #[test]
-#[ignore]
+#[ignore = "needs the option.ini of the original project's C4 client"]
 fn the_installed_client_options_match_the_evidence() {
     let Some(root) = std::env::var_os("KILLER_CLIENT_DIR").map(PathBuf::from) else { return };
     let mut client = Client::open(&root).unwrap();

@@ -427,7 +427,7 @@ mod tests {
     }
     fn frame() -> AudioFrame {AudioFrame {time:0.0,view_actor_location:[0.0;3],max_radius_multiplier:50.0,realtime:false,replay_recording:false}}
     #[test]
-    #[ignore]
+    #[ignore = "on Linux, needs a client with file names in C4's upper and lower case (Nikamura/l2c6-cn#88)"]
     fn all_original_lobby_tracks_normalize_decode_and_follow_desktop_transitions() {
         let root=std::path::PathBuf::from(std::env::var_os("KILLER_CLIENT_DIR").unwrap());
         let mut client=killer_assets::client::Client::open(&root).unwrap();

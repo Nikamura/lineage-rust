@@ -21,7 +21,7 @@ impl Host for FreeMovement {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the reference script scripts/pickup_mover_reference.py, which is not in this repository"]
 fn pickup_mover_matches_original_integration_and_waypoint_completion() {
     let mut cases = Vec::new();
     for targets in [vec![], vec![[0.0;3]], vec![[10.0,30.0,-100.0]], vec![[1.0,2.0,3.0],[8.0,4.0,20.0],[100.0,200.0,-300.0]]] {

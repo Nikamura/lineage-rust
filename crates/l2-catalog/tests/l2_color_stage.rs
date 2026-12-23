@@ -32,7 +32,7 @@ fn native(input: &str) -> Vec<Vec<u32>> {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs KILLER_ORACLE_PYTHON and the reference script scripts/l2_color_stage_reference.py, which is not in this repository"]
 fn l2_color_stage_10004fe0_matches_original_including_all_channel_alpha_pairs() {
     let mut cases = Vec::new();
     for alpha in 0..=255u32 {
@@ -96,7 +96,7 @@ fn l2_color_stage_10004fe0_matches_original_including_all_channel_alpha_pairs() 
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs KILLER_ORACLE_PYTHON and the reference script scripts/l2_color_stage_reference.py, which is not in this repository"]
 fn shader_and_simple_l2_modifier_blocks_10009b0e_1000a0f9_match_original() {
     let mut input = String::new();
     let mut expected = Vec::new();

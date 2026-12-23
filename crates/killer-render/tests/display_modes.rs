@@ -4,7 +4,7 @@ use std::io::Write;
 use std::process::{Command, Stdio};
 
 #[test]
-#[ignore]
+#[ignore = "needs the reference script scripts/display_modes_reference.py, which is not in this repository"]
 fn get_res_10011bb0_and_get_refresh_rate_10011db0_match_original_instructions() {
     let mut cases = Vec::new();
     let edge_modes = vec![

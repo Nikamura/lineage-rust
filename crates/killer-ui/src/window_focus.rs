@@ -128,7 +128,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore]
+    #[ignore = "needs the reference script scripts/window_focus_reference.py, which is not in this repository"]
     fn focus_flows_match_native_guards_class_chain_and_effect_order() {
         use std::io::Write;
         use std::process::{Command, Stdio};

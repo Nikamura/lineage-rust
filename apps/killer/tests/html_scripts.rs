@@ -123,7 +123,7 @@ fn generated_tutorial_dispatch_does_not_handle_unknown_events() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the reference script scripts/html_scripts_reference.py, which is not in this repository"]
 fn generated_handlers_match_complete_native_board_help_and_tutorial_branches() {
     let output = Command::new(std::env::var("KILLER_ORACLE_PYTHON").unwrap_or_else(|_| "python3".into()))
         .arg(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/html_scripts_reference.py"))

@@ -14,7 +14,7 @@ use killer_ui::window::{Rect, WindowId};
 use std::path::PathBuf;
 
 #[test]
-#[ignore = "requires an Interlude installation, server fixtures and GPU"]
+#[ignore = "needs BOARD_PAGES (Community Board pages from the server), the Interlude client and a GPU"]
 fn community_board_pages() {
     let dir = PathBuf::from(std::env::var_os("BOARD_PAGES").expect("BOARD_PAGES"));
     let root = PathBuf::from(std::env::var_os("KILLER_CLIENT_DIR").expect("KILLER_CLIENT_DIR"));

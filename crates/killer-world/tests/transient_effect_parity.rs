@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 #[test]
-#[ignore]
+#[ignore = "needs the C4 client: checks that client's rows"]
 fn spawn_n_transient_effect_covers_every_row_of_the_client_skillgrp() {
     let Some(root) = std::env::var_os("KILLER_CLIENT_DIR").map(PathBuf::from) else { return };
     let path = root.join("system").join("skillgrp.dat");

@@ -37,7 +37,7 @@ fn dwarf_parts(client: &mut Client) -> Vec<Part> {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs a C4 client with the C5 dwarf armor (c5MDwarf)"]
 fn renders_the_c5_dwarf_set_solid_with_its_shine_pass() {
     let Some(mut client) = client() else { return };
     let parts = dwarf_parts(&mut client);

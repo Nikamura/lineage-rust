@@ -23,7 +23,7 @@ fn sample(name: &str) -> [f32; 4] {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the reference script scripts/projector_material_reference.py, which is not in this repository"]
 fn dynamic_projector_10005f20_material_pixels_match_original_driver() {
     use l2_catalog::DynamicProjectorParameters;
     let root = std::env::var("KILLER_CLIENT_DIR").unwrap();
@@ -162,7 +162,7 @@ fn quad(material: Material, attenuation: f32) -> Scene {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the reference script scripts/projector_material_reference.py, which is not in this repository"]
 fn all_bsp_receiver_material_pixels_match_original_driver_states() {
     let root = std::env::var("KILLER_CLIENT_DIR").unwrap();
     let mut client = Client::open(Path::new(&root)).unwrap();

@@ -48,7 +48,7 @@ impl BoardWndPacketHost for Host {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the reference script scripts/board_packet_reference.py, which is not in this repository"]
 fn generated_board_packet_matches_native_receive_set_links_and_html_buffers() {
     let output = Command::new(std::env::var("KILLER_ORACLE_PYTHON").unwrap_or_else(|_| "python3".into()))
         .arg(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/board_packet_reference.py"))

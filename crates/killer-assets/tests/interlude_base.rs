@@ -2,7 +2,7 @@ use killer_assets::client::{Client, set_base_root};
 use std::path::PathBuf;
 
 #[test]
-#[ignore]
+#[ignore = "needs KILLER_INTERLUDE_DIR and, in KILLER_C4_DIR, the C4 client"]
 fn interlude_assets_with_the_c4_server_data_load_every_table_and_find_custom_items() {
     let c4 = PathBuf::from(std::env::var_os("KILLER_C4_DIR").expect("KILLER_C4_DIR"));
     let interlude = PathBuf::from(std::env::var_os("KILLER_INTERLUDE_DIR").expect("KILLER_INTERLUDE_DIR"));
@@ -18,7 +18,7 @@ fn interlude_assets_with_the_c4_server_data_load_every_table_and_find_custom_ite
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs KILLER_INTERLUDE_DIR and, in KILLER_C4_DIR, the C4 client"]
 fn item_icons_resolve_to_the_right_images_in_the_hybrid_client() {
     let c4 = PathBuf::from(std::env::var_os("KILLER_C4_DIR").expect("KILLER_C4_DIR"));
     let interlude = PathBuf::from(std::env::var_os("KILLER_INTERLUDE_DIR").expect("KILLER_INTERLUDE_DIR"));

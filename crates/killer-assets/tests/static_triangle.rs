@@ -3,7 +3,7 @@ use serde_json::{Value, json};
 use std::{io::Write, path::PathBuf, process::{Command, Stdio}};
 
 #[test]
-#[ignore]
+#[ignore = "needs the reference script scripts/static_triangle_reference.py, which is not in this repository"]
 fn static_line_box_matches_native_for_inside_outside_parallel_and_edges() {
     let mut cases = Vec::new();
     for start in [-100.0,-10.1,-10.0,0.0,10.0,10.1,100.0] {

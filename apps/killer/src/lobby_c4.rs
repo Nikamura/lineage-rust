@@ -1662,7 +1662,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore]
+    #[ignore = "needs the C4 client: Interlude's credits don't start with a page"]
     fn the_c4_lobby_screens_render_to_png() {
         let Some(root) = std::env::var_os("KILLER_CLIENT_DIR").map(PathBuf::from) else { return };
         let out = std::env::var_os("KILLER_LOBBY_OUT").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/tmp"));

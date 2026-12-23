@@ -4,7 +4,7 @@ use std::io::Write;
 use std::process::{Command, Stdio};
 
 #[test]
-#[ignore]
+#[ignore = "needs KILLER_ORACLE_PYTHON and the reference script scripts/skeletal_factor_reference.py, which is not in this repository"]
 fn render_1069a520_projected_factor_matches_original_arithmetic() {
     let baseline = ProjectedFactorInput {
         soft_wedges: 1221,

@@ -36,7 +36,7 @@ impl FocusSelectionBackend for Backend {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the reference script scripts/window_focus_selection_reference.py, which is not in this repository"]
 fn focus_selection_matches_native_traversal_and_callback_mutations() {
     let mut cases = Vec::new();
     for record in 0..3 {

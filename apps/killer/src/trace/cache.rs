@@ -95,7 +95,7 @@ mod tests {
     use super::*;
 
     #[test]
-    #[ignore]
+    #[ignore = "needs the C4 client: checks what is in its map of Heine"]
     fn heine_trace_cache_restores_entire_original_tree() {
         let root = std::env::var_os("KILLER_CLIENT_DIR").expect("KILLER_CLIENT_DIR");
         let mut client = killer_assets::client::Client::open(std::path::Path::new(&root)).unwrap();

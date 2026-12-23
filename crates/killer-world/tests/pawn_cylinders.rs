@@ -252,7 +252,7 @@ fn walking_pawn_against_a_pawn_cylinder_matches_the_recorded_original_move_actor
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the reference script scripts/phys_walking_reference.py, which is not in this repository"]
 fn walking_pawn_against_a_pawn_cylinder_matches_the_native_move_actor() {
     let script = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../scripts/phys_walking_reference.py");
     let output = Command::new(std::env::var("KILLER_ORACLE_PYTHON").unwrap_or_else(|_| "python3".into()))

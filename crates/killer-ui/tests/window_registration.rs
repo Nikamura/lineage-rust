@@ -59,7 +59,7 @@ impl RegistrationBackend for Backend {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the reference script scripts/window_registration_reference.py, which is not in this repository"]
 fn registration_10039ba0_matches_original_limit_order_flags_and_lists() {
     let mut cases = Vec::new();
     let mut seed = 0xdea91023_u32;

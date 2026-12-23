@@ -240,7 +240,7 @@ fn wrap(body: &str) -> String {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the reference script scripts/html_reference.py, which is not in this repository"]
 fn leaf_tree_matches_the_original_for_text_documents() {
     let bodies = [
         "Hello world",
@@ -367,7 +367,7 @@ const FIXTURES: &[&str] = &[
 ];
 
 #[test]
-#[ignore]
+#[ignore = "needs the reference script scripts/html_reference.py, which is not in this repository"]
 fn real_npc_pages_match_the_original() {
     let cases: Vec<String> = FIXTURES.iter().map(|html| html.to_string()).collect();
     assert_eq!(compare(&cases, 296), 0);
@@ -375,7 +375,7 @@ fn real_npc_pages_match_the_original() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the reference script scripts/html_reference.py, which is not in this repository"]
 fn random_documents_match_the_original() {
     let mut random = Random(5);
     let cases: Vec<String> = (0..120).map(|_| wrap(&inline(&mut random, 0))).collect();

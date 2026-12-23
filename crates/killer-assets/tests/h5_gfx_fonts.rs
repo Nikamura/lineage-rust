@@ -29,7 +29,7 @@ fn blit(canvas: &mut [u8], canvas_w: usize, font: &BitmapFont, atlas: &GfxAtlas,
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the High Five client"]
 fn the_english_gfx_library_holds_tahoma_normal_and_bold_and_renders() {
     let root = root();
     let mut client = Client::open(&root).unwrap();

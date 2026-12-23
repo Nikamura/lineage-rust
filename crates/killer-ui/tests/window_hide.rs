@@ -37,7 +37,7 @@ fn hide_propagates_and_uses_focus_after_child_callbacks() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the reference script scripts/window_hide_reference.py, which is not in this repository"]
 fn hide_matches_native_child_order_and_focus_state() {
     let mut cases = Vec::new();
     for flags in [0, 2, 0xffffffff] {

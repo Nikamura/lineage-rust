@@ -372,7 +372,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore]
+    #[ignore = "needs the reference script docs/evidence/minimized-extraction/oracle.py, which is not in this repository"]
     fn icon_and_party_match_minimize_original_handlers_unicorn() {
         let python = std::env::var("KILLER_ORACLE_PYTHON").unwrap_or_else(|_| "python3".into());
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");

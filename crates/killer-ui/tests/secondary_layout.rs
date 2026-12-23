@@ -47,7 +47,7 @@ impl SecondaryLayoutBackend for Backend {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the reference script scripts/secondary_layout_reference.py, which is not in this repository"]
 fn secondary_layout_10090f50_matches_native_pc53_bits_and_reloaded_message() {
     let mut cases = Vec::new();
     for width in [

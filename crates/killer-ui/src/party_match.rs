@@ -696,7 +696,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore]
+    #[ignore = "needs the reference script docs/evidence/party-match-extraction/oracle.py, which is not in this repository"]
     fn ncmatchwnd_original_handlers_unicorn_all_filter_page_and_level_branches() {
         let python = std::env::var("KILLER_ORACLE_PYTHON").unwrap_or_else(|_| "python3".into());
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");

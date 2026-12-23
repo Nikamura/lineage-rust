@@ -367,11 +367,13 @@ mod tests {
         let tables = client.tables().unwrap();
         let mut weapons: Vec<_> = tables.weapongrp.iter().filter(|(_, weapon)| !weapon.meshes.is_empty()).map(|(&id, _)| id).collect();
         weapons.sort_unstable();
-        assert!(weapons.len() >= tables.chargrp.len());
+        // Interlude's chargrp ends with an empty row that belongs to no class
+        let rows = CLASSIC_ROW_IDENTITY.len();
+        assert!(tables.chargrp.len() >= rows && weapons.len() >= rows);
         let mut shared = Shared::default();
         let mut live = Vec::new();
         let mut meshes = HashSet::new();
-        for (row, &weapon) in weapons.iter().enumerate().take(tables.chargrp.len()) {
+        for (row, &weapon) in weapons.iter().enumerate().take(rows) {
             let (race, class_id, sex) = CLASSIC_ROW_IDENTITY[row];
             let key = AppearanceKey::Player { race, class_id, sex, face: 0, hair_style: 0, hair_color: 0, equipped: Equipped { rhand: weapon as i32, ..Equipped::default() }, enchant_effect: 0, hero: false, mounted: 0 };
             let look = crate::characters::look(key, &tables).unwrap();
@@ -394,7 +396,7 @@ mod tests {
             live.push(result);
         }
         eprintln!("{} personagens, {} meshes distintos, {} animações compartilhadas", live.len(), meshes.len(), shared.animations.len());
-        assert!(meshes.len() > tables.chargrp.len());
+        assert!(meshes.len() > rows);
         drop(live);
         assert!(shared.animations.values().all(|animation| animation.upgrade().is_none()));
         assert_eq!(client.catalog().cached_bytes(), 0);

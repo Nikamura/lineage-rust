@@ -60,7 +60,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore]
+    #[ignore = "needs the C4 client: reads its nwindow.dll at fixed addresses"]
     fn the_table_matches_0x10244378_of_the_installed_nwindow_dll() {
         let root = std::env::var("KILLER_CLIENT_DIR").expect("KILLER_CLIENT_DIR");
         let data = std::fs::read(std::path::Path::new(&root).join("system/nwindow.dll")).expect("nwindow.dll");

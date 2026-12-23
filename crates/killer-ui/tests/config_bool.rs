@@ -3,7 +3,7 @@ use std::io::Write;
 use std::process::{Command, Stdio};
 
 #[test]
-#[ignore]
+#[ignore = "needs the reference script scripts/config_bool_reference.py, which is not in this repository"]
 fn get_bool_1090f7d0_matches_executable_with_original_core_and_crt() {
     let mut cases: Vec<Option<Vec<u16>>> = vec![None];
     for text in ["", "True", "TRUE", "tRuE", "False", "FALSE", "TrUeX", " True", "True ", "1", "2", "-1",

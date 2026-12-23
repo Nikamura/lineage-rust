@@ -4,7 +4,7 @@ use ue2_core::ByteWindow;
 use ue2_package::Package;
 
 #[test]
-#[ignore]
+#[ignore = "on Linux, needs a client with file names in C4's upper and lower case (Nikamura/l2c6-cn#88)"]
 fn collision_arrays_consume_original_exports_exactly_in_full_and_windowed_reads() {
     let root = PathBuf::from(std::env::var_os("KILLER_CLIENT_DIR").expect("KILLER_CLIENT_DIR"));
     let mut total = [0; 3];

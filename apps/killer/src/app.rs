@@ -5355,6 +5355,11 @@ mod tests {
     #[test]
     #[ignore]
     fn inventory_drag_crosses_app_ray_dialog_and_drop_packet_with_client_data() {
+        // in a debug build this needs more than the 2 MB of stack a test thread gets
+        std::thread::Builder::new().stack_size(16 << 20).spawn(inventory_drag_with_client_data).unwrap().join().unwrap();
+    }
+
+    fn inventory_drag_with_client_data() {
         let root = std::env::var_os("KILLER_CLIENT_DIR").map(PathBuf::from).expect("KILLER_CLIENT_DIR");
         let mut loaded = load_tile(&root, "22_22", Some((Vec3::new(83400.0, 148000.0, -3400.0), 16384)), true, Some((1280, 720))).unwrap();
         let trace = TraceMesh::from_scene(&loaded.scene);
@@ -5862,7 +5867,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore]
+    #[ignore = "needs the C4 client: Interlude's maps 19_11 and 20_11 name a height map that its files don't include"]
     fn a_pawn_dropped_over_a_water_volume_falls_swims_and_follows_its_destination() {
         use killer_assets::collision::{resources::Resources, transform, world::View};
         let root = PathBuf::from(std::env::var_os("KILLER_CLIENT_DIR").expect("KILLER_CLIENT_DIR"));
@@ -6002,7 +6007,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore]
+    #[ignore = "needs the C4 client: checks what is in its map of Giran"]
     fn movement_smoothness_probe_in_giran() {
         let root = PathBuf::from(std::env::var_os("KILLER_CLIENT_DIR").expect("KILLER_CLIENT_DIR"));
         let center = Vec3::new(81920.0, 147456.0, -3380.0);
@@ -6259,7 +6264,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore]
+    #[ignore = "on Linux, needs a client with file names in C4's upper and lower case (Nikamura/l2c6-cn#88)"]
     fn ground_items_follow_packets_render_and_release_original_resources() {
         let root = PathBuf::from(std::env::var_os("KILLER_CLIENT_DIR").expect("KILLER_CLIENT_DIR"));
         let size = (1280,720);
@@ -6540,7 +6545,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore]
+    #[ignore = "needs macOS: measures memory with vmmap"]
     fn memory_churn_headless() {
         let Some(root) = std::env::var_os("KILLER_CLIENT_DIR").map(PathBuf::from) else { return };
         let cycles: u32 = std::env::var("KILLER_MEM_CYCLES").ok().and_then(|n| n.parse().ok()).unwrap_or(30);
@@ -6664,7 +6669,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore]
+    #[ignore = "needs macOS: measures memory with vmmap"]
     fn memory_tile_cycle_headless() {
         let Some(root) = std::env::var_os("KILLER_CLIENT_DIR").map(PathBuf::from) else { return };
         let steps: usize = std::env::var("KILLER_MEM_CYCLES").ok().and_then(|n| n.parse().ok()).unwrap_or(16);

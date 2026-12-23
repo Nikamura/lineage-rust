@@ -64,7 +64,7 @@ fn the_moon_skins_that_are_shaders_draw_the_diffuse_texture_with_the_brighten_bl
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the C4 client: checks what was counted in its 143 map tiles"]
 fn every_tile_sky_zone_carries_the_same_flare_table_as_the_shared_sky() {
     let Some(mut client) = test_client() else { return };
     let shared = client.load_level("skylevel").unwrap();

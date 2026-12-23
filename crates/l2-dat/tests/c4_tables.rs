@@ -18,7 +18,7 @@ fn system_file(name: &str) -> Option<Vec<u8>> {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the C4 client: checks that client's rows"]
 fn item_drop_headers_10437e40_preserve_every_mesh_and_material_in_all_three_tables() {
     let mut modes = std::collections::BTreeMap::new();
     for (file, kind) in [("weapongrp.dat", ItemKind::Weapon), ("armorgrp.dat", ItemKind::Armor), ("etcitemgrp.dat", ItemKind::Etc)] {
@@ -68,7 +68,7 @@ fn symbol_info_load_10441130_matches_every_original_symbol() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the C4 client: checks that client's rows"]
 fn npcgrp_matches_the_c4_export() {
     let Some(body) = system_file("npcgrp.dat") else { return };
     let npcs = npcgrp::read(&body).unwrap();
@@ -101,7 +101,7 @@ fn npcgrp_matches_the_c4_export() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the C4 client: checks that client's rows"]
 fn chargrp_has_fifteen_rows() {
     let Some(body) = system_file("chargrp.dat") else { return };
     let rows = chargrp::read(&body).unwrap();
@@ -123,7 +123,7 @@ fn chargrp_has_fifteen_rows() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the C4 client: checks that client's rows"]
 fn npcname_matches_the_c4_export() {
     let Some(body) = system_file("npcname-e.dat") else { return };
     let names = npcname::read(&body).unwrap();
@@ -144,7 +144,7 @@ fn npcname_matches_the_c4_export() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the C4 client: checks that client's rows"]
 fn anim_names_of_the_three_int_files() {
     let Some(warrior) = system_file("lineagewarrior.int") else { return };
     let warrior = animnames::parse(&animnames::decode_text(&warrior));
@@ -164,7 +164,7 @@ fn anim_names_of_the_three_int_files() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the C4 client: checks that client's rows"]
 fn systemmsg_matches_the_c4_export() {
     let Some(body) = system_file("systemmsg-e.dat") else { return };
     let messages = systemmsg::read(&body).unwrap();
@@ -200,7 +200,7 @@ fn hairgrp_matches_the_c4_export() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the C4 client: checks that client's rows"]
 fn armorgrp_matches_the_c4_export() {
     let Some(body) = system_file("armorgrp.dat") else { return };
     let armors = armorgrp::read(&body).unwrap();
@@ -225,7 +225,7 @@ fn armorgrp_matches_the_c4_export() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the C4 client: checks that client's rows"]
 fn weapongrp_matches_the_c4_export() {
     let Some(body) = system_file("weapongrp.dat") else { return };
     let weapons = weapongrp::read(&body).unwrap();
@@ -256,7 +256,7 @@ fn weapongrp_matches_the_c4_export() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the C4 client: checks that client's rows"]
 fn item_attribute_slots_match_every_serialized_client_record() {
     let armor_bytes = system_file("armorgrp.dat").expect("KILLER_CLIENT_DIR");
     let weapon_bytes = system_file("weapongrp.dat").expect("KILLER_CLIENT_DIR");
@@ -297,7 +297,7 @@ fn item_attribute_slots_match_every_serialized_client_record() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the C4 client: checks that client's rows"]
 fn helmetgrp_has_two_helmet_tables() {
     let Some(body) = system_file("helmetgrp.dat") else { return };
     let helmets = helmetgrp::read(&body).unwrap();
@@ -307,7 +307,7 @@ fn helmetgrp_has_two_helmet_tables() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the C4 client: checks that client's rows"]
 fn etcitemgrp_matches_the_c4_export() {
     let Some(body) = system_file("etcitemgrp.dat") else { return };
     let items = etcitemgrp::read(&body).unwrap();
@@ -327,7 +327,7 @@ fn etcitemgrp_matches_the_c4_export() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the C4 client: checks that client's rows"]
 fn item_icons_cover_the_three_groups() {
     let (Some(weapons), Some(armors), Some(etc)) =
         (system_file("weapongrp.dat"), system_file("armorgrp.dat"), system_file("etcitemgrp.dat"))
@@ -348,7 +348,7 @@ fn item_icons_cover_the_three_groups() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the C4 client: checks that client's rows"]
 fn itemname_matches_the_c4_export() {
     let Some(body) = system_file("itemname-e.dat") else { return };
     let names = itemname::read(&body).unwrap();
@@ -360,7 +360,7 @@ fn itemname_matches_the_c4_export() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the C4 client: checks that client's rows"]
 fn skillgrp_matches_the_c4_export() {
     let Some(body) = system_file("skillgrp.dat") else { return };
     let skills = skillgrp::read(&body).unwrap();
@@ -389,7 +389,7 @@ fn skillgrp_matches_the_c4_export() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the C4 client: checks that client's rows"]
 fn zonename_matches_the_c4_export() {
     let Some(body) = system_file("zonename-e.dat") else { return };
     let zones = zonename::read(&body).unwrap();
@@ -404,7 +404,7 @@ fn zonename_matches_the_c4_export() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the C4 client: checks that client's rows"]
 fn mobskillanimgrp_matches_the_c4_export() {
     let Some(body) = system_file("mobskillanimgrp.dat") else { return };
     let rows = mobskillanimgrp::read(&body).unwrap();
@@ -427,7 +427,7 @@ fn mobskillanimgrp_matches_the_c4_export() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the C4 client: checks that client's rows"]
 fn skillname_matches_the_c4_export() {
     let Some(body) = system_file("skillname-e.dat") else { return };
     let names = skillname::read(&body).unwrap();
@@ -441,7 +441,7 @@ fn skillname_matches_the_c4_export() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the C4 client: checks that client's rows"]
 fn actionname_matches_the_c4_export() {
     let Some(body) = system_file("actionname-e.dat") else { return };
     let actions = actionname::read(&body).unwrap();
@@ -463,7 +463,7 @@ fn actionname_matches_the_c4_export() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the C4 client: checks that client's rows"]
 fn questname_matches_the_c4_export() {
     let Some(body) = system_file("questname-e.dat") else { return };
     let quests = questname::read(&body).unwrap();
@@ -496,7 +496,7 @@ fn logongrp_matches_the_c4_export() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the C4 client: checks that client's rows"]
 fn servername_matches_the_c4_export() {
     let Some(body) = system_file("servername-e.dat") else { return };
     let rows = l2_dat::servername::read(&body).unwrap();
@@ -521,7 +521,7 @@ fn classinfo_matches_the_c4_export() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the C4 client: checks that client's rows"]
 fn commandname_matches_the_c4_export_and_the_macro_stepper_token_groups() {
     let Some(body) = system_file("commandname-e.dat") else { return };
     let rows = commandname::read(&body).unwrap();
@@ -593,7 +593,7 @@ fn henna_data_load_10458ab0_matches_every_original_row() {
 /// `itemname-e.dat` do mesmo cliente. O item de receita (`recipe_id`) é um etcitem da família
 /// receita.
 #[test]
-#[ignore]
+#[ignore = "needs the C4 client: checks that client's rows"]
 fn recipe_data_load_10462870_reads_every_original_row() {
     let Some(body) = system_file("Recipe-c.dat") else { return };
     let rows = l2_dat::recipe::read(&body).unwrap();
@@ -623,7 +623,7 @@ fn recipe_data_load_10462870_reads_every_original_row() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the C4 client: checks that client's rows"]
 fn castlename_matches_the_c4_file() {
     let Some(body) = system_file("castlename-e.dat") else { return };
     let (castles, tail) = l2_dat::castlename::read_with_tail(&body).unwrap();
@@ -639,7 +639,7 @@ fn castlename_matches_the_c4_file() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the C4 client: checks that client's rows"]
 fn staticobject_matches_the_c4_file() {
     let Some(body) = system_file("staticobject-e.dat") else { return };
     let (objects, tail) = l2_dat::staticobject::read_with_tail(&body).unwrap();
@@ -654,7 +654,7 @@ fn staticobject_matches_the_c4_file() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the C4 client: checks that client's rows"]
 fn creditgrp_matches_the_c4_file() {
     let bytes = system_file("creditgrp-e.dat").expect("KILLER_CLIENT_DIR");
     assert!(bytes.ends_with(b"\x0cSafePackage\0"));
@@ -686,7 +686,7 @@ fn creditgrp_matches_the_c4_file() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the C4 client: checks that client's rows"]
 fn eula_matches_the_c4_file() {
     let bytes = system_file("eula-e.dat").expect("KILLER_CLIENT_DIR");
     assert_eq!(bytes.len(), 51612);
@@ -699,7 +699,7 @@ fn eula_matches_the_c4_file() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the C4 client: checks that client's rows"]
 fn entereventgrp_matches_the_c4_file() {
     let Some(body) = system_file("entereventgrp.dat") else { return };
     let (rows, used) = entereventgrp::read_prefix(&body).unwrap();
@@ -723,7 +723,7 @@ fn entereventgrp_matches_the_c4_file() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the C4 client: checks that client's rows"]
 fn musicinfo_matches_the_c4_file() {
     let Some(body) = system_file("musicinfo.dat") else { return };
     let (rows, used) = musicinfo::read_prefix(&body).unwrap();
@@ -742,7 +742,7 @@ fn musicinfo_matches_the_c4_file() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the C4 client: checks that client's rows"]
 fn skillsoundgrp_matches_the_c4_file() {
     let Some(body) = system_file("skillsoundgrp.dat") else { return };
     let (rows, tail) = l2_dat::skillsoundgrp::read_with_tail(&body).unwrap();
@@ -779,7 +779,7 @@ fn skillsoundgrp_matches_the_c4_file() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the C4 client: checks that client's rows"]
 fn hairaccessarygrp_matches_the_c4_file() {
     let Some(body) = system_file("hairaccessarygrp.dat") else { return };
     let (rows, tail) = l2_dat::hairaccessarygrp::read_with_tail(&body).unwrap();
@@ -809,7 +809,7 @@ fn skillsound_lookup_follows_the_multimap_order_of_the_engine() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the C4 client: checks that client's rows"]
 fn the_delete_failure_messages_exist_in_systemmsg() {
     let Some(body) = system_file("systemmsg-e.dat") else { return };
     let messages = systemmsg::read(&body).unwrap();
@@ -821,7 +821,7 @@ fn the_delete_failure_messages_exist_in_systemmsg() {
 
 
 #[test]
-#[ignore]
+#[ignore = "needs the C4 client: checks that client's rows"]
 fn skillgrp_fields_feed_the_skill_tooltip_the_enchant_level_and_the_visual_effect_gate() {
     let Some(body) = system_file("skillgrp.dat") else { return };
     let skills = skillgrp::read(&body).unwrap();
@@ -869,7 +869,7 @@ fn skillgrp_fields_feed_the_skill_tooltip_the_enchant_level_and_the_visual_effec
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the C4 client: checks that client's rows"]
 fn actionname_every_row_carries_the_description_the_actions_tab_shows() {
     let Some(body) = system_file("actionname-e.dat") else { return };
     let rows = actionname::read(&body).unwrap();
@@ -878,7 +878,7 @@ fn actionname_every_row_carries_the_description_the_actions_tab_shows() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the C4 client: checks that client's rows"]
 fn eula_test_server_text_is_the_alternate_agreement_text() {
     let Some(body) = system_file("eula-e.dat") else { return };
     let eula = l2_dat::eula::read(&body).unwrap();
@@ -888,7 +888,7 @@ fn eula_test_server_text_is_the_alternate_agreement_text() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the C4 client: checks that client's rows"]
 fn commandname_token_is_the_value_the_macro_lookup_returns_for_every_row() {
     let Some(body) = system_file("commandname-e.dat") else { return };
     let rows = commandname::read(&body).unwrap();
@@ -901,7 +901,7 @@ fn commandname_token_is_the_value_the_macro_lookup_returns_for_every_row() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the C4 client: checks that client's rows"]
 fn action_commands_resolve_through_the_engine_token_table_into_the_command_verbs() {
     let Some(actions_body) = system_file("actionname-e.dat") else { return };
     let Some(commands_body) = system_file("commandname-e.dat") else { return };

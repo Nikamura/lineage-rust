@@ -42,7 +42,7 @@ impl UnregistrationBackend for Backend {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the reference script scripts/window_unregistration_reference.py, which is not in this repository"]
 fn unregister_10039ce0_matches_native_lists_duplicates_order_and_mutations() {
     let mut cases = Vec::new();
     for mask in 0..16 {

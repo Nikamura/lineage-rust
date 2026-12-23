@@ -32,7 +32,7 @@ impl ChildRegistrationBackend for Backend {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the reference script scripts/child_registration_reference.py, which is not in this repository"]
 fn child_registration_10035820_matches_native_parent_reload_and_order() {
     let mut cases = Vec::new();
     let mut seed = 0x123401ff_u32;

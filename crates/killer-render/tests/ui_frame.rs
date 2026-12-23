@@ -233,7 +233,7 @@ fn captures_the_status_window_with_the_client_textures() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs a client whose chatfilter.ini has chat=True, until Nikamura/l2c6-cn#87 is fixed"]
 fn captures_the_chat_window_with_the_client_textures() {
     let Some(root) = std::env::var_os("KILLER_CLIENT_DIR").map(PathBuf::from) else { return };
     let mut client = Client::open(&root).unwrap();

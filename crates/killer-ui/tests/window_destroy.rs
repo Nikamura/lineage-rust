@@ -48,7 +48,7 @@ impl WindowDestroyBackend for Backend {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the reference script scripts/window_destroy_reference.py, which is not in this repository"]
 fn on_destroy_10036140_matches_original_owned_reloads_and_auxiliary_capture() {
     let mut cases = Vec::new();
     for mask in 0..8 {

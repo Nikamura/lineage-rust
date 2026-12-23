@@ -12,7 +12,7 @@ fn phases(effect: &SkillVisualEffect) -> [&[skill_visual::SkillActionRef]; 5] {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs a client with skill.usk, which the 2007 Interlude client doesn't have"]
 fn the_interlude_client_skill_usk_loads_with_the_expected_shape() {
     let table = skill_visual::SkillVisualTable::load(&interlude_client()).expect("skill.usk");
     assert_eq!(table.len(), 244);

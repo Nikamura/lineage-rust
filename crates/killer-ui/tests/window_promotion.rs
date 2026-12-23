@@ -43,7 +43,7 @@ impl WindowPromotionBackend for Backend {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the reference script scripts/window_promotion_reference.py, which is not in this repository"]
 fn promotion_matches_native_node_identity_flags_and_ancestor_propagation() {
     let mut cases = Vec::new();
     for mask in 0..32 {

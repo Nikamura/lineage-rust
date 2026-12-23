@@ -327,21 +327,21 @@ fn check_package(oracle: &Oracle, package_name: &str, expected: Expected) {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the C4 client: checks its mesh counts"]
 fn fighter_matches_umodel() {
     let Some(oracle) = oracle() else { return };
     check_package(&oracle, "Fighter", Expected { exports: 141, meshes: 77, animations: 3, keys: 548_091 });
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the C4 client: checks its mesh counts"]
 fn npcs_match_umodel() {
     let Some(oracle) = oracle() else { return };
     check_package(&oracle, "LineageNpcs", Expected { exports: 175, meshes: 171, animations: 114, keys: 4_294_570 });
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the C4 client: checks its mesh counts"]
 fn monsters_match_umodel() {
     let Some(oracle) = oracle() else { return };
     let expected = Expected { exports: 237, meshes: 237, animations: 208, keys: 7_396_404 };

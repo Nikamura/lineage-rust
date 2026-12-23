@@ -43,7 +43,7 @@ impl DrawChildrenBackend for Backend {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the reference script scripts/window_draw_children_reference.py, which is not in this repository"]
 fn draw_traversal_matches_native_recursion_and_live_transparency_state() {
     let mut cases = Vec::new();
     for special in 0..5 {

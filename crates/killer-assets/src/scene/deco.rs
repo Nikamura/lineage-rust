@@ -477,7 +477,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore]
+    #[ignore = "needs the C4 client: checks what was counted in its 143 map tiles"]
     fn all_143_tiles_preserve_every_decoration_instance() {
         verify_decoration_tiles((15..=26).flat_map(|x| (10..=26).map(move |y| format!("{x}_{y}"))), 143);
     }

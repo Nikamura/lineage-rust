@@ -7,7 +7,7 @@ fn root() -> PathBuf {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the High Five client"]
 fn high_five_login_related_textures_have_a_path_and_a_size() {
     let root = root();
     let mut client = Client::open(&root).unwrap();

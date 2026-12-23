@@ -19,7 +19,7 @@ fn collect(controls: &[Control], out: &mut BTreeSet<String>) {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the High Five client"]
 fn high_five_lobby_textures_resolve_in_the_catalog() {
     let root = PathBuf::from(std::env::var_os("KILLER_CLIENT_DIR").expect("KILLER_CLIENT_DIR"));
     let mut client = Client::open(&root).unwrap();

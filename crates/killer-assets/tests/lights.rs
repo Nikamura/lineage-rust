@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 #[test]
-#[ignore]
+#[ignore = "needs the C4 client: checks what was counted in its 143 map tiles"]
 fn update_render_data_104ffae0_all_zones_and_lobby_spots() {
     let root = PathBuf::from(std::env::var_os("KILLER_CLIENT_DIR").expect("KILLER_CLIENT_DIR obrigatório"));
     let mut client = Client::open(&root).unwrap();
@@ -109,7 +109,7 @@ fn inspect_character_lights_in_giran_and_lobby() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the C4 client: checks what was counted in its 143 map tiles"]
 fn fun_10649da0_and_fun_10648630_all_client_tiles() {
     let root = PathBuf::from(std::env::var_os("KILLER_CLIENT_DIR").expect("KILLER_CLIENT_DIR obrigatório"));
     let mut client = Client::open(&root).unwrap();

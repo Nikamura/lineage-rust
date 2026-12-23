@@ -4,7 +4,7 @@ use std::io::Write;
 use std::process::{Command, Stdio};
 
 #[test]
-#[ignore]
+#[ignore = "needs the reference script scripts/canvas_texture_reference.py, which is not in this repository"]
 fn canvas_texture_matches_original_clipping_and_draw_tile_arguments() {
     let mut cases = Vec::new();
     let mut seed = 0x53829312_u32;

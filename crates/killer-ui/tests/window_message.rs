@@ -13,7 +13,7 @@ impl WindowMessageBackend for Backend {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the reference script scripts/window_message_reference.py, which is not in this repository"]
 fn command_and_window_dispatch_match_native_slots_arguments_and_return_values() {
     let mut cases = Vec::new();
     for kind in 0..2 {

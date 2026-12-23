@@ -14,7 +14,7 @@ fn exact<T>(client: &mut Client, name: &str, read: impl Fn(&[u8]) -> Result<Vec<
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the High Five client"]
 fn high_five_tables_end_exactly_at_the_footer() {
     let root = PathBuf::from(std::env::var_os("KILLER_CLIENT_DIR").expect("KILLER_CLIENT_DIR"));
     let mut client = Client::open(&root).unwrap();
@@ -47,7 +47,7 @@ fn high_five_tables_end_exactly_at_the_footer() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the High Five client"]
 fn high_five_item_groups_agree_with_their_icon_tables() {
     let root = PathBuf::from(std::env::var_os("KILLER_CLIENT_DIR").expect("KILLER_CLIENT_DIR"));
     let mut client = Client::open(&root).unwrap();
@@ -65,7 +65,7 @@ fn high_five_item_groups_agree_with_their_icon_tables() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the High Five client"]
 fn high_five_tables_load_and_chargrp_rows_are_chosen_by_their_own_fields() {
     let root = PathBuf::from(std::env::var_os("KILLER_CLIENT_DIR").expect("KILLER_CLIENT_DIR"));
     let mut client = Client::open(&root).unwrap();

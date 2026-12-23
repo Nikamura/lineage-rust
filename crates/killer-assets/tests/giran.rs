@@ -7,7 +7,7 @@ fn test_client() -> Option<Client> {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the C4 client: checks what is in its map of Giran"]
 fn giran_level_counts() {
     let Some(mut client) = test_client() else { return };
     let loaded = client.load_level("22_22").unwrap();
@@ -172,7 +172,7 @@ fn giran_scene_zones() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the C4 client: checks what is in its map of Giran"]
 fn giran_hall_pennants_blend_by_alpha_and_are_lit_by_the_hall_lights() {
     let Some(mut client) = test_client() else { return };
     let loaded = client.load_level("22_22").unwrap();

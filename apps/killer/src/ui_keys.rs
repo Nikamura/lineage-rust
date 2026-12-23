@@ -6122,7 +6122,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore]
+    #[ignore = "needs the C4 client: checks that client's rows"]
     fn request_action_use_1007e980_routes_every_original_action() {
         let root = std::env::var("KILLER_CLIENT_DIR").unwrap();
         let mut client = killer_assets::client::Client::open(std::path::Path::new(&root)).unwrap();

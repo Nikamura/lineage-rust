@@ -62,7 +62,7 @@ impl ZoneTitleTickBackend for Backend {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the reference script scripts/zone_title_reference.py, which is not in this repository"]
 fn zone_title_tick_10121370_and_width_10121260_match_original() {
     let mut cases = Vec::new();
     let times = [0.0_f32, 0.5, 1.999, 2.0, 2.001, 4.0, 4.001, 5.0, 5.5, 6.0, 8.0, 8.001, -1.0];

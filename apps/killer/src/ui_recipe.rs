@@ -660,7 +660,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore]
+    #[ignore = "needs the C4 client: checks that client's rows"]
     fn recipe_tree_100f59d0_matches_every_material_of_every_client_recipe() {
         fn verify(node: &RecipeNode, rate: i32, raw: &[l2_dat::recipe::Recipe], depth: usize) -> usize {
             assert!(depth < raw.len());

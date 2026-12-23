@@ -19,7 +19,7 @@ impl NotificationLayoutBackend for Backend {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the reference script scripts/notification_layout_reference.py, which is not in this repository"]
 fn notification_layout_1005cfe0_matches_original_instructions() {
     let cases: Vec<_> = [i32::MIN, -1, 0, 1, 36, 37, 166, 167, 746, 933, i32::MAX]
         .into_iter().flat_map(|y| [false, true].map(|visible| (y, visible))).collect();

@@ -36,7 +36,7 @@ fn json_nodes(nodes: &[BspNode]) -> Vec<Value> {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs the reference script scripts/model_collision_reference.py, which is not in this repository"]
 fn model_point_check_matches_native_unmodel_pointcheck() {
     let (split_nodes, split_hulls) = split();
     let worlds: Vec<(Vec<BspNode>, Vec<i32>, bool)> = vec![
