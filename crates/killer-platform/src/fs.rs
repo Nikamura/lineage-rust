@@ -617,10 +617,9 @@ pub fn read_dir(path: impl AsRef<Path>) -> io::Result<std::vec::IntoIter<io::Res
     FILES.with(|files| {
         let files = files.borrow();
         let children: BTreeSet<_> = files.range(prefix.clone()..).take_while(|(path, _)| path.starts_with(&prefix))
-            .filter_map(|(path, _)| path[prefix.len()..].split('/').next())
-            .map(|name| PathBuf::from(format!("{prefix}{name}"))).collect();
+            .filter_map(|(path, _)| path[prefix.len()..].split('/').next()).collect();
         if children.is_empty() { return Err(io::ErrorKind::NotFound.into()); }
-        Ok(children.into_iter().map(|path| Ok(DirEntry(path))).collect::<Vec<_>>().into_iter())
+        Ok(children.into_iter().map(|name| Ok(DirEntry(format!("{prefix}{name}").into()))).collect::<Vec<_>>().into_iter())
     })
 }
 
