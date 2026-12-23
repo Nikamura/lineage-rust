@@ -90,6 +90,8 @@ function viewSettings() {
 const lobbyDemo=new URLSearchParams(location.search).get('lobby');
 const varied=new URLSearchParams(location.search).get('varied')==='1';
 const crowd=Math.max(0,Math.min(2000,Number(new URLSearchParams(location.search).get('crowd'))||0));
+const returning = document.querySelector('#returning');
+returning.querySelector('button').addEventListener('click',()=>{worker.postMessage({type:'stopReturning'});canvas.focus();});
 const notice = document.querySelector('#notice');
 function warn(text) { notice.querySelector('span').textContent=text; notice.hidden=false; }
 const audio=new BrowserAudio({available:value=>worker.postMessage({type:'audioAvailable',value}),ended:id=>worker.postMessage({type:'audioEnded',id}),warning:warn});
@@ -234,6 +236,13 @@ async function preloadLists() {
 worker.addEventListener('message', ({ data }) => {
     if (data.type==='keyboardTargets') {keyboardTargets=data.rects;return;}
     if (data.type==='gameLoading') {gameLoading=data.value;updateGate();return;}
+    if (data.type==='returning') {
+        hideLoading(false);
+        returning.querySelector('b').textContent=data.announced?'Server restarting…':'Connection lost.';
+        returning.hidden=false;
+        return;
+    }
+    if (['lobby','disconnected','entered','exit','error'].includes(data.type)) returning.hidden=true;
     if (data.type === 'opened') {
         try {learnPaths(localStorage,data.paths);if (data.lobby) learnPaths(localStorage,data.paths,20000,LOBBY_KEY);} catch {}
     } else if (data.type === 'remoteStats') {

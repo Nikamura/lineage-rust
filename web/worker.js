@@ -116,7 +116,52 @@ async function watch(name,url) {
     }
 }
 
+// The way back into the world after a lost connection. Whoever was refused has no saved login left and goes no further.
+const WAITS=[10,10,15,20,30];   // Seconds. The server needs a minute or two, and should be gone before the first try.
+const PATIENCE=15*60*1000;
+const ATTEMPT_LIMIT=30000;
+const SETTLED=60000;            // Back for so long, the next loss starts over.
+const RETURNS=3;                // More often in a row, something throws the player out each time.
+let returning=null;             // {announced,since,tries,returns,timer}
+let returned=null;              // The last one that worked, with the time.
+function lost(error,announced=false) {
+    if (!client || failed || watching || panicReason) {disconnected(error);return;}
+    try {
+        if (!client.can_return()) {disconnected(error);return;}
+        const now=Date.now();
+        if (!returning) returning=returned && now-returned.at<SETTLED?returned:{since:now,tries:0,returns:0};
+        if (announced) returning.announced=true;
+        if (now-returning.since>PATIENCE || returning.returns>=RETURNS) {disconnected(error);return;}
+        cancelPreparation();
+        choosing=false;
+        const previous=socket;
+        socket=null;
+        gameConnected=false;
+        previous?.close();
+        client.prepare_return();
+        const wait=WAITS[Math.min(returning.tries++,WAITS.length-1)];
+        returnAfter(wait*1000,()=>{
+            client.return_login();
+            connect(false);
+            returnAfter(ATTEMPT_LIMIT,()=>lost(new Error('The server did not answer')));
+        });
+        postMessage({type:'returning',announced:Boolean(returning.announced)});
+    } catch (failed) {disconnected(failed);}
+}
+function returnAfter(delay,task) {
+    clearTimeout(returning.timer);
+    const mine=returning.timer=setTimeout(()=>idle(()=>{
+        if (returning?.timer!==mine) return;
+        try {task();} catch (error) {disconnected(error);}
+    }),delay);
+}
+function endReturn() {
+    if (returning) clearTimeout(returning.timer);
+    returning=null;
+}
+
 function disconnected(error) {
+    endReturn();
     cancelPreparation();
     choosing=false;
     if (watching && !panicReason && !(error instanceof WebAssembly.RuntimeError)) {
@@ -159,8 +204,8 @@ function connect(game) {
         if (current !== socket || !game) return;
         try { send(client.game_start()); } catch (error) { disconnected(error); }
     });
-    current.onerror = () => idle(() => { if (current === socket) disconnected(new Error('Could not connect to the gateway')); });
-    current.onclose = () => idle(() => { if (current === socket) disconnected(new Error('Connection closed')); });
+    current.onerror = () => idle(() => { if (current === socket) lost(new Error('Could not connect to the gateway')); });
+    current.onclose = () => idle(() => { if (current === socket) lost(new Error('Connection closed')); });
     current.onmessage = ({data}) => idle(() => {
         if (current !== socket) return;
         try {
@@ -191,16 +236,25 @@ function lobbyActions() {
 function applyResult(result) {
     for (const bytes of result.outgoing || []) send(bytes);
     if (result.servers) postMessage({type:'lobby'});
-    if (result.characters) {choosing=true;postMessage({type:'lobby'});}
-    if (result.entered) {choosing=false;postMessage({type:'entered',name:watching?.name});}
+    if (result.characters) {endReturn();choosing=true;postMessage({type:'lobby'});}
+    if (result.entered) {
+        if (returning) returned={...returning,returns:returning.returns+1,announced:false,at:Date.now()};
+        endReturn();
+        choosing=false;postMessage({type:'entered',name:watching?.name});
+    }
     if (result.connectGame) connect(true);
     else flush();
 }
 
 function receive(data,game) {
     const result=JSON.parse(game?client.game_receive(new Uint8Array(data)):client.login_receive(new Uint8Array(data)));
+    if (result.notYet) {lost(new Error('The server is not open yet'));return;}
     applyResult(result);
-    if (result.loadWorld) void loadWorld(result.loadWorld);
+    if (result.closing) {lost(new Error('Connection closed'),true);return;}
+    if (result.loadWorld) {
+        if (returning) clearTimeout(returning.timer);
+        void loadWorld(result.loadWorld);
+    }
 }
 
 function reportStale() {
@@ -259,7 +313,10 @@ async function loadWorld(tile) {
         loading=false;
         const queued=pendingPackets;
         pendingPackets=[];pendingBytes=0;
-        for (const packet of queued) receive(packet,true);
+        for (const packet of queued) {
+            if (epoch!==loadEpoch) return;
+            receive(packet,true);
+        }
     } catch (error) {disconnected(error);}
 }
 
@@ -291,7 +348,6 @@ function startingOptions(data) {
     try {client.start_sharp();}
     catch (error) {console.warn('Starting options:',error.message || error);}
 }
-
 // Everybody else starts with sound. The browser plays none before the first click or key press.
 function startingSound(data) {
     if (!data.trusted) return;
@@ -481,6 +537,7 @@ function handle(data) {
     if (data.type === 'files') {deliverFiles(data);return;}
     if (data.type === 'active') {pacer.active=data.value;return;}
     if (!client) return;
+    if (data.type === 'stopReturning') {if (returning) disconnected(new Error('Connection closed'));return;}
     if (data.type === 'refresh') {refreshFile(data.name,data.file);return;}
     if (data.type === 'refreshAll') {
         if (data.files) {
@@ -492,7 +549,7 @@ function handle(data) {
         waiter?.(Boolean(data.files));
         return;
     }
-    if (loading && !['resize','audioAvailable','audioEnded','upgrade'].includes(data.type)) return;
+    if ((loading || returning) && !['resize','audioAvailable','audioEnded','upgrade'].includes(data.type)) return;
     try {
         if (data.type === 'audioAvailable') client.audio_available(data.value);
         else if (data.type === 'audioEnded') client.audio_ended(data.id);

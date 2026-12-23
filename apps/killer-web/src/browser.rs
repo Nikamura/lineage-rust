@@ -85,6 +85,8 @@ pub struct WebClient {
     ui_drag: bool,
     right_pressed_at: Option<killer_platform::time::Instant>,
     network: crate::network::Network,
+    /// Set from a lost connection until the player is back in the world. The last picture stays meanwhile.
+    returning: Option<crate::network::Place>,
     show_interface: bool,
     direct: bool,
     validate: crate::pace::ValidatePacer,
@@ -227,11 +229,42 @@ impl WebClient {
         self.pending_events.clear();
         if let Some(runtime)=&mut self.runtime {runtime.audio.stop();}
         self.network.disconnect();
+        self.returning=None;
+        self.recast=false;
         self.entry_events.clear();
         if let Some(runtime)=&mut self.runtime {runtime.online=false;}
         self.boot_lobby.back_to_login(String::new());
         if let Some(lobby)=&mut self.lobby {lobby.lobby.back_to_login(String::new());}
         else if (self.runtime.is_some() || loading) && let Err(reason)=self.load_lobby() {log::error!("retorno ao lobby: {reason:?}");}
+    }
+
+    /// Whether a connection lost now is worth a way back: the player is in the world, wasn't sent away, and has a saved
+    /// login. A refused login is forgotten, so it never comes to a second try.
+    pub fn can_return(&self) -> bool {
+        (self.returning.is_some() || self.network.place().is_some()) && self.login_to_return().is_some()
+    }
+
+    fn login_to_return(&self) -> Option<crate::saved_login::SavedLogin> {
+        crate::saved_login::SavedLogin::parse(&killer_platform::saved_login())
+    }
+
+    /// Lets go of a lost connection and keeps the picture, for `return_login` later.
+    pub fn prepare_return(&mut self) {
+        self.returning=self.returning.take().or_else(||self.network.place());
+        self.network.disconnect();
+        self.network.take_refused();
+        self.pending_world=None;
+        self.pending_events.clear();
+        self.entry_events.clear();
+        self.recast=self.runtime.is_some();
+        if let Some(runtime)=&mut self.runtime {runtime.online=false;runtime.audio.stop();}
+        self.click.cancel();
+        self.ui_drag=false;
+    }
+
+    pub fn return_login(&mut self) -> Result<(),JsValue> {
+        let login=self.login_to_return().ok_or_else(||error("no saved login"))?;
+        self.network.start(login.account,&login.password).map_err(error)
     }
 
     pub fn restore_preferences(&mut self, text: String) { killer_platform::set_hud_preferences(text); }
@@ -257,7 +290,19 @@ impl WebClient {
     }
 
     pub fn login_receive(&mut self, bytes: &[u8]) -> Result<String,JsValue> {
-        let mut result=self.network.login_receive(bytes).map_err(error)?;
+        let mut result=match self.network.login_receive(bytes) {
+            Ok(result)=>result,
+            Err(reason)=>{
+                if self.returning.is_some() {
+                    self.network.disconnect();
+                    match self.network.take_refused() {
+                        Some(refused) if refused.only_by_the_game_server=>return Ok(serde_json::json!({"notYet":true}).to_string()),
+                        refused=>self.network.put_back(refused),
+                    }
+                }
+                return Err(error(reason));
+            }
+        };
         if result["notice"] == true && let Some(notice)=self.network.notice.take() {
             if self.c4_lobby() {
                 self.lobby_state().show_notice(notice);
@@ -267,6 +312,12 @@ impl WebClient {
             }
         }
         if let Some(card)=self.network.card_event.take() {self.lobby_state().pending_card=Some(card);}
+        if result["servers"] == true && let Some(place)=&self.returning {
+            return Ok(match self.network.go_back(place).map_err(error)? {
+                crate::network::WayBack::Open=>serde_json::json!({"outgoing":self.network.drain()}),
+                crate::network::WayBack::NotYet=>serde_json::json!({"notYet":true}),
+            }.to_string());
+        }
         if result["servers"] == true {
             let servers=self.network.servers.clone();
             let lobby=self.lobby_state();
@@ -279,7 +330,7 @@ impl WebClient {
     pub fn choose_server(&mut self, id: u8) -> Result<Vec<u8>,JsValue> {self.network.choose_server(id).map_err(error)}
 
     pub fn game_start(&mut self) -> Result<Vec<u8>,JsValue> {
-        if let Some(runtime)=&mut self.runtime {runtime.begin_game().map_err(error)?;}
+        if self.returning.is_none() && let Some(runtime)=&mut self.runtime {runtime.begin_game().map_err(error)?;}
         self.click.cancel();
         self.ui_drag=false;
         self.validate=Default::default();
@@ -321,6 +372,16 @@ impl WebClient {
     fn apply_network_events(&mut self, mut result: serde_json::Value) -> Result<String,JsValue> {
         let mut events = std::mem::take(&mut self.network.events).into_iter();
         while let Some(event) = events.next() {
+            if let killer_world::session::SessionEvent::Characters(characters)=&event && let Some(place)=&self.returning {
+                if let Some(slot)=characters.iter().position(|character|character.name==place.character && character.delete_days==0) {
+                    self.network.command(killer_world::NetCommand::Select(slot as i32)).map_err(error)?;
+                    result["characters"]=serde_json::Value::Null;
+                    continue;
+                }
+                // The character is gone, so the player chooses another.
+                self.returning=None;
+                self.recast=false;
+            }
             match &event {
                 killer_world::session::SessionEvent::Characters(characters) => {
                     self.entry_events.clear();
@@ -351,7 +412,8 @@ impl WebClient {
                 }
                 _ => {}
             }
-            if self.recast && let killer_world::session::SessionEvent::UserInfo(info)=&event
+            // A player comes back to a world loaded anew, as at any login.
+            if self.recast && self.returning.is_none() && let killer_world::session::SessionEvent::UserInfo(info)=&event
                 && let Some(runtime)=&mut self.runtime && runtime.covers(Vec3::new(info.x as f32,info.y as f32,info.z as f32)) {
                 runtime.recast(&mut self.renderer).map_err(error)?;
                 self.recast=false;
@@ -383,7 +445,7 @@ impl WebClient {
                 let entering=runtime.world.me.is_none();
                 let teleported=matches!(&event,killer_world::session::SessionEvent::World(killer_world::WorldEvent::TeleportToLocation(value)) if runtime.world.me.as_ref().is_some_and(|me|me.object_id==value.target_id));
                 runtime.apply(&event,&mut self.renderer).map_err(error)?;
-                if matches!(event,killer_world::session::SessionEvent::ServerClosed) {runtime.world.dialogs.push(killer_world::Dialog::Disconnected {reason:2});}
+                if matches!(event,killer_world::session::SessionEvent::ServerClosed) && self.network.place().is_none() {runtime.world.dialogs.push(killer_world::Dialog::Disconnected {reason:2});}
                 if let (killer_world::session::SessionEvent::World(killer_world::WorldEvent::SsqInfo(info)),Some(weather),Some(clock))=(&event,&mut self.timeenv,&runtime.world.clock) {
                     let hour=clock.hour(killer_platform::time::Instant::now());
                     if let Err(failure)=weather.change_env(info.env(),info.immediate(),0.02,0.02,1.0,hour) {log::warn!("SSQInfo: ChangeEnv recusado: {failure:?}");}
@@ -550,7 +612,7 @@ impl WebClient {
             free_camera: FreeCamera { position: Vec3::new(81000.0,146000.0,-2200.0), yaw: direction.y.atan2(direction.x), pitch: direction.z.asin() },
             movement: Movement::default(),
             touch_input: Default::default(), runtime: None, lobby:None, lobby_ui, boot_lobby:crate::lobby::Lobby::new(Default::default()), lobby_ui_enabled:true, paste_refused:false, lobby_shift:false, lobby_actions:Vec::new(), table_cache:Default::default(), audio_enabled:false, parked_audio:None, entry_events:Default::default(), loading_stats:String::new(), background_loading:false, pending_world:None, recast:false, loading_art:false, progress:None, pending_events:Vec::new(), render_ms:0.0,hud_ms:0.0,render_frames:0,scale: scale.max(0.1), click: Default::default(), ui_drag: false, right_pressed_at: None,
-            show_interface:false,direct:false,network: Default::default(),
+            show_interface:false,direct:false,network: Default::default(),returning:None,
             validate: Default::default(),
             camera: Camera { eye: Vec3::new(81000.0,146000.0,-2200.0), target: Vec3::new(83400.0,148000.0,-3400.0),
                 fov_x_deg: 60.0, near: 10.0, far: 60000.0 }, previous_time: None, demo_crowd: (0,false) })
@@ -672,6 +734,7 @@ impl WebClient {
         let (tile,spawn,heading) = self.pending_world.clone().ok_or_else(|| error("no pending load"))?;
         self.load_world(&tile,Some((spawn,heading)),scene,trace)?;
         self.pending_world = None;
+        self.returning = None;
         self.loading_art=false;
         self.network.events = std::mem::take(&mut self.pending_events);
         self.apply_network_events(serde_json::json!({"entered":true}))

@@ -1,13 +1,32 @@
 use crate::protocol::{Game, Login, LoginUpdate};
 use killer_world::session::SessionEvent;
-use killer_world::NetCommand;
+use killer_world::{NetCommand, WorldEvent};
 use serde_json::{Value, json};
+
+/// "Another person has logged in with the same account."
+const LOGGED_IN_ELSEWHERE: i32 = 421;
 
 /// How the login server turned somebody away.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Refused {
     pub code: Option<u8>,
     pub blocked: Option<(Option<u32>,Vec<String>)>,
+    /// The account was let in and only the game server had no place, so asking again with the same login is fine.
+    pub only_by_the_game_server: bool,
+}
+
+/// Where somebody goes back to after a lost connection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Place {
+    pub server: u8,
+    pub character: String,
+}
+
+/// What the server list says about going back.
+#[derive(Debug, PartialEq, Eq)]
+pub enum WayBack {
+    Open,
+    NotYet,
 }
 
 #[derive(Default)]
@@ -26,6 +45,10 @@ pub struct Network {
     /// Watching somebody else play (`Game::replaying`).
     pub spectating: bool,
     refused: Option<Refused>,
+    server: Option<u8>,
+    character: Option<String>,
+    /// The server sent this player away. Coming back by itself would throw out whoever logged in on another device.
+    dismissed: bool,
 }
 
 impl Network {
@@ -45,14 +68,32 @@ impl Network {
         *self=Self {refused,..Default::default()};
     }
 
+    /// For a refusal that is told to the player later.
+    pub fn put_back(&mut self,refused: Option<Refused>) {self.refused=refused;}
+
     pub fn take_refused(&mut self) -> Option<Refused> {
         if let Some(login)=&mut self.login {
             let (code,blocked)=(login.refusal.take(),login.blocked.take());
             if code.is_some() || blocked.is_some() {
-                self.refused=Some(Refused {code,blocked});
+                self.refused=Some(Refused {code,blocked,only_by_the_game_server:login.was_let_in()});
             }
         }
         self.refused.take()
+    }
+
+    /// Where the player goes back to if the connection is lost now. Nowhere before they are in the world, or after the
+    /// server sent them away.
+    pub fn place(&self) -> Option<Place> {
+        if self.spectating || self.dismissed || !self.entered {return None;}
+        Some(Place {server:self.server?,character:self.character.clone()?})
+    }
+
+    /// Asks for the server the player was on, if it is open again.
+    pub fn go_back(&mut self,place: &Place) -> Result<WayBack,String> {
+        if !self.servers.iter().any(|server|server.id==place.server && server.online) {return Ok(WayBack::NotYet);}
+        let bytes=self.choose_server(place.server)?;
+        self.outgoing.push(bytes);
+        Ok(WayBack::Open)
     }
 
     pub fn login_receive(&mut self,bytes: &[u8]) -> Result<Value,String> {
@@ -65,6 +106,7 @@ impl Network {
                 LoginUpdate::Card {card_id,position,retry}=>{self.card=Some(card_id);self.card_event=Some((card_id,position,retry));}
                 LoginUpdate::Servers(servers)=>{result["servers"]=json!(true);self.servers=servers;},
                 LoginUpdate::Authorized(auth)=>{
+                    self.server=Some(auth.server.id);
                     self.game=Some(Game::new(std::mem::take(&mut self.account),auth));
                     self.login=None;
                     result["connectGame"]=json!(true);
@@ -98,9 +140,10 @@ impl Network {
         for event in update.events {
             match &event {
                 SessionEvent::Characters(characters)=>result["characters"]=json!(characters.iter().enumerate().map(|(slot,character)|json!({"slot":slot,"name":character.name,"level":character.level,"class":character.class_id,"deleted":character.delete_days!=0})).collect::<Vec<_>>()),
-                SessionEvent::UserInfo(_)=>{self.entered=true;result["entered"]=json!(true)},
+                SessionEvent::UserInfo(info)=>{self.entered=true;self.character=Some(info.name.clone());result["entered"]=json!(true)},
                 SessionEvent::Refused(reason)=>return Err(reason.clone()),
-                SessionEvent::ServerClosed if self.entered=>self.disconnect_pending=true,
+                SessionEvent::World(WorldEvent::SystemMessage(message)) if message.id==LOGGED_IN_ELSEWHERE=>self.dismissed=true,
+                SessionEvent::ServerClosed if self.entered=>{self.disconnect_pending=true;if self.place().is_some() {result["closing"]=json!(true);}},
                 SessionEvent::ServerClosed | SessionEvent::LeftWorld=>return Err("connection closed by the server".into()),
                 _=>{},
             }
@@ -123,6 +166,8 @@ mod tests {
     use l2_net::login::LoginCipher;
     use l2_net::transport::frame::encode;
 
+    const PLACE: fn() -> Place=||Place {server:1,character:"Tilda".into()};
+
     /// A login whose account and password the server is about to judge.
     fn asking() -> Network {
         let login=Login::new_for(l2_dat::Chronicle::C4,"tilda","secret").unwrap();
@@ -133,12 +178,21 @@ mod tests {
 
     fn answer(network: &mut Network,body: &[u8]) -> Result<Value,String> {network.login_receive(&encode(&LoginCipher::c4().seal(body)))}
 
+    fn let_in(network: &mut Network,online: bool) {
+        answer(network,&[3,1,0,0,0,2,0,0,0]).unwrap();
+        network.accept_notice().unwrap();
+        let mut list=vec![4,1,1,1,127,0,0,1];
+        list.extend(7777u32.to_le_bytes());
+        list.extend([0,1,3,0,9,0,u8::from(online),0,0,0,0,0]);
+        answer(network,&list).unwrap();
+    }
+
     #[test]
     fn a_refusal_outlives_the_connection_it_came_with() {
         let mut network=asking();
         assert!(answer(&mut network,&[1,3]).is_err());
         network.disconnect();
-        assert_eq!(network.take_refused(),Some(Refused {code:Some(3),blocked:None}));
+        assert_eq!(network.take_refused(),Some(Refused {code:Some(3),blocked:None,only_by_the_game_server:false}));
         assert_eq!(network.take_refused(),None,"told once");
     }
 
@@ -160,5 +214,63 @@ mod tests {
         network.disconnect();
         network.start("tilda".into(),"other").unwrap();
         assert_eq!(network.take_refused(),None);
+    }
+
+    #[test]
+    fn a_full_game_server_is_no_verdict_on_the_login() {
+        let mut network=asking();
+        let_in(&mut network,true);
+        assert_eq!(network.go_back(&PLACE()).unwrap(),WayBack::Open);
+        assert_eq!(network.drain().len(),1);
+        assert!(answer(&mut network,&[6,0x0f]).is_err());
+        network.disconnect();
+        assert!(network.take_refused().unwrap().only_by_the_game_server);
+    }
+
+    #[test]
+    fn nobody_goes_back_to_a_server_that_is_still_down() {
+        let mut network=asking();
+        let_in(&mut network,false);
+        assert_eq!(network.go_back(&PLACE()).unwrap(),WayBack::NotYet);
+        assert!(network.drain().is_empty());
+    }
+
+    fn playing() -> Network {
+        let auth=l2_net::login::Authorization {login_key:[1,2],play_key:[3,4],server:l2_net::login::GameServer {id:1,ip:[127,0,0,1],port:7777,players:0,max_players:0,online:true,extra:Default::default()}};
+        let mut game=Game::new_for(l2_dat::Chronicle::Interlude,"tilda".into(),auth);
+        game.start().unwrap();
+        game.command(NetCommand::Select(0)).unwrap();
+        Network {game:Some(game),server:Some(1),character:Some("Tilda".into()),entered:true,..Default::default()}
+    }
+
+    #[test]
+    fn only_somebody_in_the_world_goes_back() {
+        assert_eq!(playing().place(),Some(PLACE()));
+        assert_eq!(Network {entered:false,..playing()}.place(),None);
+        assert_eq!(Network {spectating:true,..playing()}.place(),None);
+        assert_eq!(asking().place(),None);
+    }
+
+    #[test]
+    fn a_restart_is_announced_and_the_player_may_go_back() {
+        let mut network=playing();
+        network.receive_game(&encode(&[0x26])).unwrap();
+        assert!(network.disconnect_pending);
+        assert_eq!(network.place(),Some(PLACE()));
+    }
+
+    #[test]
+    fn a_login_on_another_device_keeps_this_one_out() {
+        let mut network=playing();
+        let mut message=vec![0x64];
+        message.extend(LOGGED_IN_ELSEWHERE.to_le_bytes());
+        message.extend(0i32.to_le_bytes());
+        network.receive_game(&encode(&message)).unwrap();
+        assert_eq!(network.place(),None);
+    }
+
+    #[test]
+    fn a_kick_ends_the_game_with_an_error() {
+        assert!(playing().receive_game(&encode(&[0x7e])).is_err());
     }
 }
