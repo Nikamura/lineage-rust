@@ -269,6 +269,9 @@ impl WebLobby {
     }
 
     pub fn refusal_text(&self,code: u8) -> Option<String> {
+        if code==l2_net::login::packets::NEW_PASSWORD_REFUSED {
+            return Some("To create an account, choose a password of 6 to 16 characters.".into());
+        }
         killer_ui::lobby_login::refusal_text(code,|id|self.tables.systemmsg.get(&id).map(|message|message.text.clone()))
     }
 
