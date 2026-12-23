@@ -1,6 +1,7 @@
 use clap::Parser;
 use futures_util::{SinkExt, StreamExt};
 use std::io;
+use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64,Ordering};
@@ -20,6 +21,13 @@ struct Args {
     login: String,
     #[arg(long, env="KILLER_GAME_TARGET")]
     game: String,
+    /// Login server port that expects a PROXY protocol v2 header with the player's address.
+    /// While it can't be reached, logins use the normal login target without that address.
+    #[arg(long, env="KILLER_LOGIN_PROXY_TARGET", requires="trusted_proxy")]
+    login_proxy: Option<String>,
+    /// Host names or addresses, separated by commas, whose X-Forwarded-For header is believed.
+    #[arg(long, env="KILLER_TRUSTED_PROXY")]
+    trusted_proxy: Option<String>,
     #[arg(long, default_value="http://127.0.0.1:8080")]
     origin: String,
     #[arg(long, default_value_t=32)]
@@ -55,24 +63,73 @@ fn reject() -> ErrorResponse {
     response
 }
 
+/// The address our own reverse proxy saw. Earlier entries come from the client and can be forged.
+fn forwarded_address(request: &Request) -> Option<IpAddr> {
+    let last=request.headers().get_all("x-forwarded-for").iter().next_back()?;
+    // Split the bytes first: the client's part may not be text at all.
+    let address=last.as_bytes().rsplit(|&byte|byte==b',').next()?;
+    std::str::from_utf8(address).ok()?.trim().parse::<IpAddr>().ok().map(|address|address.to_canonical())
+}
+
+/// Names are resolved on every login, because a container gets a new address when it is recreated.
+async fn is_trusted_proxy(peer: IpAddr,trusted: &str) -> bool {
+    for name in trusted.split(',').map(str::trim).filter(|name|!name.is_empty()) {
+        if let Ok(mut addresses)=tokio::net::lookup_host((name,0)).await
+            && addresses.any(|address|address.ip().to_canonical()==peer.to_canonical())
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// PROXY protocol v2 header for a TCP connection from `player`. The rest of the fields are unknown here and unused.
+fn proxy_header(player: IpAddr) -> Vec<u8> {
+    let mut header=b"\r\n\r\n\0\r\nQUIT\n\x21".to_vec();
+    match player {
+        IpAddr::V4(address)=>{header.extend([0x11,0,12]);header.extend(address.octets());header.extend([0;8]);}
+        IpAddr::V6(address)=>{header.extend([0x21,0,36]);header.extend(address.octets());header.extend([0;20]);}
+    }
+    header
+}
+
+/// Connects a login with the player's address when the login server supports it, otherwise as before.
+/// Only a failed connect falls back. A connection the login server closes may be a blocked player.
+async fn connect_login(args: &Args,peer: IpAddr,forwarded: Option<IpAddr>) -> io::Result<TcpStream> {
+    if let (Some(target),Some(trusted))=(&args.login_proxy,&args.trusted_proxy) {
+        match forwarded {
+            Some(player) if is_trusted_proxy(peer,trusted).await=>match timeout(Duration::from_secs(2),TcpStream::connect(target)).await {
+                Ok(Ok(mut tcp))=>{tcp.write_all(&proxy_header(player)).await?;return Ok(tcp);}
+                Ok(Err(error))=>eprintln!("[/login] {target} indisponível ({error}): login sem o endereço do jogador"),
+                Err(_)=>eprintln!("[/login] {target} não respondeu: login sem o endereço do jogador"),
+            },
+            _=>eprintln!("[/login] sem endereço do jogador vindo de um proxy confiável"),
+        }
+    }
+    TcpStream::connect(&args.login).await
+}
+
 async fn relay(socket: TcpStream,args: &Args) -> Result<(),Box<dyn std::error::Error + Send + Sync>> {
-    let mut target=None;
+    let peer=socket.peer_addr()?.ip();
+    let mut forwarded=None;
     let mut route_name=None;
     #[allow(clippy::result_large_err)]
     let callback=|request:&Request,response:Response| {
         if !request.headers().get("origin").and_then(|value|value.to_str().ok()).is_some_and(|origin|args.origin.split(',').any(|allowed|allowed.trim()==origin)) {
             return Err(reject());
         }
-        target=match request.uri().path() {"/login"=>Some(args.login.clone()),"/game"=>Some(args.game.clone()),_=>return Err(reject())};
+        if !matches!(request.uri().path(),"/login" | "/game") {return Err(reject());}
+        forwarded=forwarded_address(request);
         route_name=Some(request.uri().path().to_string());
         if request.uri().query().is_some() {return Err(reject());}
         Ok(response)
     };
     let config=WebSocketConfig::default().max_message_size(Some(65536)).max_frame_size(Some(65536));
     let websocket=timeout(Duration::from_secs(10),tokio_tungstenite::accept_hdr_async_with_config(socket,callback,Some(config))).await??;
-    let target=target.ok_or_else(||io::Error::from(io::ErrorKind::InvalidInput))?;
-    let target_route=route_name.unwrap_or_default();
-    let tcp=timeout(Duration::from_secs(10),TcpStream::connect(target)).await??;
+    let target_route=route_name.ok_or_else(||io::Error::from(io::ErrorKind::InvalidInput))?;
+    let tcp=timeout(Duration::from_secs(10),async {
+        if target_route=="/login" {connect_login(args,peer,forwarded).await} else {TcpStream::connect(&args.game).await}
+    }).await??;
     tcp.set_nodelay(true)?;
     let (mut ws_out,mut ws_in)=websocket.split();
     let (mut tcp_in,mut tcp_out)=tcp.into_split();
@@ -167,7 +224,7 @@ mod tests {
         let listener=TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address=listener.local_addr().unwrap();
         let server=tokio::spawn(async move {
-            let args=Args {bind:String::new(),login:destination.clone(),game:destination,origin:"http://localhost:8080".into(),max_connections:1};
+            let args=Args {bind:String::new(),login:destination.clone(),game:destination,origin:"http://localhost:8080".into(),max_connections:1,login_proxy:None,trusted_proxy:None};
             let (stream,_)=listener.accept().await.unwrap();
             relay(stream,&args).await.unwrap();
         });
@@ -196,7 +253,7 @@ mod tests {
         for (origin,accepted) in [("https://play.example.com",true),("http://localhost:8080",true),("https://play.example.com.evil.invalid",false),("http://evil.invalid",false)] {
             let gateway=TcpListener::bind("127.0.0.1:0").await.unwrap();
             let address=gateway.local_addr().unwrap();
-            let args=Args {bind:String::new(),login:destination.clone(),game:destination.clone(),origin:allowed.into(),max_connections:1};
+            let args=Args {bind:String::new(),login:destination.clone(),game:destination.clone(),origin:allowed.into(),max_connections:1,login_proxy:None,trusted_proxy:None};
             let server=tokio::spawn(async move {let (stream,_)=gateway.accept().await.unwrap();relay(stream,&args).await.is_ok()});
             let mut request=format!("ws://{address}/login").into_client_request().unwrap();
             request.headers_mut().insert("origin",origin.parse().unwrap());
@@ -214,13 +271,75 @@ mod tests {
             let address=listener.local_addr().unwrap();
             let server=tokio::spawn(async move {
                 let (stream,_)=listener.accept().await.unwrap();
-                relay(stream,&Args {bind:String::new(),login:"127.0.0.1:1".into(),game:"127.0.0.1:1".into(),origin:"http://localhost:8080".into(),max_connections:1}).await.is_err()
+                relay(stream,&Args {bind:String::new(),login:"127.0.0.1:1".into(),game:"127.0.0.1:1".into(),origin:"http://localhost:8080".into(),max_connections:1,login_proxy:None,trusted_proxy:None}).await.is_err()
             });
             let mut request=format!("ws://{address}{path}").into_client_request().unwrap();
             request.headers_mut().insert("origin",origin.parse().unwrap());
             let result=tokio_tungstenite::connect_async(request).await;
             assert!(matches!(result,Err(tokio_tungstenite::tungstenite::Error::Http(response)) if response.status()==403));
             assert!(server.await.unwrap());
+        }
+    }
+
+    /// Logs in through a gateway and returns the first bytes each login server port received.
+    async fn first_bytes(proxy_port_open: bool,trusted: &str,forwarded: &[&str],path: &str) -> (Option<Vec<u8>>,Option<Vec<u8>>) {
+        async fn accept(listener: Option<TcpListener>,expected: usize) -> Option<Vec<u8>> {
+            let (mut stream,_)=timeout(Duration::from_millis(500),listener?.accept()).await.ok()?.unwrap();
+            let mut bytes=vec![0;expected];
+            timeout(Duration::from_secs(3),stream.read_exact(&mut bytes)).await.unwrap().unwrap();
+            Some(bytes)
+        }
+        let plain=TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxied=TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let args=Args {
+            bind:String::new(),login:plain.local_addr().unwrap().to_string(),game:plain.local_addr().unwrap().to_string(),
+            origin:"http://localhost:8080".into(),max_connections:1,
+            login_proxy:Some(proxied.local_addr().unwrap().to_string()),trusted_proxy:Some(trusted.into()),
+        };
+        let proxied=proxy_port_open.then_some(proxied);
+        let gateway=TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut request=format!("ws://{}{path}",gateway.local_addr().unwrap()).into_client_request().unwrap();
+        request.headers_mut().insert("origin","http://localhost:8080".parse().unwrap());
+        for value in forwarded {request.headers_mut().append("x-forwarded-for",value.as_bytes().try_into().unwrap());}
+        let server=tokio::spawn(async move {let (stream,_)=gateway.accept().await.unwrap();let _=relay(stream,&args).await;});
+        let (mut socket,_)=tokio_tungstenite::connect_async(request).await.unwrap();
+        socket.send(Message::Binary(vec![1,2,3].into())).await.unwrap();
+        let v6=forwarded.last().is_some_and(|value|value.rsplit(',').next().unwrap().contains(':') && !value.contains("::ffff:"));
+        let result=tokio::join!(accept(Some(plain),3),accept(proxied,if v6 {55} else {31}));
+        server.abort();
+        result
+    }
+
+    #[tokio::test]
+    async fn login_carries_the_address_the_trusted_proxy_saw() {
+        for (forwarded,address) in [
+            (vec!["203.0.113.7"],vec![0x11,0,12,203,0,113,7]),
+            (vec!["::ffff:203.0.113.7"],vec![0x11,0,12,203,0,113,7]),
+            // A player can send this header too. Only what the proxy added last counts.
+            (vec!["198.51.100.1, 203.0.113.7"],vec![0x11,0,12,203,0,113,7]),
+            (vec!["\u{e9}, 203.0.113.7"],vec![0x11,0,12,203,0,113,7]),
+            (vec!["198.51.100.1","203.0.113.7"],vec![0x11,0,12,203,0,113,7]),
+            (vec!["2001:db8::7"],vec![0x21,0,36,0x20,1,0x0d,0xb8,0,0,0,0,0,0,0,0,0,0,0,7]),
+        ] {
+            let (plain,proxied)=first_bytes(true,"other.invalid, localhost",&forwarded,"/login").await;
+            let proxied=proxied.unwrap();
+            assert_eq!(plain,None);
+            assert_eq!(&proxied[..13],b"\r\n\r\n\0\r\nQUIT\n\x21");
+            assert_eq!(&proxied[13..13+address.len()],address);
+            assert_eq!(&proxied[proxied.len()-3..],[1,2,3]);
+        }
+    }
+
+    #[tokio::test]
+    async fn login_without_a_trusted_address_or_proxy_port_is_unchanged() {
+        for (open,trusted,forwarded,path) in [
+            (true,"192.0.2.1",vec!["203.0.113.7"],"/login"),
+            (true,"127.0.0.1",vec![],"/login"),
+            (true,"127.0.0.1",vec!["203.0.113.7, unknown"],"/login"),
+            (true,"127.0.0.1",vec!["203.0.113.7"],"/game"),
+            (false,"127.0.0.1",vec!["203.0.113.7"],"/login"),
+        ] {
+            assert_eq!(first_bytes(open,trusted,&forwarded,path).await,(Some(vec![1,2,3]),None),"{open} {trusted} {forwarded:?} {path}");
         }
     }
 }
