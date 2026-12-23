@@ -292,6 +292,13 @@ function startingOptions(data) {
     catch (error) {console.warn('Starting options:',error.message || error);}
 }
 
+// Everybody else starts with sound. The browser plays none before the first click or key press.
+function startingSound(data) {
+    if (!data.trusted) return;
+    try {client.start_with_sound();}
+    catch (error) {console.warn('Starting sound:',error.message || error);}
+}
+
 // The engine starts while the page is still downloading the game files, which arrive in a later message.
 async function start(data) {
     const version=new URL(import.meta.url).searchParams.get('v') || 'lobby-1';
@@ -333,6 +340,7 @@ async function start(data) {
         catch (error) {postMessage({type:'warning',text:`Cursor: ${error.message || error}`});}
         setMounted(data.files);
         startingOptions(data);
+        startingSound(data);
         preparationArgs=[version,status,stats=>{postMessage({...stats,type:'preparationStats'});preloadTables(stats);},Boolean(data.trusted),module];
         // A prepared map is itself a disk-backed File from a second
         // worker. In streaming mode build it directly in the engine.

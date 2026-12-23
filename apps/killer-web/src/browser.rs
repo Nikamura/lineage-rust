@@ -595,6 +595,16 @@ impl WebClient {
         Ok(())
     }
 
+    /// Gives this browser the volumes everybody starts with, once.
+    pub fn start_with_sound(&mut self) -> Result<(), JsValue> {
+        let mut client = killer_assets::client::Client::open(std::path::Path::new("/client")).map_err(error)?;
+        let saved = client.read_system_text("option.ini").map_err(error)?;
+        if let Some(text) = crate::computer_options::with_sound(&saved) {
+            client.write_system_text("option.ini", &text).map_err(error)?;
+        }
+        Ok(())
+    }
+
     pub fn set_progress(&mut self, callback: js_sys::Function) { self.progress = Some(callback); }
 
     pub fn loading_image(&self) -> Result<Vec<u8>, JsValue> {

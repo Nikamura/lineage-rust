@@ -334,3 +334,15 @@ test('the character screen counts as loading while it waits for files',()=>{
     run('globalThis.waits=true;client.waits_for_files=()=>waits;reportLoading();choosing=true;reportLoading();waits=false;reportLoading();waits=true;reportLoading();disconnected(new Error("gone"));reportLoading();');
     assert.deepEqual(messages.filter(message=>message.type==='gameLoading').map(message=>message.value),[true,false,true,false]);
 });
+
+test('everybody who gets the game files from us starts with sound, touch controls and viewers too',()=>{
+    const {state,run}=worker();
+    run(`
+        state.sound=[];
+        const start=(name,data)=>{client.start_with_sound=()=>{state.sound.push(name);};startingSound(data);};
+        start('hosted',{trusted:true});
+        start('streaming',{trusted:true,streaming:true});
+        start('own folder',{trusted:false});
+    `);
+    assert.deepEqual(Array.from(state.sound),['hosted','streaming']);
+});
