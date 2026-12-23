@@ -187,6 +187,7 @@ pub struct Entity {
     pub fishing: u8,
     pub mount: Option<Mount>,
     pub vehicle: Option<i32>,
+    pub rest: Option<movement::Rest>,
     pub chair: Option<i32>,
     pub rotation: Option<Rotation>,
 }
@@ -372,6 +373,7 @@ impl Entity {
             fishing: 0,
             mount: None,
             vehicle: None,
+            rest: None,
             chair: None,
             rotation: None,
         }
@@ -450,6 +452,7 @@ impl Entity {
             in_combat: false,
             mount: matches!(c.mount_type, 1 | 2).then_some(Mount { ride_type: i32::from(c.mount_type), ride_class_id: c.mount_npc_id }),
             vehicle: None,
+            rest: None,
             chair: None,
             rotation: None,
         }
@@ -524,6 +527,7 @@ impl Entity {
             fishing: 0,
             mount: None,
             vehicle: None,
+            rest: None,
             chair: None,
             rotation: None,
         }
@@ -652,6 +656,7 @@ impl Entity {
             fishing: 0,
             mount: None,
             vehicle: None,
+            rest: None,
             chair: None,
             rotation: None,
         }
@@ -1355,6 +1360,7 @@ impl World {
                 self.update(s.object_id, |e| {
                     if !me && !e.dead {
                         movement::adjust_pawn_location(e, position);
+                        movement::rest_at(e, position);
                     }
                     movement::stop(e);
                     e.set_heading(e.heading);
@@ -1387,6 +1393,7 @@ impl World {
                 }
                 self.update(t.target_id, |e| {
                     e.position = Vec3::new(t.x as f32, t.y as f32, t.z as f32);
+                    e.rest = None;
                     e.dest = None;
                 });
                 if mine {
@@ -1435,6 +1442,7 @@ impl World {
                         movement::settle(e, position);
                     } else if !me {
                         movement::adjust_pawn_location(e, position);
+                        movement::rest_at(e, position);
                     }
                     if e.sitting != c.sitting {
                         movement::stop(e);
@@ -1806,6 +1814,7 @@ impl World {
             }
             WorldEvent::FlyToLocation(f) => self.update(f.object_id, |e| {
                 e.position = Vec3::new(f.to_x as f32, f.to_y as f32, f.to_z as f32);
+                e.rest = None;
                 e.dest = None;
             }),
             WorldEvent::NicknameChanged(n) => self.update(n.object_id, |e| e.title = n.title.clone()),
@@ -2631,6 +2640,7 @@ impl World {
                 let speed_bonus = existing.speed_bonus;
                 let speed_bonus_left = existing.speed_bonus_left;
                 let vehicle = existing.vehicle;
+                let rest = existing.rest;
                 let settled = matches!(fresh.kind, EntityKind::Player { .. }) && (fresh.sitting || matches!(fresh.store_type, 1 | 3 | 5 | 8));
                 let place = fresh.position;
                 let relation = existing.relation;
@@ -2656,6 +2666,7 @@ impl World {
                 existing.speed_bonus = speed_bonus;
                 existing.speed_bonus_left = speed_bonus_left;
                 existing.vehicle = vehicle;
+                existing.rest = rest;
                 if settled {
                     movement::settle(existing, place);
                 }
@@ -3805,6 +3816,21 @@ mod tests {
             world.apply_world(&WorldEvent::CharInfo(Box::new(c.clone())));
             assert_eq!(world.entities[&2].position, aboard);
             assert_eq!(world.entities[&2].vehicle, Some(500));
+        }
+    }
+
+    /// Stopping and playing dead: the client was busy for the whole walk before it.
+    #[test]
+    fn someone_who_stops_while_the_client_is_behind_ends_up_where_the_server_says() {
+        for playing_dead in [false, true] {
+            let (mut world, c) = walker_behind_the_server();
+            world.apply_world(&WorldEvent::StopMove(StopMove { object_id: 2, x: c.x, y: c.y, z: c.z, heading: 0 }));
+            if playing_dead {
+                world.apply_world(&WorldEvent::ChangeWaitType(ChangeWaitType { object_id: 2, kind: 2, sitting: false, x: c.x, y: c.y, z: c.z }));
+            }
+            assert_eq!(world.entities[&2].position.truncate(), glam::Vec2::new(82578.0, 148890.0), "no jump");
+            world.apply_world(&WorldEvent::CharInfo(Box::new(c)));
+            assert!(distance_after_a_minute(&mut world) < 20.0);
         }
     }
 

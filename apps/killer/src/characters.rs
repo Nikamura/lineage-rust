@@ -3140,6 +3140,7 @@ pub fn demo_entity(object_id: i32, kind: EntityKind, position: Vec3, heading: i3
         fishing: 0,
         mount: None,
         vehicle: None,
+        rest: None,
         chair: None,
         rotation: None,
     }
@@ -5052,6 +5053,7 @@ mod tests {
             fishing: 0,
             mount: None,
             vehicle: None,
+            rest: None,
             chair: None,
             rotation: None,
         }

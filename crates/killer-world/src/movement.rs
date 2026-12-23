@@ -13,6 +13,7 @@ pub const ROTATION_UNITS_PER_RADIAN: f64 = 10430.219195527361;
 pub const YAW_MASK: i32 = 0xFFFF;
 
 pub fn step(entity: &mut Entity, dt: f32) {
+    correct_rest(entity, dt);
     expire_speed_bonus(entity, dt);
     walk(entity, dt);
     physics_rotation(entity, dt);
@@ -105,6 +106,7 @@ pub fn track(entity: &mut Entity, targets: &HashMap<i32, Vec3>) {
 }
 
 pub fn add_move_to(entity: &mut Entity, origin: Vec3, dest: Vec3) {
+    entity.rest = None;
     entity.follow = None;
     entity.stop_heading = None;
     entity.blocked = false;
@@ -142,6 +144,65 @@ pub fn settle(entity: &mut Entity, position: Vec3) {
         stop(entity);
         entity.position = position;
     }
+}
+
+/// How far off somebody who stands may stay. Also at least their own reach, because a walk ends there.
+pub const REST_DISTANCE: f32 = 10.0;
+/// How long somebody stands before they walk to their real place.
+pub const REST_SECONDS: f32 = 1.5;
+/// A walk that something blocks is given up this long after it should have ended.
+pub const REST_WALK_SPARE_SECONDS: f32 = 1.0;
+
+/// Where the server says somebody stands who is drawn up to [`ADJUST_DISTANCE`] from there.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Rest {
+    pub place: Vec3,
+    /// Until the walk starts, then until it is given up.
+    left: f32,
+    walking: bool,
+}
+
+/// Somebody stopped and no later packet may correct their place. People stop all the time in a fight, so they are not
+/// moved at once: `correct_rest` walks them over when they are left standing.
+pub fn rest_at(entity: &mut Entity, place: Vec3) {
+    entity.rest = (entity.vehicle.is_none() && !entity.dead).then_some(Rest { place, left: REST_SECONDS, walking: false });
+}
+
+fn correct_rest(entity: &mut Entity, dt: f32) {
+    let Some(mut rest) = entity.rest else { return };
+    let off = planar_distance(entity.position, rest.place);
+    // further off, something else has moved them since
+    let done = off <= REST_DISTANCE.max(entity.collision_radius.min(REACHED_RADIUS_CAP)) || off > ADJUST_DISTANCE;
+    if done || entity.dead || entity.sitting || entity.vehicle.is_some() {
+        entity.rest = None;
+        return;
+    }
+    if entity.fake_dead {
+        // the body slides, because nobody lying down can walk
+        entity.position += (rest.place - entity.position) * (entity.speed() * dt / off).min(1.0);
+        return;
+    }
+    let busy = entity.in_combat || entity.casting.is_some() || !matches!(entity.anim.action, crate::anim::Action::None);
+    if busy || (rest.walking && entity.dest.is_none()) {
+        rest = Rest { place: rest.place, left: REST_SECONDS, walking: false };
+    } else {
+        rest.left -= dt;
+        if rest.left <= 0.0 && rest.walking {
+            // something is in the way
+            stop(entity);
+            entity.position = rest.place;
+            entity.rest = None;
+            return;
+        }
+        if rest.left <= 0.0 && entity.speed() > 0.0 {
+            let heading = entity.heading;
+            add_move_to(entity, rest.place, rest.place);
+            entity.stop_heading = Some(heading);
+            rest.left = off / entity.speed() + REST_WALK_SPARE_SECONDS;
+            rest.walking = true;
+        }
+    }
+    entity.rest = Some(rest);
 }
 
 pub fn validate_me(entity: &mut Entity, position: Vec3, heading: i32) -> Option<f32> {
@@ -272,9 +333,86 @@ mod tests {
             fishing: 0,
             mount: None,
             vehicle: None,
+            rest: None,
             chair: None,
             rotation: None,
         }
+    }
+
+    fn left_standing(off: f32) -> Entity {
+        let mut e = walker(0.0, 0.0);
+        e.set_heading(777);
+        rest_at(&mut e, Vec3::new(off, 0.0, 0.0));
+        e
+    }
+
+    /// Steps for `seconds` and gives the longest way covered in one frame.
+    fn run(e: &mut Entity, seconds: f32) -> f32 {
+        let dt = 1.0 / 30.0;
+        (0..(seconds / dt) as u32).fold(0.0, |longest: f32, _| {
+            let from = e.position;
+            step(e, dt);
+            longest.max(planar_distance(from, e.position))
+        })
+    }
+
+    #[test]
+    fn someone_left_standing_walks_to_their_real_place_and_looks_the_same_way() {
+        let mut e = left_standing(190.0);
+        assert_eq!(run(&mut e, 1.0), 0.0, "not at once");
+        let longest = run(&mut e, 4.0);
+        assert!(longest > 0.0 && longest <= 120.0 / 30.0 + 0.01, "a walk, not a jump: {longest}");
+        assert!((e.position.x - 190.0).abs() <= REST_DISTANCE);
+        assert_eq!((e.dest, e.rest, e.desired_heading), (None, None, 777));
+        let mut e = left_standing(8.0);
+        assert_eq!(run(&mut e, 5.0), 0.0, "close enough");
+    }
+
+    #[test]
+    fn nobody_is_moved_during_a_fight_and_the_correction_follows_it() {
+        let mut e = left_standing(150.0);
+        e.in_combat = true;
+        assert_eq!(run(&mut e, 10.0), 0.0);
+        e.in_combat = false;
+        run(&mut e, 2.0);
+        assert!(e.dest.is_some());
+        // hit on the way
+        stop(&mut e);
+        e.in_combat = true;
+        assert_eq!(run(&mut e, 10.0), 0.0);
+        e.in_combat = false;
+        run(&mut e, 5.0);
+        assert!((e.position.x - 150.0).abs() <= REST_DISTANCE);
+    }
+
+    #[test]
+    fn a_new_walk_or_a_longer_way_ends_the_correction() {
+        let mut e = left_standing(150.0);
+        add_move_to(&mut e, Vec3::ZERO, Vec3::new(0.0, 500.0, 0.0));
+        assert_eq!(e.rest, None);
+        let mut e = left_standing(150.0);
+        e.position.x = -100.0;
+        assert_eq!(run(&mut e, 5.0), 0.0);
+        assert_eq!(e.rest, None);
+    }
+
+    #[test]
+    fn someone_playing_dead_slides_to_their_real_place() {
+        let mut e = left_standing(190.0);
+        (e.fake_dead, e.in_combat) = (true, true);
+        assert!(run(&mut e, 2.0) <= 120.0 / 30.0 + 0.01);
+        assert!((e.position.x - 190.0).abs() <= REST_DISTANCE);
+        assert_eq!(e.dest, None);
+    }
+
+    #[test]
+    fn a_blocked_correction_ends_at_the_real_place() {
+        let mut e = left_standing(120.0);
+        for _ in 0..200 {
+            step(&mut e, 1.0 / 30.0);
+            e.position.x = e.position.x.min(30.0).max(if e.rest.is_none() { 120.0 } else { 0.0 });
+        }
+        assert_eq!((e.position.x, e.dest, e.rest), (120.0, None, None));
     }
 
     #[test]
