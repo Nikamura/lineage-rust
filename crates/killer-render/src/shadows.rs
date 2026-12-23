@@ -141,7 +141,7 @@ impl Shadows {
                 wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&sampler) },
             ],
         });
-        let soften = pipeline(device, "shadow softening", &layout, &shader, (OUTLINE_FORMAT, 1), None, None);
+        let soften = pipeline(device, "shadow softening", &layout, &shader, (OUTLINE_FORMAT, 1), None);
         let uniform = device.create_buffer(&wgpu::BufferDescriptor { label: Some("shadows"), size: size_of::<Uniform>() as u64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
         Self { outlines, softened, soften, soften_group, sampler, uniform, laying: None, count: 0 }
     }
@@ -218,7 +218,13 @@ impl Shadows {
                 wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(&self.sampler) },
             ],
         });
-        let mut pass = color_pass(encoder, "shadows", color, wgpu::LoadOp::Load);
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("shadows"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: color, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store }, depth_slice: None })],
+            // Without operations it is only read, so the shader may read it as well.
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment { view: depth, depth_ops: None, stencil_ops: None }),
+            ..Default::default()
+        });
         pass.set_pipeline(&laying.pipeline);
         pass.set_bind_group(0, &group, &[]);
         pass.draw(0..36, 0..self.count as u32);
@@ -247,15 +253,17 @@ fn color_pass<'a>(encoder: &'a mut wgpu::CommandEncoder, label: &str, view: &wgp
     })
 }
 
-fn pipeline(device: &wgpu::Device, label: &str, layout: &wgpu::BindGroupLayout, shader: &wgpu::ShaderModule, (format, samples): (wgpu::TextureFormat, u32), blend: Option<wgpu::BlendState>, cull_mode: Option<wgpu::Face>) -> wgpu::RenderPipeline {
+fn pipeline(device: &wgpu::Device, label: &str, layout: &wgpu::BindGroupLayout, shader: &wgpu::ShaderModule, (format, samples): (wgpu::TextureFormat, u32), over_world: Option<wgpu::BlendState>) -> wgpu::RenderPipeline {
     let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some(label), bind_group_layouts: &[Some(layout)], immediate_size: 0 });
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some(label),
         layout: Some(&layout),
         vertex: wgpu::VertexState { module: shader, entry_point: Some("vs_main"), buffers: &[], compilation_options: Default::default() },
-        fragment: Some(wgpu::FragmentState { module: shader, entry_point: Some("fs_main"), targets: &[Some(wgpu::ColorTargetState { format, blend, write_mask: wgpu::ColorWrites::ALL })], compilation_options: Default::default() }),
-        primitive: wgpu::PrimitiveState { cull_mode, ..Default::default() },
-        depth_stencil: None,
+        fragment: Some(wgpu::FragmentState { module: shader, entry_point: Some("fs_main"), targets: &[Some(wgpu::ColorTargetState { format, blend: over_world, write_mask: wgpu::ColorWrites::ALL })], compilation_options: Default::default() }),
+        // Of the space a shadow can fall in only the far sides, which are in view from inside it too, and only where the world
+        // is in front of them. Elsewhere the space hangs in the air, so the graphics card skips it early.
+        primitive: wgpu::PrimitiveState { cull_mode: over_world.map(|_| wgpu::Face::Front), ..Default::default() },
+        depth_stencil: over_world.map(|_| wgpu::DepthStencilState { format: crate::pipeline::DEPTH_FORMAT, depth_write_enabled: Some(false), depth_compare: Some(wgpu::CompareFunction::GreaterEqual), stencil: Default::default(), bias: Default::default() }),
         multisample: wgpu::MultisampleState { count: samples, ..Default::default() },
         multiview_mask: None,
         cache: None,
@@ -276,8 +284,7 @@ fn laying(device: &wgpu::Device, target: (wgpu::TextureFormat, u32)) -> Laying {
         ],
     });
     let blend = wgpu::BlendState { color: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::Zero, dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha, operation: wgpu::BlendOperation::Add }, alpha: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::Zero, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add } };
-    // Only the far sides of the space a shadow can fall in, which are in view from inside it too.
-    let pipeline = pipeline(device, "shadows", &layout, &shader, target, Some(blend), Some(wgpu::Face::Front));
+    let pipeline = pipeline(device, "shadows", &layout, &shader, target, Some(blend));
     Laying { target, layout, pipeline }
 }
 
