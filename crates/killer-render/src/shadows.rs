@@ -3,7 +3,7 @@
 //! it can reach. That also puts it on whatever is in view there, from a paved floor to the leaves of a tree.
 
 use bytemuck::{Pod, Zeroable};
-use glam::{DMat4, Mat4, Vec3, Vec4};
+use glam::{DMat4, Mat4, Vec2, Vec3, Vec4};
 
 /// The most people with a shadow at once.
 pub const MAX_CASTERS: usize = 32;
@@ -16,6 +16,8 @@ const COLUMNS: u32 = 8;
 const ROWS: u32 = MAX_CASTERS as u32 / COLUMNS;
 /// Texels left free around an outline, so that softening doesn't take in the next one.
 const BORDER: u32 = 3;
+/// How far softening takes an outline beyond the body, as a part of the radius.
+const SOFT: f32 = 2.0 * BORDER as f32 / (TILE - 2 * BORDER) as f32;
 const OUTLINE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
 
 /// Somebody with a shadow: the space their body takes up along the light, and how far down the light the shadow reaches.
@@ -30,6 +32,8 @@ pub struct Caster {
     /// Where the shadow starts, measured the same way. Under a low sun the ground at the foot on the sunny side is before the center.
     pub start: f32,
     pub opacity: f32,
+    /// The part of the outline that the body takes up: the lowest and highest corner to the right and up, as parts of `radius`.
+    pub across: [Vec2; 2],
 }
 
 impl Caster {
@@ -42,12 +46,27 @@ impl Caster {
         let height = half_height * 1.3 + 10.0;
         let whole = 2.0 * height / slope - height * slope;
         let sunny_foot = half_height * slope - 0.6 * radius * down.truncate().length();
-        Self { center, radius, down, reach: [whole, whole * 1.5 + 30.0], start: sunny_foot.min(0.0), opacity }
+        Self { center, radius, down, reach: [whole, whole * 1.5 + 30.0], start: sunny_foot.min(0.0), opacity, across: [Vec2::NEG_ONE, Vec2::ONE] }
     }
 
     fn axes(&self) -> (Vec3, Vec3) {
         let right = self.down.cross(Vec3::Z).normalize_or(Vec3::X);
         (right, right.cross(self.down))
+    }
+
+    /// Leaves out what is beside the body, given boxes that hold all of it: their middle and half of each side. The outline
+    /// stays as it is, so this changes the cost and not the picture.
+    pub fn fit(&mut self, boxes: impl Iterator<Item = (Vec3, [Vec3; 3])>) {
+        let (right, up) = self.axes();
+        let flat = |at: Vec3| Vec2::new(at.dot(right), at.dot(up)) / self.radius;
+        let nothing = (Vec2::INFINITY, Vec2::NEG_INFINITY);
+        let (low, high) = boxes.fold(nothing, |(low, high), (middle, sides)| {
+            let (middle, half) = (flat(middle - self.center), sides.into_iter().map(|side| flat(side).abs()).sum::<Vec2>());
+            (low.min(middle - half), high.max(middle + half))
+        });
+        if low.cmple(high).all() {
+            self.across = [low - SOFT, high + SOFT].map(|corner| corner.clamp(Vec2::NEG_ONE, Vec2::ONE));
+        }
     }
 
     /// From positions relative to the center to the outline.
@@ -89,6 +108,8 @@ struct CasterGpu {
     reach: [f32; 4],
     /// Corner and size in the texture.
     tile: [f32; 4],
+    /// The corners of `across`.
+    across: [f32; 4],
 }
 
 #[repr(C)]
@@ -203,6 +224,7 @@ impl Shadows {
                 down: caster.down.extend(0.0).to_array(),
                 reach: [caster.reach[0], caster.reach[1], caster.opacity, caster.start],
                 tile: [x / texels[0], y / texels[1], side / texels[0], side / texels[1]],
+                across: [caster.across[0].x, caster.across[0].y, caster.across[1].x, caster.across[1].y],
             };
         }
         queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&uniform));
@@ -335,6 +357,34 @@ mod tests {
                 assert!(clip.x.abs() <= clip.w && clip.y.abs() <= clip.w && (0.0..=clip.w).contains(&clip.z), "{clip:?}");
             }
         }
+    }
+
+    #[test]
+    fn a_fitted_box_holds_the_body_and_little_else() {
+        let center = Vec3::new(1000.0, 2000.0, 300.0);
+        let mut caster = Caster::new(center, 80.0, 23.0, Vec3::new(1.0, 0.0, -1.0), 1.0);
+        assert_eq!(caster.across, [Vec2::NEG_ONE, Vec2::ONE]);
+        let (right, up) = caster.axes();
+        // A slender body, and an arm held out to one side.
+        let body = (center, [Vec3::X * 8.0, Vec3::Y * 8.0, Vec3::Z * 24.0]);
+        let arm = (center + Vec3::Y * 20.0, [Vec3::X * 2.0, Vec3::Y * 20.0, Vec3::Z * 2.0]);
+        caster.fit([body, arm].into_iter());
+        let [low, high] = caster.across;
+        for (middle, sides) in [body, arm] {
+            for corner in 0..8 {
+                let at = middle - center + (0..3).map(|side| sides[side] * if corner >> side & 1 == 0 { -1.0 } else { 1.0 }).sum::<Vec3>();
+                let at = Vec2::new(at.dot(right), at.dot(up)) / caster.radius;
+                assert!(at.cmpge(low).all() && at.cmple(high).all(), "{at} outside {low} {high}");
+            }
+        }
+        let size = high - low;
+        assert!(size.x * size.y < 4.0 * 0.3, "{size}");
+        // More than the outline has room for is never asked for.
+        caster.fit([(center, [Vec3::X * 500.0, Vec3::Y * 500.0, Vec3::Z * 500.0])].into_iter());
+        assert_eq!(caster.across, [Vec2::NEG_ONE, Vec2::ONE]);
+        let before = caster;
+        caster.fit(std::iter::empty());
+        assert_eq!(caster, before);
     }
 
     #[test]

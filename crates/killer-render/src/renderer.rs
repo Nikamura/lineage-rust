@@ -6,7 +6,7 @@ use crate::pipeline::{COLOR_FORMAT, CUBE_BINDING, CameraUniform, DrawContext, LI
 use crate::present::Present;
 use crate::shadows::{self, Caster, Shadows};
 use crate::recipe::{Bindings, Recipe};
-use crate::skinned::{CharacterId, CharacterInstance, ObjectUniform, Palette, SkinnedVertex, aligned_stride, valid_sections};
+use crate::skinned::{BoneBox, CharacterId, CharacterInstance, ObjectUniform, Palette, SkinnedVertex, aligned_stride, valid_sections};
 use crate::sky::{QUAD_INDICES, body_quad, flare_quad, flare_visible, lens_flare, pixel_projection, place_body, project, sky_camera};
 use crate::textures::{GpuTextures, OutdatedTexture, Replacements, SharedView, TextureSource};
 pub use crate::viewport::ViewportTarget;
@@ -259,6 +259,7 @@ struct GpuCharacter {
     indices: wgpu::Buffer,
     sections: Vec<GpuSection>,
     radius: f32,
+    boxes: Vec<BoneBox>,
 }
 
 #[derive(Clone, Copy)]
@@ -273,6 +274,9 @@ struct DrawInstance {
     radius: f32,
     /// What the body takes up: its middle, then its radius.
     sphere: glam::Vec4,
+    world: Mat4,
+    /// Its first bone matrix, and how many there are.
+    palette: (u32, u32),
 }
 
 struct ObjectBuffers {
@@ -1301,7 +1305,7 @@ impl Renderer {
             let Some(material) = self.gpu_material(&section.material, context, None, None, textures, Vertices::Skinned) else { continue };
             sections.push(GpuSection { first_index: section.first_index, index_count: section.index_count, material, translucent: section.pass == Pass::Translucent });
         }
-        GpuCharacter { vertices, indices, sections, radius: mesh.bounding_sphere[3] }
+        GpuCharacter { vertices, indices, sections, radius: mesh.bounding_sphere[3], boxes: BoneBox::all(mesh) }
     }
 
     pub fn remove_character(&mut self, id: CharacterId) {
@@ -1378,6 +1382,8 @@ impl Renderer {
                 shadow_caster: instance.shadow_caster,
                 radius,
                 sphere: instance.light_sphere.into(),
+                world: instance.world,
+                palette: (palette_start, instance.palette.len() as u32),
             });
         }
         if !self.instances.is_empty()
@@ -1577,8 +1583,14 @@ impl Renderer {
         people.sort_by(|a, b| a.0.total_cmp(&b.0));
         let first_without = people.get(shadows::MAX_CASTERS).map(|person| person.0);
         people.truncate(shadows::MAX_CASTERS);
-        for (distance, caster, _) in &mut people {
+        for (distance, caster, parts) in &mut people {
             caster.opacity = shadows::opacity(*distance, first_without);
+            let bodies = parts.iter().filter(|part| part.shadow_caster).filter_map(|part| Some((part, self.characters.get(part.character)?.as_ref()?)));
+            caster.fit(bodies.flat_map(|(part, character)| {
+                let (first, bones) = (part.palette.0 as usize, part.palette.1 as usize);
+                let palette = self.palette_matrices.get(first..first + bones).unwrap_or_default();
+                character.boxes.iter().filter_map(move |bone| bone.placed(&part.world, palette))
+            }));
         }
         let groups: Vec<wgpu::BindGroup> = people
             .iter()

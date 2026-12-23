@@ -5,6 +5,8 @@ struct Caster {
     down: vec4<f32>,
     reach: vec4<f32>,
     tile: vec4<f32>,
+    // The lowest and highest corner to the right and up that the body takes up, as parts of the radius.
+    across: vec4<f32>,
 };
 
 // Positions are relative to the camera, like everywhere else: world coordinates are too large for f32.
@@ -39,7 +41,7 @@ fn vs_main(@builtin(vertex_index) index: u32, @builtin(instance_index) instance:
     let caster = shadows.casters[instance];
     var corners = CORNERS;
     let corner = corners[index];
-    let side = vec2<f32>(f32(corner & 1u), f32((corner >> 1u) & 1u)) * 2.0 - 1.0;
+    let side = mix(caster.across.xy, caster.across.zw, vec2<f32>(f32(corner & 1u), f32((corner >> 1u) & 1u)));
     let along = mix(caster.reach.w, caster.reach.y, f32(corner >> 2u));
     let position = caster.center.xyz + (caster.right.xyz * side.x + caster.up.xyz * side.y) * caster.center.w + caster.down.xyz * along;
     var out: Output;
@@ -56,10 +58,10 @@ fn fs_main(input: Output/* SAMPLE_INPUT */) -> @location(0) vec4<f32> {
     let seen = shadows.from_clip * vec4<f32>(at.x, -at.y, depth, 1.0);
     let from_center = seen.xyz / seen.w - caster.center.xyz;
     let along = dot(from_center, caster.down.xyz);
-    let across = vec2<f32>(dot(from_center, caster.right.xyz), -dot(from_center, caster.up.xyz)) / caster.center.w;
-    if (along < caster.reach.w || along > caster.reach.y || any(abs(across) > vec2<f32>(1.0))) {
+    let across = vec2<f32>(dot(from_center, caster.right.xyz), dot(from_center, caster.up.xyz)) / caster.center.w;
+    if (along < caster.reach.w || along > caster.reach.y || any(across < caster.across.xy) || any(across > caster.across.zw)) {
         return vec4<f32>(0.0);
     }
-    let outline = textureSampleLevel(outlines, outline_sampler, caster.tile.xy + (across * 0.5 + 0.5) * caster.tile.zw, 0.0).r;
+    let outline = textureSampleLevel(outlines, outline_sampler, caster.tile.xy + (across * vec2<f32>(0.5, -0.5) + 0.5) * caster.tile.zw, 0.0).r;
     return vec4<f32>(0.0, 0.0, 0.0, outline * caster.reach.z * (1.0 - smoothstep(caster.reach.x, caster.reach.y, along)));
 }
