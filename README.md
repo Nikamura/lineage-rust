@@ -130,6 +130,9 @@ cargo install wasm-bindgen-cli --version 0.2.128 --locked
 python3 scripts/web.py run            # builds the wasm and serves http://127.0.0.1:8080
 ```
 
+With rustup installed the script always builds with 1.95.0, whichever `cargo` comes first on the `PATH`. Without
+rustup it uses the `cargo` it finds, which needs the wasm target.
+
 Open `http://127.0.0.1:8080` in Chrome or Edge and pick your C4 client folder with the
 "open client folder" button. The files are read locally in the browser; nothing is uploaded.
 `/?mode=demo` opens the offline Giran preview; `/?mode=demo&crowd=300&varied=1` fills it with 300 equipped characters
@@ -252,6 +255,9 @@ ui/node_modules/.bin/tauri build                # package (.app/.dmg on macOS, N
 The bot needs only the `.dat` tables and icons from the client. Point it at a local client with
 `KILLER_CLIENT_DIR`, or at a bucket with `KILLER_CLIENT_URL`. Passwords are stored in the system
 keychain, or read from `KILLER_BOT_PASSWORD` when no keychain is available.
+
+Without `pnpm build` the bot still compiles, so the workspace builds and tests in a fresh checkout, but it
+shows a stand-in page. `tauri build` refuses to package it that way.
 
 ## Command line tools
 

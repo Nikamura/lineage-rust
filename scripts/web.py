@@ -12,15 +12,25 @@ from urllib.parse import unquote, urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
 CLIENT_URL = "/client"
+TOOLCHAIN = "1.95.0"
+
+
+def toolchain_path():
+    # cargo looks for rustc on the PATH, so both must come from here, whichever Rust is installed first
+    path = os.environ.get("PATH", os.defpath)
+    if not shutil.which("rustup"):
+        return path
+    subprocess.run(["rustup", "target", "add", "wasm32-unknown-unknown", "--toolchain", TOOLCHAIN], check=True)
+    cargo = subprocess.run(["rustup", "which", "--toolchain", TOOLCHAIN, "cargo"], check=True, capture_output=True, text=True).stdout.strip()
+    return os.pathsep.join([str(Path(cargo).parent), path])
 
 
 def build(check=False, profile="release"):
     generator = shutil.which("wasm-bindgen")
     if not generator:
         raise SystemExit("Instale wasm-bindgen-cli na versão de wasm-bindgen registrada no Cargo.lock.")
-    subprocess.run(["rustup", "target", "add", "wasm32-unknown-unknown", "--toolchain", "1.95.0"], check=True)
-    environment = dict(os.environ, CARGO_INCREMENTAL="0")
-    command = ["cargo", "+1.95.0", "build", "-j2", "--profile", profile, "-p", "killer-web", "--target", "wasm32-unknown-unknown"]
+    environment = dict(os.environ, CARGO_INCREMENTAL="0", PATH=toolchain_path())
+    command = [shutil.which("cargo", path=environment["PATH"]) or "cargo", "build", "-j2", "--profile", profile, "-p", "killer-web", "--target", "wasm32-unknown-unknown"]
     if check:
         command.extend(["--features", "platform-check"])
     subprocess.run(command, cwd=ROOT, env=environment, check=True)
