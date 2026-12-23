@@ -17,8 +17,11 @@ pub fn may_pass(status: u16) -> bool {
 
 /// After so many answers that are too short the file on the server must be shorter than the list says.
 const SHORT_ANSWERS: u32 = 5;
-/// After so many answers of a server in trouble, about 50 s, the file counts as broken like a missing one.
+/// After so many answers of a server in trouble, about 50 s, whoever waits for the file has to go on without it for now.
 const SERVER_ERRORS: u32 = 15;
+
+/// After so many it is worth telling the player.
+const REFUSALS: u32 = 3;
 
 /// The answers to one download that didn't bring it. A lost connection isn't one, however often it is tried.
 #[derive(Default)]
@@ -32,6 +35,11 @@ impl Answers {
     pub fn short(&mut self) -> bool {
         self.short += 1;
         self.short >= SHORT_ANSWERS
+    }
+
+    /// Whether the server has refused it more often than by a short hiccup.
+    pub fn refused(&self) -> bool {
+        self.errors >= REFUSALS
     }
 
     /// Whether to give up after another answer with a status that `may_pass`.
@@ -60,6 +68,11 @@ impl Trouble {
 
     pub fn gave_up(&mut self) {
         *self = Self { now: true, ever: true };
+    }
+
+    /// The file on the server is shorter than the list says. The next one may be fine.
+    pub fn cut_short(&mut self) {
+        self.ever = true;
     }
 
     /// Whether something is missing from what was read, although the server may have it.
@@ -178,6 +191,14 @@ mod tests {
         trouble.gave_up();
         assert!(trouble.lasts() && trouble.ever());
         trouble.answered();
+        assert!(!trouble.lasts() && trouble.ever());
+        let mut answers = Answers::default();
+        answers.failed();
+        assert!(!answers.refused(), "a hiccup");
+        for _ in 1..REFUSALS { answers.failed(); }
+        assert!(answers.refused());
+        let mut trouble = Trouble::default();
+        trouble.cut_short();
         assert!(!trouble.lasts() && trouble.ever());
     }
 

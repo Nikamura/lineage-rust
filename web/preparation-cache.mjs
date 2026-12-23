@@ -81,7 +81,7 @@ export class Preparation {
                 if (data.type==='status') this.report(data.text);
                 else if (data.type==='profile') this.profile(data);
                 else if (data.type==='prepared') {for (const path of data.paths || []) this.paths.add(path);finish(null,data);}
-                else if (data.type==='error') finish(new Error(data.text));
+                else if (data.type==='error') finish(Object.assign(new Error(data.text),{refused:Boolean(data.refused)}));
             };
             worker.onerror=event=>{event.preventDefault();finish(new Error(event.message || 'Preparation worker failed'));};
             worker.postMessage({files:this.files,settings,tile,trusted:this.trusted,module:this.module,neighbour,fresh});

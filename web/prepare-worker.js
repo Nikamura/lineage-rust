@@ -1,6 +1,11 @@
 import {cacheKey,digest,validMetadata,discardUnpublished} from './preparation-cache.mjs';
 import {config} from './config.mjs';
-const status=text=>postMessage({type:'status',text});
+let label='',refused=false;
+const REFUSED="The server can't send a game file right now. The game goes on once it does.";
+const status=text=>{label=text;if (!refused) postMessage({type:'status',text});};
+const refusal=on=>{refused=on;postMessage({type:'status',text:on?REFUSED:label});};
+// `refused` says that the same work may succeed later.
+const failed=async error=>postMessage({type:'error',text:String(error?.message || error),refused:loaded?(await loaded.catch(()=>null))?.files_refused() || false:false});
 const read=async(directory,name)=>(await directory.getFileHandle(name)).getFile();
 const version=new URL(import.meta.url).searchParams.get('v') || '';
 
@@ -17,6 +22,7 @@ function engine(bytes) {
     loaded??=(async()=>{
         const api=await import(`./pkg/killer_web.js?v=${version}`);
         const instance=await api.default({module_or_path:bytes ?? await wasmBytes()});
+        api.report_refusals(refusal);
         return {...api,memory:instance.memory};
     })();
     return loaded;
@@ -112,9 +118,9 @@ async function prepareNeighbour({files,settings,tile,module,neighbour:{seam,grou
 
 onmessage=({data})=>{
     if (data.neighbour) {
-        prepareNeighbour(data).then(result=>postMessage(result)).catch(error=>postMessage({type:'error',text:String(error?.message || error)}));
+        prepareNeighbour(data).then(result=>postMessage(result)).catch(failed);
         return;
     }
     const run=navigator.locks?navigator.locks.request('killer-world-preparation',()=>prepare(data,true)):prepare(data);
-    run.then(result=>postMessage(result)).catch(error=>postMessage({type:'error',text:String(error?.message || error)}));
+    run.then(result=>postMessage(result)).catch(failed);
 };

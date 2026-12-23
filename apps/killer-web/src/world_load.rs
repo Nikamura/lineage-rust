@@ -12,7 +12,7 @@ use killer_assets::scene::actor_lighting::LightMap;
 use killer_assets::scene::{Neighbours, Scene, build_scene_with, emitters, sky};
 use killer_assets::textures::{BankSource, TextureBank};
 use killer_assets::weather::Weather;
-use killer_platform::slices;
+use killer_platform::{lost_reads, slices};
 use killer_platform::time::Instant;
 use killer_render::renderer::Renderer;
 use std::path::Path;
@@ -125,7 +125,10 @@ async fn run(stage: Stage, order: Order) -> Result<World, String> {
     Ok(World { runtime, tables, weather, video, stats: stages })
 }
 
-/// Loads a world now, however long it takes.
+/// Loads a world now, however long it takes. It fails with `lost_reads::REFUSED` if the server refused some of its files.
 pub fn load_now(order: Order, renderer: &mut Renderer) -> Result<World, String> {
-    load(order).finish(renderer)
+    let lost = lost_reads::count();
+    let world = load(order).finish(renderer);
+    if lost_reads::count() != lost { return Err(lost_reads::REFUSED.into()); }
+    world
 }

@@ -256,5 +256,6 @@ fn every_player_and_npc_pawn_ignores_and_is_ignored_in_collision() {
             lineage_pawns += 1;
         }
     }
-    assert_eq!(lineage_pawns, 16 + 192 + 524 + 138 + 10);
+    // C4 has the first number, Interlude the second.
+    assert!([16 + 192 + 524 + 138 + 10, 957].contains(&lineage_pawns), "{lineage_pawns}");
 }

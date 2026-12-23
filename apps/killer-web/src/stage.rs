@@ -1,6 +1,7 @@
 //! Long work in slices that needs the renderer now and then. The renderer draws between the slices, so the work can't keep
 //! it: it hands over what it wants done and gets the result back.
 
+use killer_platform::lost_reads;
 use killer_platform::slices::{self, Work};
 use killer_platform::time::{Duration, Instant};
 use killer_render::renderer::Renderer;
@@ -26,16 +27,29 @@ impl Stage {
 pub struct Staged<T> {
     stage: Stage,
     work: Work<T>,
+    lost: bool,
 }
 
 impl<T> Staged<T> {
     pub fn new<W: Future<Output = T> + 'static>(work: impl FnOnce(Stage) -> W) -> Self {
         let stage = Stage::default();
-        Self { work: Box::pin(work(stage.clone())), stage }
+        Self { work: Box::pin(work(stage.clone())), stage, lost: false }
     }
 
     /// Goes on for about as long as `time`, or until the work has to wait for something.
     pub fn advance(&mut self, renderer: &mut Renderer, time: Duration) -> Poll<T> {
+        let lost = lost_reads::count();
+        let result = self.go_on(renderer, time);
+        self.lost |= lost_reads::count() != lost;
+        result
+    }
+
+    /// Whether the server refused something that the work needed. What comes of it then isn't whole.
+    pub fn lost(&self) -> bool {
+        self.lost
+    }
+
+    fn go_on(&mut self, renderer: &mut Renderer, time: Duration) -> Poll<T> {
         let started = Instant::now();
         loop {
             let left = time.saturating_sub(started.elapsed());
@@ -101,6 +115,21 @@ mod tests {
         let mut work = counting();
         assert!(work.advance(headless.renderer_mut(), Duration::ZERO).is_pending());
         assert_eq!(headless.renderer_mut().tiles().count(), 1);
+    }
+
+    #[test]
+    fn work_that_was_refused_a_file_says_so_but_not_because_of_reads_outside_of_it() {
+        let mut headless = Headless::new(32, 32).unwrap();
+        let mut work = Staged::new(async |stage: Stage| {
+            slices::pause().await;
+            stage.with(|_| lost_reads::note()).await;
+        });
+        lost_reads::note();
+        assert!(work.advance(headless.renderer_mut(), Duration::from_secs(60)).is_pending());
+        lost_reads::note();
+        assert!(!work.lost());
+        assert!(work.advance(headless.renderer_mut(), Duration::from_secs(60)).is_ready());
+        assert!(work.lost());
     }
 
     #[test]

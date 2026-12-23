@@ -1,6 +1,7 @@
 pub mod preferences;
 pub mod calendar;
 pub mod slices;
+pub mod lost_reads;
 
 pub use web_time as time;
 

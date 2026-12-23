@@ -10,7 +10,7 @@ use killer_assets::tiles::{LoadRequest, TileId, TileWindow};
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
-use killer_platform::time::Instant;
+use killer_platform::time::{Duration, Instant};
 use ue2_level::{BspTree, Level};
 
 /// One loaded level besides the main one, with what the app queries on the CPU.
@@ -31,7 +31,7 @@ pub struct LoadedNeighbour {
     pub scene: Scene,
     pub bank: TextureBank,
     pub collision: killer_assets::collision::resources::Resources,
-    pub elapsed: killer_platform::time::Duration,
+    pub elapsed: Duration,
 }
 
 pub struct Reseamed {
@@ -45,6 +45,7 @@ pub enum NeighbourResult {
     Reseamed(Reseamed),
 }
 
+#[derive(Clone, PartialEq, Eq)]
 pub enum Job {
     Load(TileId),
     Reseam(String),
@@ -59,11 +60,20 @@ pub struct NeighbourSet {
     pub running: Option<Job>,
     /// Tiles whose load failed: `AdjustTerrain` drops any request that names one.
     pub failed: std::collections::HashSet<TileId>,
+    /// Jobs whose files the server refused, and when to try again. A tile stays here until it is loaded.
+    pub postponed: Vec<(Instant, Job)>,
 }
+
+/// How long a job waits after the server refused its files.
+#[cfg(any(target_arch = "wasm32", test))]
+const POSTPONED: Duration = Duration::from_secs(10);
+/// How long after that a tile may take before nobody counts on it any more.
+#[cfg(any(target_arch = "wasm32", test))]
+const EXPECTED: Duration = Duration::from_secs(90);
 
 impl NeighbourSet {
     pub fn new(main: TileId, main_level: Arc<Level>) -> Self {
-        Self { window: TileWindow::new(main), main_level, tiles: HashMap::new(), jobs: std::collections::VecDeque::new(), running: None, failed: std::collections::HashSet::new() }
+        Self { window: TileWindow::new(main), main_level, tiles: HashMap::new(), jobs: std::collections::VecDeque::new(), running: None, failed: std::collections::HashSet::new(), postponed: Vec::new() }
     }
 
     pub fn is_loaded(&self, tile: TileId) -> bool {
@@ -98,7 +108,7 @@ impl NeighbourSet {
         for name in &purged {
             self.tiles.remove(name);
         }
-        if self.running.is_none() && self.jobs.is_empty() {
+        if self.running.is_none() && self.jobs.is_empty() && !self.resume(Instant::now()) {
             match self.window.pending() {
                 Some(request) => self.progress(request, position),
                 None => {
@@ -111,8 +121,47 @@ impl NeighbourSet {
         purged
     }
 
+    /// Queues the next ground that waits for its turn again.
+    fn resume(&mut self, now: Instant) -> bool {
+        let due = |(again, job): &(Instant, Job)| now >= *again && matches!(job, Job::Reseam(_));
+        while let Some(at) = self.postponed.iter().position(due) {
+            let (_, job) = self.postponed.remove(at);
+            if matches!(&job, Job::Reseam(name) if TileId::parse(name).is_some_and(|tile| self.is_loaded(tile))) {
+                self.jobs.push_back(job);
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Lets others have their turn before `job`, whose files the server refuses for now.
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub fn postpone(&mut self, job: Job) {
+        if let Job::Load(_) = job { self.window.cancel(); }
+        self.postponed.retain(|(_, other)| *other != job);
+        self.postponed.push((Instant::now() + POSTPONED, job));
+    }
+
+    fn postponed_until(&self, tile: TileId) -> Option<Instant> {
+        self.postponed.iter().find(|(_, job)| *job == Job::Load(tile)).map(|(again, _)| *again)
+    }
+
+    /// Whether a tile that was postponed is still to be loaded beside the others.
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub fn expects(&self, tile: TileId, now: Instant) -> bool {
+        self.postponed_until(tile).is_some_and(|again| self.running == Some(Job::Load(tile)) || now < again + EXPECTED)
+    }
+
+    /// Whether the window comes to this tile by itself when somebody stands there.
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub fn reaches(&self, tile: TileId) -> bool {
+        let here = TileId::of(self.window.cx, self.window.cy);
+        (tile.x - here.x).abs() <= 1 && (tile.y - here.y).abs() <= 1
+    }
+
     fn progress(&mut self, request: LoadRequest, position: Vec3) {
-        if request.tiles().iter().any(|tile| self.failed.contains(tile) || self.would_be_purged(*tile, position)) {
+        let now = Instant::now();
+        if request.tiles().iter().any(|tile| self.failed.contains(tile) || self.postponed_until(*tile).is_some_and(|again| now < again) || self.would_be_purged(*tile, position)) {
             self.window.cancel();
             return;
         }
@@ -144,6 +193,7 @@ impl NeighbourSet {
         for stitched in self.stitched_to(tile) {
             self.jobs.push_back(Job::Reseam(stitched.name()));
         }
+        self.postponed.retain(|(_, job)| *job != Job::Load(tile));
         self.tiles.insert(loaded.name.clone(), loaded);
         removed
     }
@@ -320,6 +370,44 @@ mod tests {
         assert_eq!(set.window.cx, cx - 8192.0);
         assert_eq!(set.window.sx, 1);
         assert!(set.window.pending().is_none());
+    }
+
+    #[test]
+    fn a_refused_tile_lets_others_go_first_and_is_asked_for_again() {
+        let main = TileId { x: 22, y: 22 };
+        let (west, north) = (TileId { x: 21, y: 22 }, TileId { x: 22, y: 21 });
+        let mut set = NeighbourSet::new(main, empty_level());
+        let [cx, cy] = main.center();
+        let at_west = Vec3::new(cx - 9000.0, cy, 0.0);
+        set.follow(at_west);
+        assert!(set.jobs.pop_front() == Some(Job::Load(west)));
+        set.postpone(Job::Load(west));
+        set.follow(at_west);
+        assert!(set.jobs.is_empty() && set.failed.is_empty(), "not again at once, but not given up either");
+        assert!(set.expects(west, Instant::now()) && !set.expects(north, Instant::now()));
+        assert!(set.reaches(west) && !set.reaches(TileId { x: 20, y: 22 }));
+        set.follow(Vec3::new(cx, cy - 9000.0, 0.0));
+        assert!(set.jobs.pop_front() == Some(Job::Load(north)));
+        set.window.cancel();
+        set.postponed[0].0 = Instant::now();
+        set.follow(at_west);
+        assert!(set.jobs.pop_front() == Some(Job::Load(west)));
+        set.attach(tile("21_22"), at_west);
+        assert!(set.postponed.is_empty());
+    }
+
+    #[test]
+    fn refused_ground_is_asked_for_again_unless_its_tile_is_gone() {
+        let main = TileId { x: 22, y: 22 };
+        let mut set = NeighbourSet::new(main, empty_level());
+        let [cx, cy] = main.center();
+        for name in ["21_22", "22_22"] { set.postpone(Job::Reseam(name.into())); }
+        set.follow(Vec3::new(cx, cy, 0.0));
+        assert!(set.jobs.is_empty());
+        set.postponed.iter_mut().for_each(|(again, _)| *again = Instant::now());
+        set.follow(Vec3::new(cx, cy, 0.0));
+        assert!(set.jobs == [Job::Reseam("22_22".into())]);
+        assert!(set.postponed.is_empty());
     }
 
     #[test]

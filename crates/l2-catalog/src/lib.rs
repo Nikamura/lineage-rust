@@ -686,6 +686,7 @@ impl Catalog {
                 None => self.files.get(name),
             };
             if self.lost.get(name).is_some_and(|&again| Instant::now() < again) {
+                killer_platform::lost_reads::note();
                 return None;
             }
             self.lost.remove(name);
@@ -922,11 +923,14 @@ mod tests {
         assert!(catalog.package("alpha").is_none());
         OFFLINE.set(false);
         assert!(!catalog.packages.contains_key("alpha"));
+        let lost = killer_platform::lost_reads::count();
         assert!(catalog.package("alpha").is_none(), "not on every look: each read stops the picture");
+        assert_eq!(killer_platform::lost_reads::count(), lost + 1, "whoever builds something hears of it");
         catalog.lost.insert("alpha".into(), Instant::now());
         assert!(catalog.package("alpha").is_some());
         assert!(catalog.package("broken").is_none());
         assert!(catalog.package("absent").is_none());
+        assert_eq!(killer_platform::lost_reads::count(), lost + 1, "no other try would bring these");
         assert!(matches!((catalog.packages.get("broken"), catalog.packages.get("absent")), (Some(None), Some(None))));
         fs::remove_dir_all(root).unwrap();
     }

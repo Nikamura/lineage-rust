@@ -28,7 +28,7 @@ export class TileBuilder {
             for (const path of paths) main.paths.add(path);
             this.idle(()=>this.client.tile_prepared(id,scene,trace));
         } catch (error) {
-            if (this.current===mine) this.idle(()=>this.client.tile_failed(id,String(error?.message || error)));
+            if (this.current===mine) this.idle(()=>this.client.tile_failed(id,String(error?.message || error),Boolean(error?.refused)));
         }
     }
 
