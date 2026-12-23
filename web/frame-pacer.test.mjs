@@ -18,7 +18,7 @@ test('every frame of the screen is drawn without a limit',()=>{
 });
 
 test('a limit holds on any screen',()=>{
-    for (const screen of [59.94,60,60.5,75,90,120,144,165,240]) for (const limit of [30,60]) {
+    for (const screen of [59.94,60,60.5,75,90,120,144,165,200,240,360]) for (const limit of [30,60]) {
         const pacer=new FramePacer();
         pacer.limit=limit;
         const times=drawn(pacer,screen);

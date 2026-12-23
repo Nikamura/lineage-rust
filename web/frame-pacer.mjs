@@ -18,7 +18,7 @@ export class FramePacer {
         this.#next=Math.min(this.#next,time+interval);
         if (time+EARLY_MS<this.#next) return false;
         // Counting on from when the frame was wanted keeps the average right on a screen of 144 Hz. After a pause one frame may follow early, no more.
-        this.#next=Math.max(time,Math.min(this.#next,time)+interval);
+        this.#next=Math.max(time,this.#next+interval);
         return true;
     }
 }
