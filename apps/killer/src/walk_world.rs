@@ -81,15 +81,18 @@ pub fn camera_hit(client: &mut Client, resources: &mut Resources, views: &[View]
     }))
 }
 
-/// The first solid thing between two places, and whether it is a ship.
-pub fn floor_between(client: &mut Client, resources: &mut Resources, views: &[View], spawned: &[Spawned], from: Vec3, to: Vec3) -> Option<crate::ferries::Floor> {
+/// The first solid thing between two places, and whether it is a ship. Fails when nobody can tell, also because the map is not there yet.
+pub fn floor_between(client: &mut Client, resources: &mut Resources, views: &[View], spawned: &[Spawned], from: Vec3, to: Vec3) -> Result<Option<crate::ferries::Floor>, String> {
     let query = TraceQuery { start: from, end: to, extent: Vec3::ONE, flags: WORLD_FLAGS };
-    trace_spawned(client, resources, views, query, &[], spawned).ok().flatten()
-        .map(|selection| crate::ferries::Floor { z: selection.hit.position.z - 1.0, vehicle: selection.vehicle })
+    if let Some(selection) = trace_spawned(client, resources, views, query, &[], spawned)? {
+        return Ok(Some(crate::ferries::Floor { z: selection.hit.position.z - 1.0, vehicle: selection.vehicle }));
+    }
+    let tile = killer_assets::tiles::tile_name(from.x, from.y);
+    if views.iter().any(|view| view.name == tile) { Ok(None) } else { Err(format!("{tile} não carregado")) }
 }
 
 /// The ships whose deck is there to stand on.
-fn decks(views: &[View], spawned: &[Spawned]) -> std::collections::HashSet<i32> {
+pub fn decks(views: &[View], spawned: &[Spawned]) -> std::collections::HashSet<i32> {
     spawned.iter().filter(|piece| {
         let [x, y, _] = piece.placement.location;
         let tile = killer_assets::tiles::tile_name(x, y);
@@ -230,11 +233,9 @@ impl WalkPhysics {
         self.state.forget(object_id);
     }
 
-    pub fn floor(&mut self, views: &[View], spawned: &[Spawned], from: Vec3, to: Vec3) -> Option<crate::ferries::Floor> {
-        if self.disabled {
-            return None;
-        }
-        floor_between(self.client.as_mut()?, &mut self.resources, views, spawned, from, to)
+    pub fn floor(&mut self, views: &[View], spawned: &[Spawned], from: Vec3, to: Vec3) -> Result<Option<crate::ferries::Floor>, String> {
+        let Some(client) = self.client.as_mut().filter(|_| !self.disabled) else { return Err("sem física".into()) };
+        floor_between(client, &mut self.resources, views, spawned, from, to)
     }
 
     pub fn foot_volumes(&self) -> &std::collections::HashMap<i32, FootVolume> {
@@ -638,7 +639,7 @@ pub fn walk_entities(client: &mut Client, resources: &mut Resources, state: &mut
         if mine && world.vehicles.get(&vehicle_id).is_none_or(|vehicle| vehicle.dest.is_none()) {
             continue;
         }
-        let deck = floor_between(sweep.client, sweep.resources, views, spawned, from, from - Vec3::Z * (height + DECK_BELOW));
+        let deck = floor_between(sweep.client, sweep.resources, views, spawned, from, from - Vec3::Z * (height + DECK_BELOW)).ok().flatten();
         if deck.is_some_and(|floor| floor.vehicle == Some(vehicle_id)) {
             continue;
         }

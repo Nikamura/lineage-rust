@@ -1,7 +1,7 @@
 use std::collections::{HashMap, VecDeque};
-use killer_platform::time::Instant;
 
 use glam::Vec3;
+use killer_platform::time::Instant;
 use l2_net::game::{
     AcquireSkillInfo, AcquireSkillList, AskJoinAlliance, AskJoinParty, AskJoinPledge, BuyListSeed, DoorStatusUpdate,
     Earthquake, Friend, FriendRecvMsg, HennaEquipList, HennaInfo, HennaItemInfo, Hit, InventoryItem, ManagePledgePower,
@@ -272,6 +272,8 @@ pub struct Vehicle {
     pub move_speed: i32,
     pub rotation_speed: i32,
     pub state: i32,
+    /// The course is sailed up to here.
+    pub sailed: Instant,
 }
 
 impl Vehicle {
@@ -283,6 +285,7 @@ impl Vehicle {
             move_speed: 0,
             rotation_speed: 0,
             state: 0,
+            sailed: Instant::now(),
         }
     }
 
@@ -290,6 +293,12 @@ impl Vehicle {
         self.move_speed = departure.move_speed;
         self.rotation_speed = departure.rotation_speed;
         self.dest = Some(Vec3::new(departure.to_x as f32, departure.to_y as f32, departure.to_z as f32));
+    }
+
+    /// Catches up with the clock, however long the last picture took.
+    pub fn sail_until(&mut self, now: Instant) {
+        self.sail(now.saturating_duration_since(self.sailed).as_secs_f32());
+        self.sailed = self.sailed.max(now);
     }
 
     /// Straight on to the destination, like the server's boat, while the ship comes about at its own pace.

@@ -3691,7 +3691,7 @@ impl App {
             }
         }
         let on_deck = self.world.me.as_ref().map(|me| me.position);
-        self.world.tick_vehicles(pace::engine_delta(elapsed));
+        self.world.tick_vehicles(now);
         if let (Some(from), Some(me), Some(view)) = (on_deck, &self.world.me, &mut self.world_view) {
             view.camera.carry(from, me.position);
         }
@@ -3715,7 +3715,7 @@ impl App {
             self.music_zone = self.walk.music_zone(&views, origin);
             let calls = self.walk.take_calls();
             self.apply_controller_calls(calls);
-            for command in self.ferries.step(&mut self.world, dt, |from, to| self.walk.floor(&views, &spawned, from, to)) {
+            for command in self.ferries.step(&mut self.world, dt, &crate::walk_world::decks(&views, &spawned), |from, to| self.walk.floor(&views, &spawned, from, to)) {
                 self.send(command);
             }
             self.cache.set_foot_volumes(self.walk.foot_volumes());
@@ -3744,7 +3744,7 @@ impl App {
         if self.validate.poll(dt, walking)
             && let Some(me) = &self.world.me
         {
-            self.send(crate::ferries::validate_command(&self.world, me.position, me.heading));
+            self.send(crate::ferries::validate_command(&self.world, coords(me.position), me.heading));
         }
         if let Some(view) = self.world_view.as_mut() {
             if view.use_free {
@@ -6858,7 +6858,7 @@ mod tests {
             NetCommand::CannotMoveAnymore { position: [10, -21, 30], heading: 1234 },
             NetCommand::Validate { position: [10, -21, 30], heading: 1234 },
         ]);
-        world.vehicles.insert(50, killer_world::state::Vehicle { position: Vec3::new(1000.0, 0.0, 0.0), heading: 0.0, dest: None, move_speed: 0, rotation_speed: 0, state: 0 });
+        world.vehicles.insert(50, killer_world::state::Vehicle { position: Vec3::new(1000.0, 0.0, 0.0), heading: 0.0, dest: None, move_speed: 0, rotation_speed: 0, state: 0, sailed: Instant::now() });
         world.me.as_mut().unwrap().vehicle = Some(50);
         let ship = Vec3::new(1000.0, 100.0, 10.0);
         let calls = [

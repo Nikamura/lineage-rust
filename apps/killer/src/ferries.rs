@@ -15,7 +15,7 @@ use killer_render::renderer::Renderer;
 use killer_world::movement::planar_distance;
 use killer_world::state::Vehicle;
 use killer_world::{NetCommand, World};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use ue2_level::Placement;
 
 /// `LineageVehicle.PassengerShip`: the hull is all that is solid of it.
@@ -25,6 +25,8 @@ const MAST: &str = "L2_ship_L01_S.L2_ship_L01_mast";
 const KEY_BASE: u64 = 1 << 40;
 /// The server lets nobody board from further away.
 const BOARDING_DISTANCE: f32 = 1000.0;
+/// The server's map has water where a ship lies, so its answer may end the walk on the pier. For this long it is not taken for the last word.
+const ANSWERED: f32 = 2.0;
 /// Between two requests to board or to leave, in seconds.
 const ASK_AGAIN: f32 = 1.0;
 /// Whoever gets nowhere for this long will not reach the deck, and must not sail along beside it.
@@ -114,12 +116,20 @@ struct Boarding {
     wait: f32,
     vehicle: Option<i32>,
     onward: Option<Vec3>,
-    /// The walk ends on the ship, so the pier under my feet is no reason to leave it.
-    bound_aboard: bool,
+    /// From the shore towards a deck. For the server this is an ordinary walk until I stand on the ship.
+    embark: Option<Embark>,
     /// Where I was when I last got on with the walk, and how long ago.
     progress: (Vec3, f32),
     /// How long there has been nothing to stand on.
     adrift: f32,
+}
+
+#[derive(Clone, Copy)]
+struct Embark {
+    vehicle_id: i32,
+    to: Vec3,
+    /// How long the server's answer may still cut the walk short.
+    left: f32,
 }
 
 #[derive(Default)]
@@ -207,16 +217,16 @@ impl Ferries {
     }
 
     /// What the server is told instead of a move when a ship is involved. `keys`: a held direction, whose target only says where to.
-    pub fn move_command(&mut self, world: &World, command: NetCommand, keys: bool, mut floor: impl FnMut(Vec3, Vec3) -> Option<Floor>) -> NetCommand {
+    pub fn move_command(&mut self, world: &World, command: NetCommand, keys: bool, mut floor: impl FnMut(Vec3, Vec3) -> Result<Option<Floor>, String>) -> NetCommand {
         let NetCommand::MoveTo { target, origin } = command else { return command };
         self.boarding.onward = None;
-        self.boarding.bound_aboard = false;
+        self.boarding.embark = None;
         if !self.concerns(world) {
             return command;
         }
         let Some(me) = &world.me else { return command };
         let to = Vec3::from(target.map(|v| v as f32));
-        let mut below = |at: Vec3| floor(at + Vec3::Z * FLOOR_ABOVE, at - Vec3::Z * FLOOR_BELOW);
+        let mut below = |at: Vec3| floor(at + Vec3::Z * FLOOR_ABOVE, at - Vec3::Z * FLOOR_BELOW).ok().flatten();
         let stop = target == origin;
         let end = if stop { None } else if keys {
             let ahead = (to - me.position).with_z(0.0).normalize_or_zero();
@@ -226,10 +236,12 @@ impl Ferries {
             below(to)
         };
         let deck = end.and_then(|floor| floor.vehicle);
-        self.boarding.bound_aboard = deck.is_some();
-        // whoever is ashore boards with the first step towards the deck
-        let near = |id: &i32| world.vehicles.get(id).is_some_and(|vehicle| vehicle.dest.is_none() && vehicle.position.distance(me.position) < BOARDING_DISTANCE);
-        let Some(vehicle_id) = me.vehicle.or(deck.filter(near)) else { return command };
+        let Some(vehicle_id) = me.vehicle else {
+            // A move aboard would board at once, from wherever I am. So I only board once I stand on the deck.
+            self.boarding.embark = deck.filter(|id| world.vehicles.get(id).is_some_and(|vehicle| vehicle.dest.is_none()))
+                .map(|vehicle_id| Embark { vehicle_id, to, left: ANSWERED });
+            return command;
+        };
         let Some(vehicle) = world.vehicles.get(&vehicle_id) else { return command };
         if stop {
             // The server takes the end of a walk for the place where somebody stands, so it must be told the real one.
@@ -239,8 +251,9 @@ impl Ferries {
         NetCommand::MoveToInVehicle { vehicle_id, local_target: coords(vehicle.local(to.with_z(height))), local_origin: coords(vehicle.local(me.position)) }
     }
 
-    /// Asks to board when I stand on a deck and to leave when I stand on something else. `floor` looks between two places.
-    pub fn step(&mut self, world: &mut World, dt: f32, mut floor: impl FnMut(Vec3, Vec3) -> Option<Floor>) -> Vec<NetCommand> {
+    /// Asks to board when I stand on a deck and to leave when I stand on something else. `decks` are those that are there
+    /// to stand on, and `floor` looks between two places.
+    pub fn step(&mut self, world: &mut World, dt: f32, decks: &HashSet<i32>, mut floor: impl FnMut(Vec3, Vec3) -> Result<Option<Floor>, String>) -> Vec<NetCommand> {
         let mut commands = Vec::new();
         self.boarding.wait = (self.boarding.wait - dt).max(0.0);
         let Some((position, vehicle, dest)) = world.me.as_ref().map(|me| (me.position, me.vehicle, me.dest)) else {
@@ -253,8 +266,9 @@ impl Ferries {
             // the answer ended the walk, or never heard of its end
             if let Some(onward) = self.boarding.onward.take().filter(|onward| planar_distance(*onward, position) < BOARDING_DISTANCE * 3.0) {
                 match vehicle.and_then(|id| world.vehicles.get(&id).map(|vehicle| (id, *vehicle))) {
-                    Some((vehicle_id, vehicle)) if dest.is_some() => commands.push(NetCommand::MoveToInVehicle {
-                        vehicle_id, local_target: coords(vehicle.local(onward)), local_origin: coords(vehicle.local(position)) }),
+                    // the ship may have carried the end of the walk along since
+                    Some((vehicle_id, vehicle)) if let Some(dest) = dest => commands.push(NetCommand::MoveToInVehicle {
+                        vehicle_id, local_target: coords(vehicle.local(dest)), local_origin: coords(vehicle.local(position)) }),
                     None => {
                         world.walk_ahead(onward);
                         commands.push(NetCommand::MoveTo { target: coords(onward), origin: coords(position) });
@@ -263,6 +277,8 @@ impl Ferries {
                 }
             }
         }
+        self.keep_embarking(world, dt, &mut commands);
+        let dest = world.me.as_ref().and_then(|me| me.dest);
         let (since, still) = &mut self.boarding.progress;
         if planar_distance(*since, position) > 1.0 {
             (*since, *still) = (position, 0.0);
@@ -270,21 +286,24 @@ impl Ferries {
             *still += dt;
         }
         let stuck = *still >= STUCK;
-        let arriving = self.boarding.bound_aboard && dest.is_some() && !stuck;
         if self.boarding.wait > 0.0 || !self.concerns(world) {
             return commands;
         }
         let Some(me) = &world.me else { return commands };
-        let floor = floor(position, position - Vec3::Z * (me.collision_height + STANDING));
+        if me.vehicle.is_some_and(|id| !decks.contains(&id)) {
+            // not loaded, so there is no telling what I stand on
+            self.boarding.adrift = 0.0;
+            return commands;
+        }
+        let Ok(floor) = floor(position, position - Vec3::Z * (me.collision_height + STANDING)) else { return commands };
         self.boarding.adrift = if floor.is_some() { 0.0 } else { self.boarding.adrift + dt };
         if floor.is_none() && self.boarding.adrift < ADRIFT {
             return commands;
         }
         let at_rest = |id: i32| world.vehicles.get(&id).filter(|vehicle| vehicle.dest.is_none());
-        let arriving = arriving && floor.is_some();
         let command = match (me.vehicle, floor.and_then(|floor| floor.vehicle)) {
             (None, Some(id)) => at_rest(id).map(|vehicle| NetCommand::GetOnVehicle { vehicle_id: id, position: coords(vehicle.local(position)) }),
-            (Some(id), under) if under != Some(id) && !arriving =>
+            (Some(id), under) if under != Some(id) =>
                 at_rest(id).map(|_| NetCommand::GetOffVehicle { vehicle_id: id, position: coords(position) }),
             _ => None,
         };
@@ -295,14 +314,37 @@ impl Ferries {
         }
         commands
     }
+
+    /// Walks on to the deck where the server's answer ends at the edge of the pier, and stops ashore when the ship leaves first.
+    fn keep_embarking(&mut self, world: &mut World, dt: f32, commands: &mut Vec<NetCommand>) {
+        let Some(embark) = &mut self.boarding.embark else { return };
+        let Some(me) = world.me.as_mut().filter(|me| me.vehicle.is_none() && !me.dead && !me.sitting) else {
+            self.boarding.embark = None;
+            return;
+        };
+        if world.vehicles.get(&embark.vehicle_id).is_none_or(|vehicle| vehicle.dest.is_some()) {
+            self.boarding.embark = None;
+            if me.dest.is_some() {
+                killer_world::movement::stop(me);
+                commands.push(NetCommand::MoveTo { target: coords(me.position), origin: coords(me.position) });
+            }
+            return;
+        }
+        embark.left -= dt;
+        let to = embark.to;
+        let cut_short = me.follow.is_none() && me.dest.is_none_or(|dest| planar_distance(dest, to) > 1.0) && planar_distance(me.position, to) > 1.0;
+        if cut_short && embark.left > 0.0 {
+            me.dest = Some(to);
+        }
+    }
 }
 
-/// The place reported to the server: aboard, it is the one on the ship.
-pub fn validate_command(world: &World, position: Vec3, heading: i32) -> NetCommand {
-    let ship = world.me.as_ref().and_then(|me| me.vehicle).and_then(|id| world.vehicles.get(&id).map(|vehicle| (id, vehicle)));
-    match ship {
-        Some((vehicle_id, vehicle)) => NetCommand::ValidateInVehicle { vehicle_id, position: vehicle.local(position).to_array().map(|v| v as i32), heading },
-        None => NetCommand::Validate { position: position.to_array().map(|v| v as i32), heading },
+/// The place reported to the server: aboard, it is the one on the ship, and otherwise `ashore`.
+pub fn validate_command(world: &World, ashore: [i32; 3], heading: i32) -> NetCommand {
+    let me = world.me.as_ref();
+    match me.and_then(|me| Some((me, me.vehicle?))).and_then(|(me, id)| Some((id, world.vehicles.get(&id)?.local(me.position)))) {
+        Some((vehicle_id, place)) => NetCommand::ValidateInVehicle { vehicle_id, position: coords(place), heading },
+        None => NetCommand::Validate { position: ashore, heading },
     }
 }
 
@@ -337,8 +379,12 @@ mod tests {
         world
     }
 
-    fn on(vehicle: Option<i32>) -> impl FnMut(Vec3, Vec3) -> Option<Floor> {
-        move |from, _| Some(Floor { z: from.z - 100.0, vehicle })
+    fn on(vehicle: Option<i32>) -> impl FnMut(Vec3, Vec3) -> Result<Option<Floor>, String> {
+        move |from, _| Ok(Some(Floor { z: from.z - 100.0, vehicle }))
+    }
+
+    fn loaded() -> HashSet<i32> {
+        HashSet::from([ID])
     }
 
     fn move_to(world: &World, to: Vec3) -> NetCommand {
@@ -346,19 +392,17 @@ mod tests {
     }
 
     #[test]
-    fn a_step_towards_the_deck_boards_and_every_other_move_ashore_stays_as_it_was() {
+    fn every_move_ashore_stays_as_it_was() {
         let dock = Vec3::new(-96622.0, 261160.0, -3623.0);
         let mut world = world_at(dock);
         let mut ferries = Ferries::default();
-        let ship = world.vehicles[&ID];
-        let command = move_to(&world, ship.position);
+        let command = move_to(&world, world.vehicles[&ID].position);
         assert_eq!(ferries.move_command(&world, command.clone(), false, on(None)), command);
-        assert_eq!(ferries.move_command(&world, command.clone(), false, |_, _| None), command);
-        let NetCommand::MoveToInVehicle { vehicle_id: ID, local_target, local_origin } = ferries.move_command(&world, command.clone(), false, on(Some(ID))) else { panic!() };
-        assert_eq!(&local_target[..2], [0, 0]);
-        assert_eq!(local_origin, coords(ship.local(dock)));
-        // held keys point far past the deck
-        assert!(matches!(ferries.move_command(&world, move_to(&world, dock + Vec3::Y * 5000.0), true, on(Some(ID))), NetCommand::MoveToInVehicle { .. }));
+        assert_eq!(ferries.move_command(&world, command.clone(), false, |_, _| Ok(None)), command);
+        // a move aboard would board from here, so the deck and held keys towards it are an ordinary walk too
+        assert_eq!(ferries.move_command(&world, command.clone(), false, on(Some(ID))), command);
+        let keys = move_to(&world, dock + Vec3::Y * 5000.0);
+        assert_eq!(ferries.move_command(&world, keys.clone(), true, on(Some(ID))), keys);
         // not from afar, not once it sails, and nothing looks for a floor without a ship
         world.me.as_mut().unwrap().position.y -= 2000.0;
         assert_eq!(ferries.move_command(&world, command.clone(), false, |_, _| panic!()), command);
@@ -367,7 +411,7 @@ mod tests {
         assert_eq!(ferries.move_command(&world, command.clone(), false, |_, _| panic!()), command);
         world.vehicles.clear();
         assert_eq!(ferries.move_command(&world, command.clone(), false, |_, _| panic!()), command);
-        assert!(ferries.step(&mut world, 0.1, |_, _| panic!()).is_empty());
+        assert!(ferries.step(&mut world, 0.1, &loaded(), |_, _| panic!()).is_empty());
     }
 
     #[test]
@@ -384,9 +428,9 @@ mod tests {
         let heading = world.me.as_ref().unwrap().heading;
         let stop = move_to(&world, place);
         assert_eq!(ferries.move_command(&world, stop, true, on(None)), NetCommand::CannotMoveAnymoreInVehicle { vehicle_id: ID, position: [10, -200, 0], heading });
-        assert!(matches!(validate_command(&world, place, 7), NetCommand::ValidateInVehicle { vehicle_id: ID, heading: 7, .. }));
+        assert!(matches!(validate_command(&world, [0; 3], 7), NetCommand::ValidateInVehicle { vehicle_id: ID, heading: 7, .. }));
         world.me.as_mut().unwrap().vehicle = None;
-        assert_eq!(validate_command(&world, Vec3::new(1.9, 2.0, -3.9), 7), NetCommand::Validate { position: [1, 2, -3], heading: 7 });
+        assert_eq!(validate_command(&world, [1, 2, -3], 7), NetCommand::Validate { position: [1, 2, -3], heading: 7 });
     }
 
     #[test]
@@ -394,23 +438,81 @@ mod tests {
         let mut world = world_at(Vec3::from(DOCK.map(|v| v as f32)));
         let mut ferries = Ferries::default();
         let place = world.me.as_ref().unwrap().position;
-        assert!(ferries.step(&mut world, 0.1, on(None)).is_empty());
-        assert_eq!(ferries.step(&mut world, 0.1, on(Some(ID))), [NetCommand::GetOnVehicle { vehicle_id: ID, position: [0; 3] }]);
-        assert!(ferries.step(&mut world, 0.1, on(Some(ID))).is_empty(), "one question at a time");
-        assert_eq!(ferries.step(&mut world, ASK_AGAIN, on(Some(ID))).len(), 1);
+        assert!(ferries.step(&mut world, 0.1, &loaded(), on(None)).is_empty());
+        assert_eq!(ferries.step(&mut world, 0.1, &loaded(), on(Some(ID))), [NetCommand::GetOnVehicle { vehicle_id: ID, position: [0; 3] }]);
+        assert!(ferries.step(&mut world, 0.1, &loaded(), on(Some(ID))).is_empty(), "one question at a time");
+        assert_eq!(ferries.step(&mut world, ASK_AGAIN, &loaded(), on(Some(ID))).len(), 1);
         world.apply_world(&WorldEvent::GetOnVehicle(VehicleBoarding { object_id: 1, vehicle_id: ID, x: 0, y: 0, z: 0 }));
-        assert!(ferries.step(&mut world, 0.1, on(Some(ID))).is_empty());
+        assert!(ferries.step(&mut world, 0.1, &loaded(), on(Some(ID))).is_empty());
         // on the way ashore the walk goes on after the answer
         let onward = place + Vec3::Y * -300.0;
         world.me.as_mut().unwrap().dest = Some(onward);
-        assert_eq!(ferries.step(&mut world, 0.1, on(None)), [NetCommand::GetOffVehicle { vehicle_id: ID, position: DOCK }]);
+        assert_eq!(ferries.step(&mut world, 0.1, &loaded(), on(None)), [NetCommand::GetOffVehicle { vehicle_id: ID, position: DOCK }]);
         world.apply_world(&WorldEvent::GetOffVehicle(VehicleBoarding { object_id: 1, vehicle_id: ID, x: DOCK[0], y: DOCK[1], z: DOCK[2] }));
-        assert_eq!(ferries.step(&mut world, 0.1, on(None)), [move_to(&world, onward)]);
+        assert_eq!(ferries.step(&mut world, 0.1, &loaded(), on(None)), [move_to(&world, onward)]);
         assert_eq!(world.me.as_ref().unwrap().dest, Some(onward));
         // under way there is no way off
         world.me.as_mut().unwrap().vehicle = Some(ID);
         world.apply_world(&departure([-121385, 261660]));
-        assert!(ferries.step(&mut world, 5.0, on(None)).is_empty());
+        assert!(ferries.step(&mut world, 5.0, &loaded(), on(None)).is_empty());
+    }
+
+    /// The server ends the walk at the edge of the pier, where its own map does.
+    #[test]
+    fn a_walk_to_the_deck_boards_only_on_it_and_then_goes_on() {
+        let pier = Vec3::new(-96762.0, 261340.0, -3620.0);
+        let mut world = world_at(pier);
+        let mut ferries = Ferries::default();
+        let to = Vec3::new(-96762.0, 261660.0, -3633.0);
+        let command = move_to(&world, to);
+        assert_eq!(ferries.move_command(&world, command.clone(), false, on(Some(ID))), command);
+        world.walk_ahead(to);
+        for answer in [None, Some(pier + Vec3::Y * 40.0)] {
+            world.me.as_mut().unwrap().dest = answer;
+            assert!(ferries.step(&mut world, 0.1, &loaded(), on(None)).is_empty());
+            assert_eq!(world.me.as_ref().unwrap().dest, Some(to));
+            assert_eq!(world.me.as_ref().unwrap().vehicle, None);
+        }
+        world.me.as_mut().unwrap().position.y += 100.0;
+        let commands = ferries.step(&mut world, 0.1, &loaded(), on(Some(ID)));
+        let [NetCommand::GetOnVehicle { vehicle_id: ID, position: [x, y, z] }] = commands[..] else { panic!("{commands:?}") };
+        world.apply_world(&WorldEvent::GetOnVehicle(VehicleBoarding { object_id: 1, vehicle_id: ID, x, y, z }));
+        let commands = ferries.step(&mut world, 0.1, &loaded(), on(Some(ID)));
+        assert_eq!(commands, [NetCommand::MoveToInVehicle { vehicle_id: ID, local_target: coords(world.vehicles[&ID].local(to)), local_origin: [x, y, z] }]);
+        assert!(ferries.step(&mut world, 0.1, &loaded(), on(Some(ID))).is_empty());
+    }
+
+    #[test]
+    fn whoever_is_still_on_the_way_when_the_ship_leaves_stays_ashore() {
+        let pier = Vec3::new(-96762.0, 261340.0, -3620.0);
+        let mut world = world_at(pier);
+        let mut ferries = Ferries::default();
+        let to = Vec3::new(-96762.0, 261660.0, -3633.0);
+        let command = move_to(&world, to);
+        ferries.move_command(&world, command, false, on(Some(ID)));
+        world.walk_ahead(to);
+        assert!(ferries.step(&mut world, 0.1, &loaded(), on(None)).is_empty());
+        world.apply_world(&departure([-121385, 261660]));
+        assert_eq!(ferries.step(&mut world, 0.1, &loaded(), on(None)), [NetCommand::MoveTo { target: coords(pier), origin: coords(pier) }]);
+        let me = world.me.as_ref().unwrap();
+        assert_eq!((me.dest, me.vehicle), (None, None));
+        assert!(ferries.step(&mut world, 0.1, &loaded(), on(None)).is_empty());
+    }
+
+    #[test]
+    fn nobody_leaves_a_ship_whose_deck_is_not_there_to_look_at() {
+        let mut world = world_at(Vec3::from(DOCK.map(|v| v as f32)));
+        let mut ferries = Ferries::default();
+        world.apply_world(&WorldEvent::GetOnVehicle(VehicleBoarding { object_id: 1, vehicle_id: ID, x: 0, y: 0, z: 0 }));
+        for _ in 0..20 {
+            assert!(ferries.step(&mut world, 0.1, &HashSet::new(), |_, _| Ok(None)).is_empty(), "the ship is not loaded");
+        }
+        for _ in 0..20 {
+            assert!(ferries.step(&mut world, 0.1, &loaded(), |_, _| Err("no trace".into())).is_empty(), "the look failed");
+        }
+        // with both there, this is the water
+        let left: Vec<_> = (0..10).flat_map(|_| ferries.step(&mut world, 0.1, &loaded(), |_, _| Ok(None))).collect();
+        assert!(matches!(left[..], [NetCommand::GetOffVehicle { vehicle_id: ID, .. }]), "{left:?}");
     }
 
     /// The real pier, deck and sea. Boards with a click, sails, turns, walks about on the deck and goes ashore again.
@@ -428,7 +530,7 @@ mod tests {
         let built = build(&mut client, &mut resources, &Request { vehicle_id: ID, main_tile: "17_25".into(), clipping: options.clipping, placement: placement(&ship), views: views.iter().map(|view| View { name: view.name.clone(), level: view.level.clone(), poses: Default::default() }).collect() }).unwrap();
         assert!(built.tile.is_empty() && built.draws.len() > 20, "{}", built.draws.len());
         ferries.ships.insert(ID, Ship { solid: true, ..Ship::default() });
-        let floor = |client: &mut Client, resources: &mut Resources, spawned: &[Spawned], at: Vec3| floor_between(client, resources, &views, spawned, at + Vec3::Z * 60.0, at - Vec3::Z * 250.0);
+        let floor = |client: &mut Client, resources: &mut Resources, spawned: &[Spawned], at: Vec3| floor_between(client, resources, &views, spawned, at + Vec3::Z * 60.0, at - Vec3::Z * 250.0).unwrap();
         // the entrance and the pier in front of it
         let deck = Vec3::new(-96622.0 - 140.0, 261660.0, -3640.0);
         let hit = floor(&mut client, &mut resources, &ferries.colliders(&world), deck).unwrap();
@@ -445,7 +547,8 @@ mod tests {
             for _ in 0..(seconds * 30.0) as i32 {
                 let dt = 1.0 / 30.0;
                 now += dt;
-                world.tick_vehicles(dt);
+                let sailed = world.vehicles[&ID].sailed;
+                world.tick_vehicles(sailed + std::time::Duration::from_secs_f32(dt));
                 let before = state.borrow().snapshot(world);
                 world.tick(dt);
                 let spawned = ferries.colliders(world);
@@ -453,7 +556,7 @@ mod tests {
                 assert_eq!(error, None);
                 let calls = std::mem::take(&mut state.borrow_mut().calls);
                 crate::walk_world::controller_commands(world, &calls);
-                for command in ferries.step(world, dt, |from, to| floor_between(client, resources, &views, &spawned, from, to)) {
+                for command in ferries.step(world, dt, &loaded(), |from, to| floor_between(client, resources, &views, &spawned, from, to)) {
                     println!("{now:.1} s: {command:?} at {}", world.me.as_ref().unwrap().position);
                     answer(world, &command);
                 }
@@ -469,16 +572,16 @@ mod tests {
         // stands on the deck, not in or above it
         let stands = |world: &World, client: &mut Client, resources: &mut Resources, spawned: &[Spawned], what: &str| {
             let me = world.me.as_ref().unwrap();
-            let under = floor_between(client, resources, &views, spawned, me.position, me.position - Vec3::Z * 60.0);
+            let under = floor_between(client, resources, &views, spawned, me.position, me.position - Vec3::Z * 60.0).unwrap();
             println!("{what}: {} local {} on {under:?}", me.position, world.vehicles[&ID].local(me.position));
             assert_eq!(under.and_then(|floor| floor.vehicle), Some(ID), "{what}");
             assert_eq!(me.vehicle, Some(ID), "{what}");
         };
         run(&mut world, &mut ferries, &mut client, &mut resources, 1.0);
-        // past the entrance, into the water between the ship and the pier: boards for the server at first, and is let off again
+        // past the entrance, into the water between the ship and the pier: never aboard
         world.me.as_mut().unwrap().position -= Vec3::X * 200.0;
         go(&mut world, &mut ferries, &mut client, &mut resources, deck - Vec3::X * 200.0);
-        assert_eq!(world.me.as_ref().unwrap().vehicle, Some(ID));
+        assert_eq!(world.me.as_ref().unwrap().vehicle, None);
         run(&mut world, &mut ferries, &mut client, &mut resources, 6.0);
         println!("beside the ship: {}", world.me.as_ref().unwrap().position);
         assert_eq!(world.me.as_ref().unwrap().vehicle, None);
