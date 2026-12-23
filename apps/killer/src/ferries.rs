@@ -27,6 +27,8 @@ const KEY_BASE: u64 = 1 << 40;
 const BOARDING_DISTANCE: f32 = 1000.0;
 /// Within this of the edge of the pier, the server's walk ends there and mine goes on to the deck.
 const AT_EDGE: f32 = 50.0;
+/// This far behind the edge of the deck I stand on it.
+const PAST_EDGE: f32 = 2.0;
 /// Between two requests to board or to leave, in seconds.
 const ASK_AGAIN: f32 = 1.0;
 /// Whoever gets nowhere for this long will not reach the deck, and must not sail along beside it.
@@ -136,6 +138,9 @@ struct Boarding {
 #[derive(Clone, Copy)]
 struct Embark {
     vehicle_id: i32,
+    /// Where the walk was sent.
+    asked: Vec3,
+    /// Where it has to go for me to come to rest on the deck.
     to: Vec3,
     /// As far as the server walks along.
     edge: Vec3,
@@ -277,7 +282,11 @@ impl Ferries {
                 ground = Some(floor.z);
                 edge = at.with_z(floor.z + me.collision_height);
             }
-            self.boarding.embark = Some(Embark { vehicle_id, to, edge });
+            // A walk is over a body's radius short of its end, which for the first bit of the deck is still on the pier.
+            let ahead = way.normalize_or_zero() * (me.collision_radius + PAST_EDGE);
+            let mut on_deck = |at: Vec3| below(at).is_some_and(|floor| floor.vehicle == Some(vehicle_id));
+            let aboard = if !keys && !on_deck(to - ahead) && on_deck(to + ahead) { to + ahead } else { to };
+            self.boarding.embark = Some(Embark { vehicle_id, asked: to, to: aboard, edge });
             self.boarding.progress.1 = 0.0;
             return Some(NetCommand::MoveTo { target: coords(edge), origin });
         };
@@ -400,10 +409,11 @@ impl Ferries {
             }
             return;
         }
-        let Embark { to, edge, .. } = *embark;
+        let Embark { asked, to, edge, .. } = *embark;
         let at_edge = |place: Vec3| planar_distance(place, edge) < AT_EDGE;
         let (ended, other) = match me.dest {
             Some(dest) if planar_distance(dest, to) <= 1.0 => (false, false),
+            Some(dest) if planar_distance(dest, asked) <= 1.0 => (true, false),
             // on the server's way to the edge, every turn is nearer to it
             Some(dest) => (at_edge(dest), planar_distance(dest, edge) >= planar_distance(me.position, edge)),
             None => (at_edge(me.position), true),
@@ -579,6 +589,22 @@ mod tests {
     }
 
     #[test]
+    fn a_click_on_the_first_bit_of_the_deck_goes_on_until_i_stand_on_it() {
+        let pier = Vec3::new(-96762.0, 261340.0, -3620.0);
+        // the deck begins at 261450
+        for (click, end) in [(261452.0, 261463.0), (261480.0, 261480.0)] {
+            let mut world = world_at(pier);
+            let mut ferries = Ferries::default();
+            let to = Vec3::new(-96762.0, click, -3656.0);
+            let command = move_to(&world, to);
+            assert!(matches!(ferries.move_command(&world, command, false, pier_until(261420.0)), Some(NetCommand::MoveTo { target: [-96762, 261380..261420, _], .. })));
+            world.walk_ahead(to);
+            assert!(ferries.step(&mut world, 0.1, &loaded(), on(None)).is_empty());
+            assert_eq!(world.me.as_ref().unwrap().dest.map(|dest| dest.y), Some(end));
+        }
+    }
+
+    #[test]
     fn whoever_is_still_on_the_way_when_the_ship_leaves_stays_ashore() {
         let pier = Vec3::new(-96762.0, 261340.0, -3620.0);
         let mut world = world_at(pier);
@@ -748,115 +774,189 @@ mod tests {
         assert!(matches!(left[..], [NetCommand::GetOffVehicle { vehicle_id: ID, .. }]), "{left:?}");
     }
 
-    /// The real pier, deck and sea. Boards with a click, sails, turns, walks about on the deck and goes ashore again.
-    #[test]
-    #[ignore]
-    fn a_passenger_boards_at_talking_island_sails_on_the_deck_and_goes_ashore() {
-        let root = std::path::PathBuf::from(std::env::var_os("KILLER_CLIENT_DIR").expect("KILLER_CLIENT_DIR"));
-        let mut client = Client::open(&root).unwrap();
-        let options = killer_assets::options::ClientOptions::load(&mut client).unwrap();
-        let views: Vec<View> = ["17_25", "16_25"].map(|name| View { name: name.into(), level: Arc::new(client.load_level(name).unwrap().level), poses: Default::default() }).into();
-        let mut resources = Resources::default();
-        let mut ferries = Ferries::default();
-        let mut world = world_at(Vec3::ZERO);
-        let ship = world.vehicles[&ID];
-        let built = build(&mut client, &mut resources, &Request { vehicle_id: ID, main_tile: "17_25".into(), clipping: options.clipping, placement: placement(&ship), views: views.iter().map(|view| View { name: view.name.clone(), level: view.level.clone(), poses: Default::default() }).collect() }).unwrap();
-        assert!(built.tile.is_empty() && built.draws.len() > 20, "{}", built.draws.len());
-        ferries.ships.insert(ID, Ship { solid: true, ..Ship::default() });
-        let floor = |client: &mut Client, resources: &mut Resources, spawned: &[Spawned], at: Vec3| floor_between(client, resources, &views, spawned, at + Vec3::Z * 60.0, at - Vec3::Z * 250.0).unwrap();
-        // the entrance and the pier in front of it
-        let deck = Vec3::new(-96622.0 - 140.0, 261660.0, -3640.0);
-        let hit = floor(&mut client, &mut resources, &ferries.colliders(&world), deck).unwrap();
-        assert_eq!(hit.vehicle, Some(ID));
-        let pier = (0..60).map(|step| deck - Vec3::Y * (250.0 + step as f32 * 10.0))
-            .find(|at| (0..5).all(|n| floor(&mut client, &mut resources, &ferries.colliders(&world), *at - Vec3::Y * (n as f32 * 10.0)).is_some_and(|hit| hit.vehicle.is_none() && hit.z > -3700.0)))
-            .expect("pier") - Vec3::Y * 40.0;
-        let z = floor(&mut client, &mut resources, &[], pier).unwrap().z;
-        world.me.as_mut().unwrap().position = pier.with_z(z + 25.0);
-        println!("pier {pier} floor {z}, deck {hit:?}");
-        let state = std::cell::RefCell::new(WalkState::default());
-        let mut now = 0.0;
-        let mut run = |world: &mut World, ferries: &mut Ferries, client: &mut Client, resources: &mut Resources, seconds: f32| {
+    /// Talking Island with its real pier, deck and sea, and me in front of the ship's entrance.
+    struct Harbour {
+        client: Client,
+        options: killer_assets::options::ClientOptions,
+        views: Vec<View>,
+        resources: Resources,
+        ferries: Ferries,
+        world: World,
+        walk: WalkState,
+        now: f32,
+        /// On the deck behind the entrance, and on the pier in front of it.
+        deck: Vec3,
+        pier: Vec3,
+    }
+
+    impl Harbour {
+        fn open() -> Harbour {
+            let root = std::path::PathBuf::from(std::env::var_os("KILLER_CLIENT_DIR").expect("KILLER_CLIENT_DIR"));
+            let mut client = Client::open(&root).unwrap();
+            let options = killer_assets::options::ClientOptions::load(&mut client).unwrap();
+            let views: Vec<View> = ["17_25", "16_25"].map(|name| View { name: name.into(), level: Arc::new(client.load_level(name).unwrap().level), poses: Default::default() }).into();
+            let mut resources = Resources::default();
+            let mut ferries = Ferries::default();
+            let world = world_at(Vec3::ZERO);
+            let ship = world.vehicles[&ID];
+            let built = build(&mut client, &mut resources, &Request { vehicle_id: ID, main_tile: "17_25".into(), clipping: options.clipping, placement: placement(&ship), views: views.iter().map(|view| View { name: view.name.clone(), level: view.level.clone(), poses: Default::default() }).collect() }).unwrap();
+            assert!(built.tile.is_empty() && built.draws.len() > 20, "{}", built.draws.len());
+            ferries.ships.insert(ID, Ship { solid: true, ..Ship::default() });
+            let deck = Vec3::new(-96622.0 - 140.0, 261660.0, -3640.0);
+            let mut harbour = Harbour { client, options, views, resources, ferries, world, walk: WalkState::default(), now: 0.0, deck, pier: Vec3::ZERO };
+            let hit = harbour.floor(deck).unwrap();
+            assert_eq!(hit.vehicle, Some(ID));
+            let pier = (0..60).map(|step| deck - Vec3::Y * (250.0 + step as f32 * 10.0))
+                .find(|at| (0..5).all(|n| harbour.floor(*at - Vec3::Y * (n as f32 * 10.0)).is_some_and(|hit| hit.vehicle.is_none() && hit.z > -3700.0)))
+                .expect("pier") - Vec3::Y * 40.0;
+            let z = harbour.floor(pier).unwrap().z;
+            harbour.pier = pier.with_z(z + 25.0);
+            println!("pier {pier} floor {z}, deck {hit:?}");
+            harbour.stand(harbour.pier);
+            harbour
+        }
+
+        fn me(&self) -> &killer_world::Entity {
+            self.world.me.as_ref().unwrap()
+        }
+
+        fn local(&self) -> Vec3 {
+            self.world.vehicles[&ID].local(self.me().position)
+        }
+
+        fn floor(&mut self, at: Vec3) -> Option<Floor> {
+            let spawned = self.ferries.colliders(&self.world);
+            floor_between(&mut self.client, &mut self.resources, &self.views, &spawned, at + Vec3::Z * 60.0, at - Vec3::Z * 250.0).unwrap()
+        }
+
+        /// Ashore, at rest.
+        fn stand(&mut self, at: Vec3) {
+            let me = self.world.me.as_mut().unwrap();
+            (me.position, me.dest, me.swimming, me.vehicle) = (at, None, false, None);
+            self.walk.forget(1);
+        }
+
+        fn run(&mut self, seconds: f32) {
+            let Harbour { client, options, views, resources, ferries, world, walk, now, .. } = self;
             for _ in 0..(seconds * 30.0) as i32 {
                 let dt = 1.0 / 30.0;
-                now += dt;
+                *now += dt;
                 let sailed = world.vehicles[&ID].sailed;
                 world.tick_vehicles(sailed + std::time::Duration::from_secs_f32(dt));
-                let before = state.borrow().snapshot(world);
+                let before = walk.snapshot(world);
                 world.tick(dt);
                 let spawned = ferries.colliders(world);
-                let (_, error) = walk_entities(client, resources, &mut state.borrow_mut(), world, Frame { before: &before, views: &views, spawned: &spawned, dt, options: &options });
+                let (_, error) = walk_entities(client, resources, walk, world, Frame { before: &before, views, spawned: &spawned, dt, options });
                 assert_eq!(error, None);
-                let calls = std::mem::take(&mut state.borrow_mut().calls);
+                let calls = std::mem::take(&mut walk.calls);
                 crate::walk_world::controller_commands(world, &calls);
-                for command in ferries.step(world, dt, &loaded(), |from, to| floor_between(client, resources, &views, &spawned, from, to)) {
+                for command in ferries.step(world, dt, &loaded(), |from, to| floor_between(client, resources, views, &spawned, from, to)) {
                     println!("{now:.1} s: {command:?} at {}", world.me.as_ref().unwrap().position);
                     answer(world, &command);
                 }
             }
-        };
-        let go = |world: &mut World, ferries: &mut Ferries, client: &mut Client, resources: &mut Resources, to: Vec3| {
+        }
+
+        fn go(&mut self, to: Vec3) {
+            let Harbour { client, views, resources, ferries, world, .. } = self;
             let spawned = ferries.colliders(world);
-            let command = ferries.move_command(world, move_to(world, to), false, |from, to| floor_between(client, resources, &views, &spawned, from, to)).unwrap();
+            let command = ferries.move_command(world, move_to(world, to), false, |from, to| floor_between(client, resources, views, &spawned, from, to)).unwrap();
             println!("go: {command:?}");
             world.walk_ahead(to);
             answer(world, &command);
-        };
-        // stands on the deck, not in or above it
-        let stands = |world: &World, client: &mut Client, resources: &mut Resources, spawned: &[Spawned], what: &str| {
-            let me = world.me.as_ref().unwrap();
-            let under = floor_between(client, resources, &views, spawned, me.position, me.position - Vec3::Z * 60.0).unwrap();
-            println!("{what}: {} local {} on {under:?}", me.position, world.vehicles[&ID].local(me.position));
+        }
+
+        /// Stands on the deck, not in or above it.
+        fn stands(&mut self, what: &str) {
+            let me = self.me().position;
+            let spawned = self.ferries.colliders(&self.world);
+            let under = floor_between(&mut self.client, &mut self.resources, &self.views, &spawned, me, me - Vec3::Z * 60.0).unwrap();
+            println!("{what}: {me} local {} on {under:?}", self.local());
             assert_eq!(under.and_then(|floor| floor.vehicle), Some(ID), "{what}");
-            assert_eq!(me.vehicle, Some(ID), "{what}");
-        };
-        run(&mut world, &mut ferries, &mut client, &mut resources, 1.0);
+            assert_eq!(self.me().vehicle, Some(ID), "{what}");
+        }
+    }
+
+    /// Boards with a click, sails, turns, walks about on the deck and goes ashore again.
+    #[test]
+    #[ignore]
+    fn a_passenger_boards_at_talking_island_sails_on_the_deck_and_goes_ashore() {
+        let mut harbour = Harbour::open();
+        let (deck, pier) = (harbour.deck, harbour.pier);
+        harbour.run(1.0);
         // past the entrance, into the water between the ship and the pier: never aboard
-        world.me.as_mut().unwrap().position -= Vec3::X * 200.0;
-        go(&mut world, &mut ferries, &mut client, &mut resources, deck - Vec3::X * 200.0);
-        assert_eq!(world.me.as_ref().unwrap().vehicle, None);
-        run(&mut world, &mut ferries, &mut client, &mut resources, 6.0);
-        println!("beside the ship: {}", world.me.as_ref().unwrap().position);
-        assert_eq!(world.me.as_ref().unwrap().vehicle, None);
-        let me = world.me.as_mut().unwrap();
-        (me.position, me.dest, me.swimming) = (pier.with_z(z + 25.0), None, false);
-        state.borrow_mut().forget(1);
-        run(&mut world, &mut ferries, &mut client, &mut resources, 1.0);
-        go(&mut world, &mut ferries, &mut client, &mut resources, deck);
-        run(&mut world, &mut ferries, &mut client, &mut resources, 12.0);
-        let solid = ferries.colliders(&world);
-        stands(&world, &mut client, &mut resources, &solid, "boarded");
-        let local = world.vehicles[&ID].local(world.me.as_ref().unwrap().position);
+        harbour.world.me.as_mut().unwrap().position -= Vec3::X * 200.0;
+        harbour.go(deck - Vec3::X * 200.0);
+        assert_eq!(harbour.me().vehicle, None);
+        harbour.run(6.0);
+        println!("beside the ship: {}", harbour.me().position);
+        assert_eq!(harbour.me().vehicle, None);
+        harbour.stand(pier);
+        harbour.run(1.0);
+        harbour.go(deck);
+        harbour.run(12.0);
+        harbour.stands("boarded");
+        let local = harbour.local();
         // off to the west, over the edge of the map tile
-        world.apply_world(&departure([-103000, 261660]));
-        run(&mut world, &mut ferries, &mut client, &mut resources, 44.0);
-        let solid = ferries.colliders(&world);
-        stands(&world, &mut client, &mut resources, &solid, "under way");
-        let still = world.vehicles[&ID].local(world.me.as_ref().unwrap().position);
+        harbour.world.apply_world(&departure([-103000, 261660]));
+        harbour.run(44.0);
+        harbour.stands("under way");
+        let still = harbour.local();
         assert!(still.distance(local) < 2.0, "slid from {local} to {still}");
         // walks forward while she turns north
-        world.apply_world(&departure([-103000, 255000]));
-        let forward = world.vehicles[&ID].world(local - Vec3::Y * 150.0);
-        go(&mut world, &mut ferries, &mut client, &mut resources, forward);
-        run(&mut world, &mut ferries, &mut client, &mut resources, 25.0);
-        let solid = ferries.colliders(&world);
-        stands(&world, &mut client, &mut resources, &solid, "after a turn");
-        let walked = world.vehicles[&ID].local(world.me.as_ref().unwrap().position);
+        harbour.world.apply_world(&departure([-103000, 255000]));
+        let forward = harbour.world.vehicles[&ID].world(local - Vec3::Y * 150.0);
+        harbour.go(forward);
+        harbour.run(25.0);
+        harbour.stands("after a turn");
+        let walked = harbour.local();
         assert!((walked - (local - Vec3::Y * 150.0)).truncate().length() < 15.0, "{walked}");
         // walks over the side as far as the railing lets them, and does not fall into the sea
-        let over = world.vehicles[&ID].world(walked + Vec3::X * 900.0);
-        go(&mut world, &mut ferries, &mut client, &mut resources, over);
-        run(&mut world, &mut ferries, &mut client, &mut resources, 8.0);
-        assert!(world.vehicles[&ID].local(world.me.as_ref().unwrap().position).z > -60.0, "fell overboard");
+        let over = harbour.world.vehicles[&ID].world(walked + Vec3::X * 900.0);
+        harbour.go(over);
+        harbour.run(8.0);
+        assert!(harbour.local().z > -60.0, "fell overboard");
         // back at the pier, and ashore
-        world.apply_world(&info());
-        world.me.as_mut().unwrap().position = world.vehicles[&ID].world(local);
-        run(&mut world, &mut ferries, &mut client, &mut resources, 1.0);
-        go(&mut world, &mut ferries, &mut client, &mut resources, pier.with_z(z));
-        run(&mut world, &mut ferries, &mut client, &mut resources, 12.0);
-        let me = world.me.as_ref().unwrap();
+        harbour.world.apply_world(&info());
+        harbour.world.me.as_mut().unwrap().position = harbour.world.vehicles[&ID].world(local);
+        harbour.run(1.0);
+        harbour.go(pier);
+        harbour.run(12.0);
+        let me = harbour.me();
         assert_eq!(me.vehicle, None, "{}", me.position);
         assert!((me.position - pier).truncate().length() < 15.0, "{}", me.position);
+    }
+
+    /// From right beside the ship, on to the first bit of the deck.
+    #[test]
+    #[ignore]
+    fn one_click_on_the_near_edge_of_the_deck_from_beside_the_ship_leads_aboard() {
+        let mut harbour = Harbour::open();
+        let (mut clicks, mut failed) = (0, Vec::new());
+        for x in [-96822.0, -96792.0, -96762.0] {
+            let column = |y: f32| Vec3::new(x, y, -3640.0);
+            let profile: Vec<_> = (0..60).map(|step| 261300.0 + step as f32 * 5.0).map(|y| (y, harbour.floor(column(y)))).collect();
+            let Some(near) = profile.iter().find(|(_, floor)| floor.is_some_and(|floor| floor.vehicle == Some(ID))).map(|(y, _)| *y) else { panic!("no deck at {x}") };
+            for start in [261340.0, 261360.0, 261380.0, 261400.0] {
+                let Some(floor) = harbour.floor(column(start)).filter(|floor| floor.vehicle.is_none() && floor.z > -3700.0) else { continue };
+                for behind in [0.0, 2.0, 5.0, 10.0, 30.0] {
+                    for side in [-20.0, 0.0, 20.0] {
+                        let to = column(near + behind) + Vec3::X * side;
+                        let Some(deck) = harbour.floor(to).filter(|floor| floor.vehicle == Some(ID)) else { continue };
+                        harbour.stand(Vec3::new(x, start, floor.z + 25.0));
+                        harbour.run(0.5);
+                        println!("from {} to {to}", harbour.me().position);
+                        harbour.go(to.with_z(deck.z));
+                        harbour.run(5.0);
+                        clicks += 1;
+                        println!("ended at {} aboard {:?}", harbour.me().position, harbour.me().vehicle);
+                        if harbour.me().vehicle != Some(ID) { failed.push((x, start, behind, side, harbour.me().position)); }
+                    }
+                }
+            }
+        }
+        assert!(clicks > 100, "{clicks}");
+        assert!(failed.is_empty(), "{} of {clicks}: {failed:?}", failed.len());
     }
 
     /// As the server answers.
