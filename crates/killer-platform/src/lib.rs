@@ -57,6 +57,25 @@ pub fn is_dir(path: &std::path::Path) -> bool {
     { fs::is_dir(path) }
 }
 
+/// Where a file of the client is. The original runs on Windows and names its files in any mixture of upper and lower case.
+/// What isn't there keeps the name it was asked for by, so that it can be created.
+pub fn client_path(root: &std::path::Path, relative: &str) -> std::path::PathBuf {
+    let mut path = root.to_path_buf();
+    for part in relative.split(['/', '\\']).filter(|part| !part.is_empty()) {
+        let exact = path.join(part);
+        // The files of a browser are found by any case anyway.
+        #[cfg(not(target_arch = "wasm32"))]
+        if !exact.exists()
+            && let Some(other) = fs::read_dir(&path).ok().and_then(|entries| entries.flatten().map(|entry| entry.path()).find(|entry| entry.file_name().is_some_and(|name| name.eq_ignore_ascii_case(part))))
+        {
+            path = other;
+            continue;
+        }
+        path = exact;
+    }
+    path
+}
+
 #[cfg(target_arch = "wasm32")]
 thread_local! {
     static SETTINGS: std::cell::RefCell<preferences::Preferences> = std::cell::RefCell::new(preferences::Preferences::default());
@@ -124,6 +143,24 @@ mod order_tests {
         assert_eq!(super::read_item_order("a_1.dat"), Some(vec![1, 0, 0, 0, 0xff, 0xff, 0xff, 0xff]));
         assert!(root.join("iwo").join("a_1.dat").is_file());
         let _ = std::fs::remove_dir_all(root);
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod path_tests {
+    use super::client_path;
+
+    #[test]
+    fn files_of_the_client_are_found_by_any_case_and_an_exact_name_goes_first() {
+        let root = std::env::temp_dir().join(format!("killer-client-path-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("sounds")).unwrap();
+        for name in ["chrsound.uax", "Both.uax"] { std::fs::write(root.join("sounds").join(name), name).unwrap(); }
+        assert_eq!(std::fs::read(client_path(&root, "Sounds/ChrSound.uax")).unwrap(), b"chrsound.uax");
+        assert_eq!(std::fs::read(client_path(&root, "Sounds\\ChrSound.uax")).unwrap(), b"chrsound.uax");
+        assert_eq!(client_path(&root, "sounds/Both.uax"), root.join("sounds/Both.uax"));
+        assert_eq!(client_path(&root, "sounds/New.uax"), root.join("sounds/New.uax"), "to be created under the name asked for");
+        assert_eq!(client_path(&root, "system/Option.ini"), root.join("system/Option.ini"));
+        std::fs::remove_dir_all(root).unwrap();
     }
 }
 

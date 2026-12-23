@@ -17,8 +17,7 @@ pub struct Image {
 
 pub fn choose(client_root: &Path, running_os: i32, rand: i32) -> Option<std::path::PathBuf> {
     let prefix = if TRUE_COLOR_SYSTEMS.contains(&running_os) { TRUE_COLOR_PREFIX } else { PALETTE_PREFIX };
-    let dir = client_root.join(TEXTURE_DIR);
-    let found: Vec<_> = (0..SEARCH_LIMIT).map(|index| dir.join(format!("{prefix}{index:02}.bmp"))).filter(|path| path.is_file()).collect();
+    let found: Vec<_> = (0..SEARCH_LIMIT).map(|index| killer_platform::client_path(client_root, &format!("{TEXTURE_DIR}/{prefix}{index:02}.bmp"))).filter(|path| path.is_file()).collect();
     let count = i32::try_from(found.len()).ok().filter(|count| *count > 0)?;
     found.into_iter().nth((rand % count) as usize)
 }

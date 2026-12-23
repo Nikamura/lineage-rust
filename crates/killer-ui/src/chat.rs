@@ -992,7 +992,7 @@ impl ChatView {
         }
         if FILTER_CHAT_CHILDREN.contains(&row) {
             let locked = FILTER_TAB_LOCK[self.active_tab.min(FILTER_TAB_LOCK.len() - 1)];
-            return self.filter_edit[FILTER_CHAT] && locked != Some(row);
+            return (self.filter_edit[FILTER_CHAT] || !self.filter.chat_rules) && locked != Some(row);
         }
         true
     }
@@ -1107,7 +1107,7 @@ impl ChatView {
         }
         match entry.kind {
             6 | 7 | 10 | 18 => true,
-            _ => filter_name(entry.kind).is_some_and(|name| tab.shows(name) && tab.shows("chat")),
+            _ => filter_name(entry.kind).is_some_and(|name| tab.shows(name) && (tab.shows("chat") || !self.filter.chat_rules)),
         }
     }
 
@@ -1930,6 +1930,24 @@ mod tests {
         assert_eq!(LINE_TEXT_Y, 14);
         assert!(!text_at(&list.quads, &font, 14.0).is_empty());
         assert!(text_at(&list.quads, &font, 0.0).is_empty());
+    }
+
+    #[test]
+    fn in_interlude_a_saved_chat_false_hides_no_channel_and_greys_none_out() {
+        let ini = parse_ini(&CHAT_FILTER.replacen("chat=True", "chat=False", 1).replacen("shout=True", "shout=False", 1));
+        let filter = ChatFilter::from_ini(&ini).for_chronicle(l2_dat::Chronicle::Interlude);
+        assert!(!filter.tabs[0].shows("chat") && filter.tabs[0].shows("normal"));
+        let mut view = ChatView::new(187, filter.clone());
+        assert!(view.shows(&entry(0, "a", "b")));
+        assert!(!view.shows(&entry(1, "a", "b")), "the channel itself still counts");
+        view.toggle_filter();
+        assert!(FILTER_CHAT_CHILDREN.iter().all(|row| view.filter_enabled(*row)));
+        view.filter_click(FilterHit::Row(4));
+        view.filter_click(FilterHit::Ok);
+        assert!(view.shows(&entry(1, "a", "b")));
+        assert!(view.filter.to_ini().contains("chat=False"), "the original client finds its value again");
+        let c4 = ChatView::new(187, filter.for_chronicle(l2_dat::Chronicle::C4));
+        assert!(!c4.shows(&entry(0, "a", "b")));
     }
 
     #[test]

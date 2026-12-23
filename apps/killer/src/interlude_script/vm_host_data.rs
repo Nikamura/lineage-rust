@@ -89,7 +89,7 @@ pub fn exp_rate(exp: i64, level: i32) -> f32 {
 }
 
 fn read_dat(client: &Client, file: &str) -> Option<Vec<u8>> {
-    let path = client.root().join("system").join(file);
+    let path = killer_platform::client_path(client.root(), &format!("system/{file}"));
     let raw = std::fs::read(&path).ok()?;
     l2_crypto::decrypt(&raw, &path).ok().map(|plain| plain.into_owned())
 }

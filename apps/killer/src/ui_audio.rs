@@ -344,7 +344,7 @@ impl AudioDevice {
             return Ok(0);
         }
         let path =
-            client_root.join(if request.voice != 0 { "Voice" } else { "Music" }).join(format!("{}.ogg", request.name));
+            killer_platform::client_path(client_root, &format!("{}/{}.ogg", if request.voice != 0 { "voice" } else { "music" }, request.name));
         let input = std::io::BufReader::new(ogg::ClientOggReader::new(std::fs::File::open(path)?)?);
         let source: Box<dyn Source<Item = f32> + Send> =
             if request.looping != 0 { Box::new(Decoder::new_looped(input)?) } else { Box::new(Decoder::new(input)?) };
@@ -375,7 +375,7 @@ impl AudioDevice {
         if self.config.volumes.ogg_voice <= 0.0 || file_name.is_empty() {
             return Ok(0);
         }
-        let path = client_root.join("Voice").join(format!("{file_name}.ogg"));
+        let path = killer_platform::client_path(client_root, &format!("voice/{file_name}.ogg"));
         let input = std::io::BufReader::new(ogg::ClientOggReader::new(std::fs::File::open(path)?)?);
         let source: Box<dyn Source<Item = f32> + Send> = Box::new(Decoder::new(input)?);
         let flags = OGG_VOICE_FLAGS;
@@ -666,7 +666,7 @@ mod tests {
     #[ignore]
     fn client_intro_decodes_real_audio_without_a_device() {
         let root = std::env::var_os("KILLER_CLIENT_DIR").expect("KILLER_CLIENT_DIR");
-        let path = Path::new(&root).join("music/intro.ogg");
+        let path = killer_platform::client_path(Path::new(&root), "music/intro.ogg");
         let mut encoded = std::fs::read(path).unwrap();
         normalize_client_ogg(&mut encoded).unwrap();
         let mut source = Decoder::try_from(Cursor::new(encoded)).unwrap();
@@ -748,10 +748,10 @@ mod runtime_tests {
     }
 
     #[test]
-    #[ignore = "on Linux, needs a client with file names in C4's upper and lower case (Nikamura/l2c6-cn#88)"]
+    #[ignore]
     fn entire_original_intro_stream_decodes_without_loading_pcm() {
         let root = std::env::var_os("KILLER_CLIENT_DIR").expect("KILLER_CLIENT_DIR");
-        let file = std::fs::File::open(Path::new(&root).join("Music/intro.ogg")).unwrap();
+        let file = std::fs::File::open(killer_platform::client_path(Path::new(&root), "music/intro.ogg")).unwrap();
         let input = std::io::BufReader::new(ogg::ClientOggReader::new(file).unwrap());
         let decoder = Decoder::new(input).unwrap();
         let mut samples = 0_u64;

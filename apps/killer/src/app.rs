@@ -863,7 +863,7 @@ impl App {
     }
 
     fn replay_dir(&self) -> PathBuf {
-        self.client_root.join("Replay")
+        killer_platform::client_path(&self.client_root, "Replay")
     }
 
     fn run_replay_requests(&mut self, requests: Vec<crate::lobby_c4::ReplayRequest>) {
@@ -1847,7 +1847,7 @@ impl App {
     }
 
     fn save_option_edits(&mut self, edits: Vec<crate::ui_option_config::ConfigEdit>) {
-        let path = self.client_root.join("system").join(OPTION_INI);
+        let path = option_ini_path(&self.client_root);
         match crate::ui_option_config::save(&path, &edits) {
             Ok(saved) => {
                 if let Some(ui) = &mut self.game_ui {
@@ -1864,7 +1864,7 @@ impl App {
     }
 
     fn save_windows_info(&mut self) {
-        let path = self.client_root.join("system").join("WindowsInfo.ini");
+        let path = killer_platform::client_path(&self.client_root, "system/WindowsInfo.ini");
         if let Some(stage) = &self.stage
             && !cfg!(any(target_os = "ios", target_os = "android"))
         {
@@ -4182,7 +4182,7 @@ impl App {
                     }
                     let ping_edits = c4.take_ping_edits();
                     if !ping_edits.is_empty() {
-                        let path = self.client_root.join("system").join("s_info.ini");
+                        let path = killer_platform::client_path(&self.client_root, "system/s_info.ini");
                         if let Err(e) = crate::ui_option_config::save_or_create(&path, &ping_edits) {
                             log::warn!("s_info.ini: falha ao gravar {}: {e}", path.display());
                         }
@@ -6264,7 +6264,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "on Linux, needs a client with file names in C4's upper and lower case (Nikamura/l2c6-cn#88)"]
+    #[ignore]
     fn ground_items_follow_packets_render_and_release_original_resources() {
         let root = PathBuf::from(std::env::var_os("KILLER_CLIENT_DIR").expect("KILLER_CLIENT_DIR"));
         let size = (1280,720);

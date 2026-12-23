@@ -115,7 +115,7 @@ impl Audio {
 
     pub fn music(&mut self, root: &std::path::Path, request: music_state::LobbyMusicRequest<'_>, frame: AudioFrame) -> Result<i32,AudioError> {
         if !self.available || self.config.volumes.music<=0.0 || request.name.is_empty() {return Ok(0);}
-        let path=root.join(if request.voice!=0 {"Voice"}else{"Music"}).join(format!("{}.ogg",request.name));
+        let path=killer_platform::client_path(root,&format!("{}/{}.ogg",if request.voice!=0 {"voice"}else{"music"},request.name));
         let encoded=read_music(&path)?;
         if self.sources.iter().flatten().filter(|voice|voice.identity.flags&4!=0).count()>=8 {return Ok(0);}
         let mut gain=SourceGain::new(native_clamp(self.config.volumes.music,0.0,1.0),request.fade);
@@ -427,7 +427,7 @@ mod tests {
     }
     fn frame() -> AudioFrame {AudioFrame {time:0.0,view_actor_location:[0.0;3],max_radius_multiplier:50.0,realtime:false,replay_recording:false}}
     #[test]
-    #[ignore = "on Linux, needs a client with file names in C4's upper and lower case (Nikamura/l2c6-cn#88)"]
+    #[ignore]
     fn all_original_lobby_tracks_normalize_decode_and_follow_desktop_transitions() {
         let root=std::path::PathBuf::from(std::env::var_os("KILLER_CLIENT_DIR").unwrap());
         let mut client=killer_assets::client::Client::open(&root).unwrap();

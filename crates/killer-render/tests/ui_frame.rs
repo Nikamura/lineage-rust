@@ -233,14 +233,14 @@ fn captures_the_status_window_with_the_client_textures() {
 }
 
 #[test]
-#[ignore = "needs a client whose chatfilter.ini has chat=True, until Nikamura/l2c6-cn#87 is fixed"]
+#[ignore]
 fn captures_the_chat_window_with_the_client_textures() {
     let Some(root) = std::env::var_os("KILLER_CLIENT_DIR").map(PathBuf::from) else { return };
     let mut client = Client::open(&root).unwrap();
     let (width, height) = CHAT_CANVAS;
     let Ok(mut headless) = Headless::new(width, height) else { return };
     let font = small_font(&mut client);
-    let filter = ChatFilter::from_ini(&parse_ini(&client.read_system_text("chatfilter.ini").unwrap()));
+    let filter = ChatFilter::from_ini(&parse_ini(&client.read_system_text("chatfilter.ini").unwrap())).for_chronicle(client.chronicle());
     let mut view = ChatView::new(CHAT_HEIGHT, filter);
     view.focused = true;
     for c in "hello giran".chars() {
@@ -351,7 +351,7 @@ fn captures_a_detached_chat_tab_with_its_floating_list() {
     let (width, height) = (420, 520);
     let Ok(mut headless) = Headless::new(width, height) else { return };
     let font = small_font(&mut client);
-    let filter = ChatFilter::from_ini(&parse_ini(&client.read_system_text("chatfilter.ini").unwrap()));
+    let filter = ChatFilter::from_ini(&parse_ini(&client.read_system_text("chatfilter.ini").unwrap())).for_chronicle(client.chronicle());
     let mut view = ChatView::new(CHAT_HEIGHT, filter);
     view.filter.tabs[2].filters.insert("chat".to_string(), true);
     for (kind, name, text) in [(0, "Killer", "bom dia Giran"), (3, "Alice", "boss em 5 min"), (3, "Bob", "pronto")] {

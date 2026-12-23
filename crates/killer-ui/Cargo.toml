@@ -13,3 +13,4 @@ killer-font = { path = "../killer-font" }
 
 [dev-dependencies]
 serde_json = "1"
+killer-platform = { path = "../killer-platform" }

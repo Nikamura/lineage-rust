@@ -58,7 +58,7 @@ const NATIVE_TEXTURES: [&str; 10] = [
 ];
 
 fn own_sysstrings(client: &Client) -> HashMap<u32, String> {
-    let path = client.root().join("system").join(SYSSTRING_FILE);
+    let path = killer_platform::client_path(client.root(), &format!("system/{SYSSTRING_FILE}"));
     let Ok(raw) = std::fs::read(&path) else { return HashMap::new() };
     let Ok(body) = l2_crypto::decrypt(&raw, &path) else { return HashMap::new() };
     l2_dat::sysstring::read(&body).map(|rows| rows.into_iter().map(|row| (row.id, row.text)).collect()).unwrap_or_default()
@@ -79,7 +79,7 @@ fn font_package(client: &mut Client, bank: &mut TextureBank, probe: &str) -> &'s
 }
 
 fn own_town_maps(client: &Client, font_package: &str) -> HashMap<u32, TownMap> {
-    let path = client.root().join("system").join(ZONE_FILE);
+    let path = killer_platform::client_path(client.root(), &format!("system/{ZONE_FILE}"));
     let Ok(raw) = std::fs::read(&path) else { return HashMap::new() };
     let Ok(body) = l2_crypto::decrypt(&raw, &path) else { return HashMap::new() };
     l2_dat::zonename::read_interlude(&body)
@@ -198,7 +198,7 @@ pub enum Script {
 
 impl Script {
     pub fn detect(client: &Client) -> Script {
-        let path = client.root().join("system").join(SCRIPT_FILE);
+        let path = killer_platform::client_path(client.root(), &format!("system/{SCRIPT_FILE}"));
         match std::fs::read(&path).ok().and_then(|raw| l2_crypto::detect(&raw).ok()) {
             Some(l2_crypto::Scheme::FfEdFaCe) => Script::Silent,
             _ => Script::Stock,
@@ -309,7 +309,7 @@ pub fn register_system_packages(client: &mut Client, textures: &[String]) {
         if client.catalog().package_status(package) != l2_catalog::PackageStatus::Missing {
             continue;
         }
-        let path = client.root().join("system").join(format!("{package}.u"));
+        let path = killer_platform::client_path(client.root(), &format!("system/{package}.u"));
         if path.is_file() {
             log::info!("interface.xdat: pacote {package} registrado de system/{package}.u");
             client.catalog().register_package(package, &path);
