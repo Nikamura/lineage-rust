@@ -155,3 +155,30 @@ test('a big urgent file comes in parts and is stored whole',async()=>{
     assert.ok(Buffer.from(await sent.arrayBuffer()).equals(Buffer.from(body)));
     assert.equal((await (await cache.match('https://cdn.test/SysTextures/effects.utx?v=ab12')).blob()).size,size);
 });
+
+test('a new spell file gets its place even if the cache alone would fill the budget',async()=>{
+    const cache=memoryCache();
+    await upgrade([remote('Maps/22_22.unr',4)],{cache,fetcher,send:()=>{}});
+    const sent=[];
+    await upgrade([remote('Maps/22_22.unr',4),remote('Animations/x.ukx',3)],{cache,urgent:new Set(['animations/x.ukx']),fetcher,budgetBytes:4,send:name=>sent.push(name)});
+    assert.deepEqual(sent,['Animations/x.ukx']);
+});
+
+test('when one part of a big file fails, the others stop before it is asked for again',async()=>{
+    const size=9*1048576;
+    const running=new Set();
+    let first=true;
+    const flaky=async(url,{headers,signal})=>{
+        const [from,to]=headers.Range.slice(6).split('-').map(Number);
+        if (first) {
+            if (from) {first=false;throw new TypeError('Failed to fetch');}
+            running.add(from);
+            await new Promise((_,reject)=>signal.addEventListener('abort',()=>{running.delete(from);reject(signal.reason);}));
+        }
+        return new Response(new Uint8Array(to-from+1),{status:206});
+    };
+    let sent;
+    await upgrade([remote('SysTextures/Effects.utx',size)],{cache:memoryCache(),urgent:new Set(['systextures/effects.utx']),fetcher:flaky,pause:5,send:(name,file)=>{sent=file;}});
+    assert.equal(sent.size,size);
+    assert.equal(running.size,0);
+});

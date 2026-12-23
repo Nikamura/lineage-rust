@@ -50,12 +50,15 @@ const background=(url,options)=>fetch(url,{...options,priority:'low'});
 const PART=4*1048576;
 // All downloads get the same share of the line, so a big file on its own is slow while the game reads many pieces.
 const inParts=(size,fetcher)=>async(url,options)=>{
+    // When one part fails the others stop too. The file is asked for again as a whole.
+    const stop=new AbortController();
+    const signal=options.signal?AbortSignal.any([options.signal,stop.signal]):stop.signal;
     const parts=await Promise.all(Array.from({length:Math.ceil(size/PART)},async(_,index)=>{
         const range=`bytes=${index*PART}-${Math.min(size,(index+1)*PART)-1}`;
-        const response=await fetcher(url,{...options,headers:{Range:range}});
+        const response=await fetcher(url,{...options,signal,headers:{Range:range}});
         if (response.status!==206) throw Object.assign(new Error(`HTTP ${response.status}`),{status:response.status});
         return response.blob();
-    }));
+    })).catch(error=>{stop.abort();throw error;});
     return new Response(new Blob(parts));
 };
 const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
@@ -69,28 +72,22 @@ const mayPass=error=>error instanceof TypeError || error?.name==='NetworkError' 
 // Files that are in the cache already go to the game at once. The others are downloaded while the gate is open: the urgent
 // ones all together, and the rest only after them.
 export async function upgrade(files,{cache,urgent=new Set(),first=[],fetcher=background,concurrency=3,budgetBytes=Infinity,gate=new Gate(),pause=1000,send,progress=()=>{}}) {
-    const queue=upgradeOrder(files,[urgent,...first]);
+    const all=upgradeOrder(files,[urgent,...first]);
+    // The order decides what fits, no matter what is in the cache already.
+    let room=budgetBytes;
+    const end=all.findIndex(([,entry])=>(room-=entry.size)<0);
+    const queue=end<0?all:all.slice(0,end);
     let bytes=0;
-    let taken=0;    // Includes what is still on its way.
     let done=0;
     const deliver=([name,entry],blob)=>{
         send(name.slice(name.indexOf('/')+1),new File([blob],name.slice(name.lastIndexOf('/')+1),{lastModified:stamp(entry.sha256)}));
         bytes+=entry.size;
         done++;
-        progress({files:done,total:queue.length,bytes});
+        progress({files:done,total:all.length,bytes});
     };
     async function each(list,atOnce,task) {
         let next=0;
-        let stopped=false;
-        await Promise.all(Array.from({length:atOnce},async()=>{
-            while (!stopped && next<list.length) {
-                const file=list[next++];
-                const {size}=file[1];
-                if (taken+size>budgetBytes) {stopped=true;break;}
-                taken+=size;
-                if (!await task(file)) taken-=size;
-            }
-        }));
+        await Promise.all(Array.from({length:atOnce},async()=>{while (next<list.length) await task(list[next++]);}));
     }
 
     const stored=await storedKeys(cache);
@@ -99,7 +96,6 @@ export async function upgrade(files,{cache,urgent=new Set(),first=[],fetcher=bac
         // What can't be read from the cache is downloaded below.
         const blob=await storedBlob(file[1],cache).catch(()=>null);
         if (blob && missing.delete(file)) deliver(file,blob);
-        return !!blob;
     });
 
     async function download([name,entry]) {
@@ -119,10 +115,9 @@ export async function upgrade(files,{cache,urgent=new Set(),first=[],fetcher=bac
     const fetchFile=async file=>{
         const blob=await download(file);
         if (blob) deliver(file,blob);
-        return !!blob;
     };
     const [now,later]=[true,false].map(wanted=>[...missing].filter(([name])=>urgent.has(relative(name))===wanted));
     await each(now,now.length,fetchFile);
     await each(later,concurrency,fetchFile);
-    return {files:done,bytes,total:queue.length};
+    return {files:done,bytes,total:all.length};
 }

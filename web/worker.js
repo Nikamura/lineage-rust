@@ -339,8 +339,8 @@ async function start(data) {
         if (!data.streaming) {
             preparation=new Preparation(mountedFiles,...preparationArgs);
             setInterval(reportStale,1000);
-            setInterval(()=>idle(reportLoading),250);
         }
+        setInterval(()=>idle(reportLoading),250);
         client.enable_background_loading();
         if (data.mode==='demo') {
             status('Loading Giran preview…');
