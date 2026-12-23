@@ -267,7 +267,7 @@ mod tests {
         let mut client = killer_assets::client::Client::open(&root).unwrap();
         let vm = killer_platform::slices::finish(Runtime::load_packages(&root.join("system"))).unwrap();
         let mut runtime = Runtime::from_vm(vm, &[("GuideWnd".to_string(), "GuideWnd".to_string())]);
-        runtime.host.load_data(&mut client);
+        killer_platform::slices::finish(runtime.host.load_data(&mut client));
         runtime.host.attach_tables(std::sync::Arc::new(client.tables().unwrap()));
         runtime.load();
         let boss = runtime.host.raids.values().next().unwrap().npc_id;
