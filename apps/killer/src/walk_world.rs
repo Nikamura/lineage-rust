@@ -314,6 +314,8 @@ pub struct WalkState {
     decks: std::collections::HashSet<i32>,
     rand: Option<crate::world_sound::CrtRand>,
     grass: Option<(std::sync::Weak<ue2_level::Level>, bool, killer_assets::scene::deco::GrassField)>,
+    /// What the grass of a new tile still waits for.
+    grass_files: Option<killer_platform::deferred_io::Ticket>,
 }
 
 impl WalkState {
@@ -489,9 +491,15 @@ pub fn walk_entities(client: &mut Client, resources: &mut Resources, state: &mut
         let mut grass = false;
         if world_me == Some(object_id) && let Some(view) = views.first() {
             let fresh = state.grass.as_ref().is_some_and(|(level, deco, _)| *deco == options.render_deco && level.upgrade().is_some_and(|level| Arc::ptr_eq(&level, &view.level)));
-            if !fresh {
-                let field = killer_assets::scene::decoration_points(sweep.client, &view.level, options);
-                state.grass = Some((Arc::downgrade(&view.level), options.render_deco, field));
+            // Until its files are there the steps sound as they do without grass.
+            if !fresh && state.grass_files.as_ref().is_none_or(killer_platform::deferred_io::ready) {
+                match sweep.client.attempt(|client| killer_assets::scene::decoration_points(client, &view.level, options)) {
+                    Ok(field) => (state.grass, state.grass_files) = (Some((Arc::downgrade(&view.level), options.render_deco, field)), None),
+                    Err(missing) => {
+                        state.grass_files = Some(missing);
+                        killer_platform::deferred_io::dispatch();
+                    }
+                }
             }
             grass = state.grass.as_ref().is_some_and(|(_, _, field)| field.count_within(from.x, from.y, killer_assets::scene::deco::GrassField::RADIUS) > 1);
         }
