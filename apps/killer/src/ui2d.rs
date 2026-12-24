@@ -5769,6 +5769,18 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_shortcut_bar_is_where_it_was_left_after_loading_into_a_low_window() {
+        for at in [(972, 90), (1234, 76), (0, 0), (1234, 153)] {
+            let mut ui = game_ui((1280, 657));
+            let bar = ui.desktop.window_mut(WindowId::SHORTCUT).unwrap();
+            bar.rect = killer_ui::window::Rect::new(at.0, at.1, 46, 504);
+            ui.resized((1280, 657));
+            let bar = ui.desktop.window(WindowId::SHORTCUT).unwrap().rect;
+            assert_eq!((bar.x, bar.y), at);
+        }
+    }
+
+    #[test]
     fn party_room_packets_buttons_chat_and_hide_ui_reach_the_network() {
         use killer_ui::party_room as room;
         use killer_world::{NetCommand, WorldEvent};

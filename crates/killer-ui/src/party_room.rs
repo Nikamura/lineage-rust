@@ -5,6 +5,7 @@ use crate::draw::DrawList;
 use crate::font::BitmapFont;
 use crate::list_ctrl::{BigIcon, ColumnContract, ListCell, ListContract, ListCtrl, ListRow, Pressed, TAB_TEXTURES, wtoi};
 use crate::window::{Rect, WindowId};
+use crate::xdat_view::{EDIT_BOX_LEFT, EDIT_BOX_MID, EDIT_BOX_RIGHT};
 
 pub const MAKING_SIZE: (i32, i32) = (356, 141);
 pub const MAKING_INITIAL_POSITION: crate::initial_position::InitialPosition = crate::initial_position::InitialPosition {
@@ -28,7 +29,70 @@ pub const OK_RECT: Rect = Rect::new(101, 110, 76, 23);
 pub const CANCEL_RECT: Rect = Rect::new(181, 110, 76, 23);
 pub const TITLE_MAX_LENGTH: usize = 300;
 pub const LABEL_Y: [i32; 5] = [20, 40, 60, 60, 60];
+/// The right end of each label.
 pub const LABEL_X: [i32; 5] = [94, 94, 94, 164, 288];
+
+/// Where the parts of the form are. Interlude has a sentence above them, texts in front and frames around the fields.
+#[derive(Debug, PartialEq, Eq)]
+pub struct MakingLayout {
+    title: Rect,
+    members: Rect,
+    min_level: Rect,
+    max_level: Rect,
+    label_y: [i32; 5],
+    /// Where the texts of the lowest and the highest level begin. C4 has none.
+    level_label_x: Option<[i32; 2]>,
+    heading: (i32, i32),
+    framed: bool,
+}
+
+pub static MAKING_C4: MakingLayout = MakingLayout {
+    title: TITLE_RECT,
+    members: MEMBERS_RECT,
+    min_level: MIN_LEVEL_RECT,
+    max_level: MAX_LEVEL_RECT,
+    label_y: LABEL_Y,
+    level_label_x: None,
+    heading: (17, 20),
+    framed: false,
+};
+
+/// `PartyMatchMakeRoomWnd` in Interlude's `Interface.xdat`.
+pub static MAKING_INTERLUDE: MakingLayout = MakingLayout {
+    title: Rect::new(103, 42, 236, 17),
+    members: Rect::new(103, 62, 40, 17),
+    min_level: Rect::new(131, 82, 26, 17),
+    max_level: Rect::new(201, 82, 26, 17),
+    label_y: [45, 65, 85, 85, 85],
+    level_label_x: Some([102, 172]),
+    heading: (17, 20),
+    framed: true,
+};
+
+const HEADING_COLOR: crate::color::Argb = crate::color::Argb(0xffaf_9779);
+const LABEL_SYSSTRINGS: [u32; 5] = [413, 1042, 1030, 1043, 1044];
+/// A new room, a new room to invite somebody to, and other settings for one's own.
+const HEADING_SYSSTRINGS: [u32; 3] = [1457, 1458, 1460];
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MakingLabels {
+    pub fields: [String; 5],
+    pub headings: [String; 3],
+    pub ok: String,
+    pub cancel: String,
+}
+
+impl MakingLabels {
+    pub fn from_sysstrings(lookup: impl Fn(u32) -> Option<String>) -> Self {
+        Self::for_layout(crate::minimap::interlude(), lookup)
+    }
+
+    fn for_layout(interlude: bool, lookup: impl Fn(u32) -> Option<String>) -> Self {
+        let text = |id| lookup(id).unwrap_or_default();
+        let shown = |id| if interlude { text(id) } else { String::new() };
+        Self { fields: LABEL_SYSSTRINGS.map(shown), headings: HEADING_SYSSTRINGS.map(shown), ok: text(140), cancel: text(141) }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MakingHit {
@@ -54,7 +118,10 @@ pub struct MakingData {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MakingView {
     pub id: WindowId,
+    layout: &'static MakingLayout,
     pub room_id: i32,
+    /// Whether somebody is invited as soon as the room exists.
+    pub invites: bool,
     pub loot_type: i32,
     pub location: i32,
     pub title: TextInput,
@@ -62,6 +129,7 @@ pub struct MakingView {
     pub min_level: TextInput,
     pub max_level: TextInput,
     pub labels: [String; 5],
+    headings: [String; 3],
     pub ok: TextButton,
     pub cancel: TextButton,
     pub pressed: Option<MakingHit>,
@@ -69,26 +137,41 @@ pub struct MakingView {
 }
 
 impl MakingView {
-    pub fn new(labels: [String; 5], ok: &str, cancel: &str) -> Self {
+    pub fn new(labels: MakingLabels) -> Self {
+        Self::with_layout(labels, if crate::minimap::interlude() { &MAKING_INTERLUDE } else { &MAKING_C4 })
+    }
+
+    fn with_layout(labels: MakingLabels, layout: &'static MakingLayout) -> Self {
         Self {
             id: WindowId::PARTY_ROOM_MAKING,
+            layout,
             room_id: 0,
+            invites: false,
             loot_type: 0,
             location: 0,
             title: TextInput::default(),
-            members: crate::combo::ComboBox::new(MEMBERS_RECT, (2..=12).map(|count| count.to_string()).collect(), 13),
+            members: crate::combo::ComboBox::new(layout.members, (2..=12).map(|count| count.to_string()).collect(), 13),
             min_level: TextInput::new("1"),
             max_level: TextInput::new("78"),
-            labels,
-            ok: TextButton::new(OK_RECT, BUTTON_NORMAL, BUTTON_DOWN, ok),
-            cancel: TextButton::new(CANCEL_RECT, BUTTON_NORMAL, BUTTON_DOWN, cancel),
+            ok: TextButton::new(OK_RECT, BUTTON_NORMAL, BUTTON_DOWN, &labels.ok),
+            cancel: TextButton::new(CANCEL_RECT, BUTTON_NORMAL, BUTTON_DOWN, &labels.cancel),
+            labels: labels.fields,
+            headings: labels.headings,
             pressed: None,
             focus: None,
         }
     }
 
+    pub fn set_labels(&mut self, labels: MakingLabels) {
+        self.ok.label = labels.ok;
+        self.cancel.label = labels.cancel;
+        self.labels = labels.fields;
+        self.headings = labels.headings;
+    }
+
     pub fn set_data(&mut self, data: &MakingData) {
         self.room_id = data.room_id;
+        self.invites = false;
         self.loot_type = data.loot_type;
         self.location = data.location;
         self.title.text = data.title.clone();
@@ -129,10 +212,10 @@ impl MakingView {
 
     pub fn hit(&self, x: i32, y: i32) -> Option<MakingHit> {
         if self.members.open && self.members.expanded_rect().contains(x, y) { return Some(MakingHit::Members); }
-        if TITLE_RECT.contains(x, y) { return Some(MakingHit::Title); }
-        if MEMBERS_RECT.contains(x, y) { return Some(MakingHit::Members); }
-        if MIN_LEVEL_RECT.contains(x, y) { return Some(MakingHit::MinLevel); }
-        if MAX_LEVEL_RECT.contains(x, y) { return Some(MakingHit::MaxLevel); }
+        if self.layout.title.contains(x, y) { return Some(MakingHit::Title); }
+        if self.layout.members.contains(x, y) { return Some(MakingHit::Members); }
+        if self.layout.min_level.contains(x, y) { return Some(MakingHit::MinLevel); }
+        if self.layout.max_level.contains(x, y) { return Some(MakingHit::MaxLevel); }
         if self.ok.contains(x, y) { return Some(MakingHit::Ok); }
         if self.cancel.contains(x, y) { return Some(MakingHit::Cancel); }
         None
@@ -175,14 +258,34 @@ impl MakingView {
 
     pub fn paint(&self, list: &mut DrawList, x: i32, y: i32, font: &BitmapFont, alpha: f32) {
         list.draw_texture(x, y, MAKING_SIZE.0, MAKING_SIZE.1, 0, 0, MAKING_SIZE.0, MAKING_SIZE.1, MAKING_BACK, alpha);
-        for i in 0..self.labels.len() {
-            if !self.labels[i].is_empty() {
-                list.draw_text(x + LABEL_X[i] - font.measure(&self.labels[i]) as i32, y + LABEL_Y[i], TEXT, &self.labels[i], font);
-            }
+        let heading = match (self.room_id, self.invites) {
+            (0, false) => 0,
+            (0, true) => 1,
+            _ => 2,
+        };
+        let (heading_x, heading_y) = self.layout.heading;
+        list.draw_text(x + heading_x, y + heading_y, HEADING_COLOR, &self.headings[heading], font);
+        for (i, label) in self.labels.iter().enumerate() {
+            let label_x = match self.layout.level_label_x {
+                Some(starts) if i >= 3 => starts[i - 3],
+                _ => LABEL_X[i] - font.measure(label) as i32,
+            };
+            list.draw_text(x + label_x, y + self.layout.label_y[i], TEXT, label, font);
         }
-        list.draw_text_clipped(x + TITLE_RECT.x, y + TITLE_RECT.y, TITLE_RECT.w, TEXT, &self.title.text, font);
-        list.draw_text_clipped(x + MIN_LEVEL_RECT.x, y + MIN_LEVEL_RECT.y, MIN_LEVEL_RECT.w, TEXT, &self.min_level.text, font);
-        list.draw_text_clipped(x + MAX_LEVEL_RECT.x, y + MAX_LEVEL_RECT.y, MAX_LEVEL_RECT.w, TEXT, &self.max_level.text, font);
+        for (rect, input) in [
+            (self.layout.title, &self.title),
+            (self.layout.min_level, &self.min_level),
+            (self.layout.max_level, &self.max_level),
+        ] {
+            let mut inset = 0;
+            if self.layout.framed {
+                inset = 2;
+                for (texture, at, w) in [(EDIT_BOX_LEFT, 0, 8), (EDIT_BOX_MID, 8, rect.w - 16), (EDIT_BOX_RIGHT, rect.w - 8, 8)] {
+                    list.draw_texture(x + rect.x + at, y + rect.y, w, rect.h, 0, 0, 8, 17, texture, alpha);
+                }
+            }
+            list.draw_text_clipped(x + rect.x + inset, y + rect.y + inset, rect.w - 2 * inset, TEXT, &input.text, font);
+        }
         self.ok.paint(list, x, y, self.pressed == Some(MakingHit::Ok), font);
         self.cancel.paint(list, x, y, self.pressed == Some(MakingHit::Cancel), font);
         self.members.paint(list, (x, y), font, self.members.open, self.pressed == Some(MakingHit::Members));
@@ -202,8 +305,59 @@ pub fn grip() -> Rect {
     Rect::new(0, 0, MAKING_SIZE.0, 17)
 }
 
-pub fn room_grip() -> Rect {
-    Rect::new(0, 0, ROOM_SIZE.0, 20)
+/// Where the parts of the room window are. Interlude's is narrower and higher than C4's, like its background.
+#[derive(Debug, PartialEq, Eq)]
+pub struct RoomLayout {
+    pub size: (i32, i32),
+    back: Rect,
+    frame: crate::frame_contract::FrameContract,
+    list: ListContract,
+    chat: Rect,
+    chat_visible: i32,
+    edit: Rect,
+    buttons: [Rect; 4],
+    waiting: Rect,
+}
+
+pub static ROOM_C4: RoomLayout = RoomLayout {
+    size: ROOM_SIZE,
+    back: ROOM_BACK_RECT,
+    frame: ROOM_FRAME,
+    list: ROOM_LIST,
+    chat: ROOM_CHAT_RECT,
+    chat_visible: ROOM_CHAT_VISIBLE,
+    edit: ROOM_EDIT.rect,
+    buttons: ROOM_BUTTON_RECTS,
+    waiting: ROOM_WAITING_RECT,
+};
+
+const INTERLUDE_ROOM_COLUMNS: [ColumnContract; 5] = room_columns([174, 54, 74, 122, 111]);
+
+/// `PartyMatchRoomWnd` in Interlude's `Interface.xdat`.
+pub static ROOM_INTERLUDE: RoomLayout = RoomLayout {
+    size: (550, 486),
+    back: Rect::new(0, 20, 550, 466),
+    frame: crate::frame_contract::FrameContract { rect: Rect::new(0, 0, 550, 20), ..ROOM_FRAME },
+    list: ListContract {
+        child: crate::child_contract::ChildContract { rect: Rect::new(7, 123, 536, 172), ..ROOM_LIST_CHILD },
+        columns: &INTERLUDE_ROOM_COLUMNS,
+    },
+    chat: Rect::new(7, 302, 536, 127),
+    // The file says 8 lines of 15 pixels; ours are 17 high.
+    chat_visible: 7,
+    edit: Rect::new(7, 432, 436, 17),
+    buttons: [Rect::new(248, 457, 66, 21), Rect::new(323, 457, 66, 21), Rect::new(398, 457, 66, 21), Rect::new(473, 457, 66, 21)],
+    waiting: Rect::new(173, 457, 66, 21),
+};
+
+pub fn room_layout() -> &'static RoomLayout {
+    if crate::minimap::interlude() { &ROOM_INTERLUDE } else { &ROOM_C4 }
+}
+
+impl RoomLayout {
+    pub fn grip(&self) -> Rect {
+        self.frame.rect
+    }
 }
 
 pub const ROOM_SIZE: (i32, i32) = (600, 431);
@@ -252,7 +406,10 @@ pub const ROOM_BUTTON_RECTS: [Rect; 4] = [
 /// Who waits for a room: Interlude has this button, C4 has no text for it.
 pub const ROOM_WAITING_RECT: Rect = Rect::new(223, 402, 66, 21);
 pub const ROOM_WAITING_SYSSTRING: u32 = 1378;
-pub const ROOM_BUTTON_SYSSTRINGS: [u32; 4] = [1032, 1033, 396, 908];
+pub const ROOM_BUTTON_SYSSTRINGS: [u32; 4] = [1032, 1033, 396, TERMINATE];
+const TERMINATE: u32 = 908;
+/// What Interlude calls the button that C4 calls "Terminate".
+const EXIT: u32 = 1459;
 pub const ROOM_BUTTON_NORMAL: &str = "L2UI_CH3.Button.SmallButton2";
 pub const ROOM_BUTTON_DOWN: &str = "L2UI_CH3.Button.SmallButton2_down";
 pub const ROOM_INFO_SYSSTRINGS: [u32; 6] = [416, 413, 1029, 1036, 489, 1030];
@@ -288,17 +445,20 @@ pub const ROOM_LIST_CHILD: crate::child_contract::ChildContract = crate::child_c
     ],
     textures: &[],
 };
-const fn room_column(index: usize) -> ColumnContract {
-    ColumnContract {
-        width: ROOM_COLUMN_WIDTHS[index],
-        height: ROOM_HEADER_HEIGHT,
-        sysstring: ROOM_COLUMN_SYSSTRINGS[index] as i32,
-        flag_c: 1,
-        flag_10: COLUMN_NUMERIC[index] as u32,
-        textures: TAB_TEXTURES,
+const fn room_columns(widths: [i32; 5]) -> [ColumnContract; 5] {
+    const fn column(widths: [i32; 5], index: usize) -> ColumnContract {
+        ColumnContract {
+            width: widths[index],
+            height: ROOM_HEADER_HEIGHT,
+            sysstring: ROOM_COLUMN_SYSSTRINGS[index] as i32,
+            flag_c: 1,
+            flag_10: COLUMN_NUMERIC[index] as u32,
+            textures: TAB_TEXTURES,
+        }
     }
+    [column(widths, 0), column(widths, 1), column(widths, 2), column(widths, 3), column(widths, 4)]
 }
-pub const ROOM_COLUMNS: [ColumnContract; 5] = [room_column(0), room_column(1), room_column(2), room_column(3), room_column(4)];
+pub const ROOM_COLUMNS: [ColumnContract; 5] = room_columns(ROOM_COLUMN_WIDTHS);
 pub const ROOM_LIST: ListContract = ListContract { child: ROOM_LIST_CHILD, columns: &ROOM_COLUMNS };
 pub const ROW_TIP_CLASS_COLUMN: usize = 1;
 pub const NULL_TEXT: &str = "(null)";
@@ -339,7 +499,7 @@ impl RoomLabels {
             title: text(389),
             info: ROOM_INFO_SYSSTRINGS.map(text),
             columns: ROOM_COLUMN_SYSSTRINGS.map(text),
-            buttons: ROOM_BUTTON_SYSSTRINGS.map(text),
+            buttons: ROOM_BUTTON_SYSSTRINGS.map(|id| text(if id == TERMINATE && crate::minimap::interlude() { EXIT } else { id })),
             waiting: text(ROOM_WAITING_SYSSTRING),
             roles: ROLE_SYSSTRINGS.map(text),
             loot: LOOT_SYSSTRINGS.map(text),
@@ -472,6 +632,7 @@ pub enum RoomAction {
 #[derive(Debug, Clone)]
 pub struct PartyRoomView {
     pub id: WindowId,
+    layout: &'static RoomLayout,
     pub labels: RoomLabels,
     pub frame: crate::frame::FrameCtrl,
     pub info: RoomInfo,
@@ -485,27 +646,32 @@ pub struct PartyRoomView {
     pub pressed: Option<RoomHit>,
 }
 
-fn waiting_button(labels: &RoomLabels) -> TextButton {
-    let mut button = TextButton::new(ROOM_WAITING_RECT, ROOM_BUTTON_NORMAL, ROOM_BUTTON_DOWN, &labels.waiting);
+fn waiting_button(labels: &RoomLabels, layout: &RoomLayout) -> TextButton {
+    let mut button = TextButton::new(layout.waiting, ROOM_BUTTON_NORMAL, ROOM_BUTTON_DOWN, &labels.waiting);
     button.enabled = !labels.waiting.is_empty();
     button
 }
 
 impl PartyRoomView {
     pub fn new(labels: RoomLabels) -> Self {
-        let mut edit = crate::edit_box::EditBox::from_contract(&ROOM_EDIT);
+        Self::with_layout(labels, room_layout())
+    }
+
+    fn with_layout(labels: RoomLabels, layout: &'static RoomLayout) -> Self {
+        let mut edit = crate::edit_box::EditBox::from_contract(&crate::child_contract::ChildContract { rect: layout.edit, ..ROOM_EDIT });
         edit.set_max_len(crate::chat::MAX_MESSAGE as i32);
         Self {
             id: WindowId::PARTY_ROOM,
-            frame: ROOM_FRAME.build(|_| labels.title.clone()),
-            buttons: std::array::from_fn(|i| TextButton::new(ROOM_BUTTON_RECTS[i], ROOM_BUTTON_NORMAL, ROOM_BUTTON_DOWN, &labels.buttons[i])),
-            waiting: waiting_button(&labels),
+            layout,
+            frame: layout.frame.build(|_| labels.title.clone()),
+            buttons: std::array::from_fn(|i| TextButton::new(layout.buttons[i], ROOM_BUTTON_NORMAL, ROOM_BUTTON_DOWN, &labels.buttons[i])),
+            waiting: waiting_button(&labels, layout),
             labels,
             info: RoomInfo::default(),
             role: 0,
             members: Vec::new(),
-            list: ListCtrl::from_contract(&ROOM_LIST),
-            chat: crate::text_list::TextList::new(ROOM_CHAT_ID, ROOM_CHAT_RECT, ROOM_CHAT_MAX_LINES, ROOM_CHAT_VISIBLE, true),
+            list: ListCtrl::from_contract(&layout.list),
+            chat: crate::text_list::TextList::new(ROOM_CHAT_ID, layout.chat, ROOM_CHAT_MAX_LINES, layout.chat_visible, true),
             edit,
             pressed: None,
         }
@@ -516,7 +682,7 @@ impl PartyRoomView {
         for (button, label) in self.buttons.iter_mut().zip(&labels.buttons) {
             button.label = label.clone();
         }
-        self.waiting = waiting_button(&labels);
+        self.waiting = waiting_button(&labels, self.layout);
         self.labels = labels;
     }
 
@@ -652,7 +818,7 @@ impl PartyRoomView {
     }
 
     pub fn hit(&self, x: i32, y: i32) -> Option<RoomHit> {
-        match ROOM_FRAME.hit(&self.frame, (0, 0), (x, y)) {
+        match self.layout.frame.hit(&self.frame, (0, 0), (x, y)) {
             Some(crate::frame_contract::FrameHit::Close) => return Some(RoomHit::Close),
             Some(crate::frame_contract::FrameHit::Minimize) => return Some(RoomHit::Minimize),
             _ => {}
@@ -671,7 +837,7 @@ impl PartyRoomView {
         if self.chat.rect.contains(x, y) {
             return Some(RoomHit::Chat);
         }
-        if ROOM_LIST_RECT.contains(x, y) {
+        if self.layout.list.child.rect.contains(x, y) {
             match self.list.child_at(x, y) {
                 Some(Pressed::Header(column)) => return Some(RoomHit::Header(column)),
                 Some(Pressed::Up | Pressed::Down | Pressed::Slider) => return Some(RoomHit::Scroll),
@@ -775,7 +941,7 @@ impl PartyRoomView {
     }
 
     pub fn wheel(&mut self, x: i32, y: i32, delta: i32) -> bool {
-        if ROOM_LIST_RECT.contains(x, y) {
+        if self.layout.list.child.rect.contains(x, y) {
             self.list.wheel(delta as i16);
             return true;
         }
@@ -803,17 +969,17 @@ impl PartyRoomView {
     }
 
     pub fn paint(&self, list: &mut DrawList, x: i32, y: i32, font: &BitmapFont, alpha: f32) {
-        ROOM_FRAME.paint(&self.frame, list, (x, y), font, alpha);
+        self.layout.frame.paint(&self.frame, list, (x, y), font, alpha);
         let start = list.quads.len();
         list.draw_texture(
-            x + ROOM_BACK_RECT.x,
-            y + ROOM_BACK_RECT.y,
-            ROOM_BACK_RECT.w,
-            ROOM_BACK_RECT.h,
+            x + self.layout.back.x,
+            y + self.layout.back.y,
+            self.layout.back.w,
+            self.layout.back.h,
             0,
             0,
-            ROOM_BACK_RECT.w,
-            ROOM_BACK_RECT.h,
+            self.layout.back.w,
+            self.layout.back.h,
             ROOM_BACK,
             alpha,
         );
@@ -824,7 +990,7 @@ impl PartyRoomView {
             list.draw_text(x + right - font.measure(label) as i32, y + row_y, ROOM_LABEL_COLOR, label, font);
             list.draw_text(x + ROOM_INFO_VALUE_X[index], y + row_y, ROOM_VALUE_COLOR, &values[index], font);
         }
-        list.clip_from(start, Rect::new(x, y, ROOM_SIZE.0, ROOM_SIZE.1));
+        list.clip_from(start, Rect::new(x, y, self.layout.size.0, self.layout.size.1));
         self.paint_list(list, x, y, font);
         self.chat.paint(list, (x, y), font);
         self.edit.paint(list, (x, y), &crate::edit_box::FontMetrics(font), font);
@@ -842,7 +1008,7 @@ impl PartyRoomView {
         self.list.paint_header(&mut body, (x, y), font, &|id| {
             ROOM_COLUMN_SYSSTRINGS.iter().position(|column| *column as i32 == id).map(|index| self.labels.columns[index].clone())
         });
-        list.append_clipped(body, Rect::new(x + ROOM_LIST_RECT.x, y + ROOM_LIST_RECT.y, ROOM_LIST_RECT.w, ROOM_LIST_RECT.h));
+        list.append_clipped(body, Rect::new(x + self.layout.list.child.rect.x, y + self.layout.list.child.rect.y, self.layout.list.child.rect.w, self.layout.list.child.rect.h));
     }
 
     fn row(&self, member: &MemberValues) -> RoomMember {
@@ -874,7 +1040,45 @@ mod tests {
     use super::*;
 
     fn view() -> MakingView {
-        MakingView::new(["".into(), "".into(), "".into(), "".into(), "".into()], "OK", "Cancel")
+        MakingView::new(MakingLabels { ok: "OK".into(), cancel: "Cancel".into(), ..Default::default() })
+    }
+
+    #[test]
+    fn interlude_has_its_own_places_in_the_room_window() {
+        let view = PartyRoomView::with_layout(RoomLabels::from_sysstrings(|id| Some(format!("s{id}"))), &ROOM_INTERLUDE);
+        for (rect, hit) in ROOM_INTERLUDE.buttons.into_iter().zip(BUTTON_HITS).chain([
+            (ROOM_INTERLUDE.waiting, RoomHit::Waiting), (ROOM_INTERLUDE.edit, RoomHit::Edit), (ROOM_INTERLUDE.chat, RoomHit::Chat),
+            (Rect::new(527, 3, 15, 15), RoomHit::Close), (Rect::new(510, 3, 15, 15), RoomHit::Minimize),
+        ]) {
+            assert_eq!(view.hit(rect.x + rect.w / 2, rect.y + rect.h / 2), Some(hit));
+            assert!(rect.x + rect.w <= 550 && rect.y + rect.h <= 486, "{hit:?}");
+        }
+        assert_eq!(view.hit(7 + 174 + 1, 124), Some(RoomHit::Header(1)));
+    }
+
+    #[test]
+    fn interlude_names_the_fields_of_a_new_room_and_says_what_is_about_to_happen() {
+        let glyphs: Vec<[i32; 4]> = (0..95).map(|i| [i * 7, 6, 0, 13]).collect();
+        let font = BitmapFont::new("f".into(), crate::font::Glyphs::parse(&crate::font::gly(&[(0x20, &glyphs)], (1024, 128))).unwrap());
+        let texts = |view: &MakingView| {
+            let mut list = DrawList { capture_text: true, ..Default::default() };
+            view.paint(&mut list, 0, 0, &font, 1.0);
+            list.text_runs.iter().map(|run| run.text.to_string()).collect::<Vec<_>>()
+        };
+        let labels = |interlude| MakingLabels::for_layout(interlude, |id| Some(format!("s{id}")));
+        let mut view = MakingView::with_layout(labels(true), &MAKING_INTERLUDE);
+        for text in ["s413", "s1042", "s1030", "s1043", "s1044", "s1457"] {
+            assert!(texts(&view).iter().any(|shown| shown == text), "{text}");
+        }
+        view.invites = true;
+        assert!(texts(&view).iter().any(|text| text == "s1458"));
+        view.set_data(&MakingData { room_id: 7, ..view.data() });
+        assert!(texts(&view).iter().any(|text| text == "s1460"));
+        assert_eq!(view.hit(110, 50), Some(MakingHit::Title));
+        assert_eq!(view.hit(110, 70), Some(MakingHit::Members));
+        assert_eq!(view.hit(140, 90), Some(MakingHit::MinLevel));
+        assert_eq!(view.hit(210, 90), Some(MakingHit::MaxLevel));
+        assert!(!texts(&MakingView::with_layout(labels(false), &MAKING_C4)).iter().any(|text| text.starts_with("s1") && text.len() > 4));
     }
 
     #[test]

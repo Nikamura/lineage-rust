@@ -144,7 +144,9 @@ pub struct Window {
     pub initial_position: Option<crate::initial_position::InitialPosition>,
     pub owner: Option<crate::window_owner::WindowOwner>,
     pub registration: Option<crate::window_owner::WindowRegistration>,
+    /// The share of the free space on each axis, as bits, and the place that it led to.
     rearrange_scale: (u32, u32),
+    rearranged_to: Option<(i32, i32)>,
 }
 
 pub const STYLE_VISIBLE: u32 = 0x2;
@@ -159,7 +161,7 @@ impl Window {
     }
 
     pub fn new(id: WindowId, rect: Rect, grip: Rect) -> Window {
-        Window { instance: crate::window_instance::WindowInstance::default(), id, rect, grip, visible: true, initial_position: None, owner: None, registration: None, rearrange_scale: (0, 0) }
+        Window { instance: crate::window_instance::WindowInstance::default(), id, rect, grip, visible: true, initial_position: None, owner: None, registration: None, rearrange_scale: (0, 0), rearranged_to: None }
     }
 
     pub fn instance(&self) -> crate::window_instance::WindowInstance { self.instance.clone() }
@@ -315,11 +317,14 @@ impl Desktop {
     pub fn rearrange(&mut self, new: (i32, i32)) {
         let old = self.size;
         for window in &mut self.windows {
-            let (dx, scale_x) = rearranged(window.rect.x, window.rect.w, old.0, new.0, f32::from_bits(window.rearrange_scale.0));
-            let (dy, scale_y) = rearranged(window.rect.y, window.rect.h, old.1, new.1, f32::from_bits(window.rearrange_scale.1));
+            // A window that somebody put elsewhere since has a new share, however little space there is to measure it.
+            let (moved_x, moved_y) = window.rearranged_to.map_or((true, true), |to| (to.0 != window.rect.x, to.1 != window.rect.y));
+            let (dx, scale_x) = rearranged(window.rect.x, window.rect.w, old.0, new.0, f32::from_bits(window.rearrange_scale.0), moved_x);
+            let (dy, scale_y) = rearranged(window.rect.y, window.rect.h, old.1, new.1, f32::from_bits(window.rearrange_scale.1), moved_y);
             window.rearrange_scale = (scale_x.to_bits(), scale_y.to_bits());
             window.rect.x = window.rect.x.wrapping_add(dx);
             window.rect.y = window.rect.y.wrapping_add(dy);
+            window.rearranged_to = Some((window.rect.x, window.rect.y));
         }
         self.size = new;
     }
@@ -360,10 +365,13 @@ pub fn clamp_to_screen(rect: Rect, screen: (i32, i32)) -> Rect {
     Rect { x: rect.x.min(screen.0 - rect.w).max(0), y: rect.y.min(screen.1 - rect.h).max(0), ..rect }
 }
 
-fn rearranged(pos: i32, extent: i32, old: i32, new: i32, mut scale: f32) -> (i32, f32) {
+fn rearranged(pos: i32, extent: i32, old: i32, new: i32, mut scale: f32, moved: bool) -> (i32, f32) {
     let extent_f = extent as f32;
-    if f64::from(extent_f) + 200.0 < f64::from(old as f32) {
-        scale = (f64::from(pos) / (f64::from(old as f32) - f64::from(extent_f))) as f32;
+    if f64::from(extent_f) + if moved { 0.0 } else { 200.0 } < f64::from(old as f32) {
+        scale = (f64::from(pos.max(0)) / (f64::from(old as f32) - f64::from(extent_f))) as f32;
+    }
+    if old == new && extent < new {
+        return (0, scale);
     }
     let mut delta = pos.wrapping_neg() as f32;
     if extent_f < new as f32 {
@@ -612,6 +620,37 @@ mod tests {
         desktop.rearrange((400, 100));
         assert_eq!(desktop.window(WindowId::CHAT).unwrap().rect.x, 0);
         assert_eq!(desktop.window(WindowId::SHORTCUT).unwrap().rect.x, 0);
-        assert_eq!(desktop.window(WindowId::SHORTCUT).unwrap().rect.y, 0);
+        assert_eq!(desktop.window(WindowId::SHORTCUT).unwrap().rect.y, 40);
+    }
+
+    #[test]
+    fn a_window_almost_as_high_as_the_screen_stays_where_it_was_put() {
+        let bar = |x, y| Window::new(WindowId::SHORTCUT, Rect::new(x, y, 46, 504), Rect::new(0, 0, 46, 14));
+        let place = |desktop: &Desktop| desktop.window(WindowId::SHORTCUT).map(|window| (window.rect.x, window.rect.y)).unwrap();
+        for height in [505, 657, 703, 704, 705, 1000] {
+            // Every place, and the default one in the middle at the right edge.
+            for at in (0..=height - 504).map(|y| (972, y)).chain([(1234, height / 2 - 252)]) {
+                let mut desktop = Desktop::new((1280, height));
+                desktop.windows.push(bar(at.0, at.1));
+                for _ in 0..3 {
+                    desktop.rearrange((1280, height));
+                    assert_eq!(place(&desktop), at, "{height}");
+                }
+            }
+        }
+        // It keeps its share of the free space when the window changes, and has a new one once it is dragged.
+        let mut desktop = Desktop::new((1280, 657));
+        desktop.windows.push(bar(972, 90));
+        desktop.rearrange((1280, 1000));
+        assert_eq!(place(&desktop), (972, 291));
+        desktop.rearrange((1280, 400));
+        assert_eq!(place(&desktop), (972, 0));
+        desktop.rearrange((1280, 657));
+        assert!((89..=90).contains(&place(&desktop).1), "{:?}", place(&desktop));
+        desktop.window_mut(WindowId::SHORTCUT).unwrap().rect.y = 30;
+        desktop.rearrange((1280, 657));
+        assert_eq!(place(&desktop), (972, 30));
+        desktop.rearrange((1280, 810));
+        assert_eq!(place(&desktop), (972, 60));
     }
 }
