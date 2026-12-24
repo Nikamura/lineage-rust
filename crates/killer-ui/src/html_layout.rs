@@ -40,14 +40,14 @@ pub struct Leaf {
     pub end: i32,
     pub subtype: i32,
     pub text: String,
-    pub colors: String,
+    pub colors: Vec<(usize, usize, Argb)>,
     pub action: String,
     pub message: String,
 }
 
 impl Leaf {
     fn new(kind: LeafKind) -> Leaf {
-        Leaf { kind, is_text: false, x: 0, y: 0, w: 0, h: 0, min_w: 0, wrap_w: 0, align: 0, start: 0, end: 0, subtype: 0, text: String::new(), colors: String::new(), action: String::new(), message: String::new() }
+        Leaf { kind, is_text: false, x: 0, y: 0, w: 0, h: 0, min_w: 0, wrap_w: 0, align: 0, start: 0, end: 0, subtype: 0, text: String::new(), colors: Vec::new(), action: String::new(), message: String::new() }
     }
 }
 
@@ -802,35 +802,10 @@ pub struct Painted {
     pub height: i32,
 }
 
-pub fn color_segments(display: &str, colors: &str) -> Vec<(usize, usize, Argb)> {
-    let pieces: Vec<&str> = colors.split('\u{1e}').collect();
-    let display: Vec<char> = display.chars().collect();
-    let mut segments = Vec::new();
-    let mut index = 1;
-    while index + 1 < pieces.len() {
-        let needle: Vec<char> = pieces[index + 1].chars().collect();
-        let start = find_chars(&display, &needle);
-        let color = if pieces[index] == "LEVEL" { LEVEL_COLOR } else { crate::html::font_color(pieces[index]) };
-        segments.push((start, start.wrapping_add(needle.len()).wrapping_sub(1), color));
-        index += 2;
-    }
-    segments
-}
-
-fn find_chars(haystack: &[char], needle: &[char]) -> usize {
-    if needle.is_empty() {
-        return 0;
-    }
-    if haystack.len() < needle.len() {
-        return usize::MAX;
-    }
-    (0..=haystack.len() - needle.len()).find(|&start| haystack[start..start + needle.len()] == *needle).unwrap_or(usize::MAX)
-}
-
 fn text_primitive(leaf: &Leaf, x: i32, y: i32, margin: i32, font: &BitmapFont) -> TextDraw {
     let link = matches!(leaf.subtype, 1 | 2 | 9);
     let base = if link { LINK_COLOR } else { TEXT_COLOR };
-    let segments = color_segments(&leaf.text, &leaf.colors);
+    let mut segments = leaf.colors.as_slice();
     let start = x - margin;
     let cells = text_align::glyph_cells(&leaf.text, leaf.wrap_w, font, LANGUAGE, start, true, true);
     let chars: Vec<char> = leaf.text.chars().collect();
@@ -846,12 +821,17 @@ fn text_primitive(leaf: &Leaf, x: i32, y: i32, margin: i32, font: &BitmapFont) -
             underline.push((margin + cell.x, margin + cell.x + cell.advance, y + cell.y + a_height));
         }
         if cell.c != ' ' {
-            let color = segments.iter().find(|(from, to, _)| *from <= cursor && cursor <= *to).map_or(base, |(_, _, color)| *color);
+            while let [(_, to, _), rest @ ..] = segments
+                && *to < cursor
+            {
+                segments = rest;
+            }
+            let color = segments.first().filter(|(from, _, _)| *from <= cursor).map_or(base, |(_, _, color)| *color);
             glyphs.push((margin + cell.x, y + cell.y, cell.c, color));
         }
         cursor += 1;
     }
-    TextDraw { x, y, margin, text: leaf.text.clone(), base, segments, link, action: leaf.action.clone(), message: leaf.message.clone(), subtype: leaf.subtype, width: leaf.wrap_w, glyphs, underline }
+    TextDraw { x, y, margin, text: leaf.text.clone(), base, segments: leaf.colors.clone(), link, action: leaf.action.clone(), message: leaf.message.clone(), subtype: leaf.subtype, width: leaf.wrap_w, glyphs, underline }
 }
 
 fn paint_container(container: &Container, origin: (i32, i32), font: &BitmapFont, out: &mut Painted) {
