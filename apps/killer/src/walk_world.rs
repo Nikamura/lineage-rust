@@ -109,7 +109,7 @@ fn first_floor(position: Vec3, extent: Vec3, top: f32, bottom: f32, mut look: im
     [extent, Vec3::splat(0.1)].into_iter().find_map(|extent| {
         let stop = look(TraceQuery { start: position.with_z(top + extent.z), end: position.with_z(bottom + extent.z), extent, flags: WORLD_FLAGS })?;
         let floor = stop.normal_z >= FLOOR_NORMAL_Z && !stop.inside;
-        floor.then_some(SolidFloor { z: stop.z - extent.z, steep_terrain: stop.terrain && stop.normal_z < WALKABLE_FLOOR_Z })
+        floor.then_some(SolidFloor { z: stop.z - extent.z, steep: stop.normal_z < WALKABLE_FLOOR_Z, terrain: stop.terrain })
     })
 }
 
@@ -831,9 +831,9 @@ mod tests {
     }
 
     #[test]
-    fn only_steep_terrain_counts_as_that() {
-        let steep = |terrain, normal_z| first_floor(Vec3::ZERO, BODY, 23.0, -90.0, |_| Some(Stop { z: 0.0, normal_z, terrain, inside: false })).map(|floor| floor.steep_terrain);
-        assert_eq!([steep(true, 0.6), steep(true, 0.8), steep(false, 0.6)], [Some(true), Some(false), Some(false)]);
+    fn a_floor_keeps_its_slope() {
+        let steep = |terrain, normal_z| first_floor(Vec3::ZERO, BODY, 23.0, -90.0, |_| Some(Stop { z: 0.0, normal_z, terrain, inside: false })).map(|floor| (floor.steep, floor.terrain));
+        assert_eq!([steep(true, 0.6), steep(true, 0.8), steep(false, 0.6)], [Some((true, true)), Some((false, true)), Some((true, false))]);
     }
 
     /// The hill in the Forest of the Dead (Nikamura/l2c6-cn#199) is too steep to walk on, but the server lets people fight
@@ -875,6 +875,39 @@ mod tests {
                 assert!(trace_spawned(&mut client, &mut resources, &views, sky, &[], &[]).unwrap().is_none(), "under the hill at {at}");
             }
         }
+    }
+
+    /// A lift in the Tower of Insolence, somewhere on its way: only the collision knows where it is.
+    #[test]
+    #[ignore = "needs the Interlude client: rides a lift of its Tower of Insolence"]
+    fn a_lift_takes_along_whoever_the_server_puts_on_it() {
+        let root = std::path::PathBuf::from(std::env::var_os("KILLER_INTERLUDE_DIR").expect("KILLER_INTERLUDE_DIR"));
+        let mut client = Client::open(&root).unwrap();
+        let options = killer_assets::options::ClientOptions::load(&mut client).unwrap();
+        let level = Arc::new(client.load_level("23_18").unwrap().level);
+        let ground = crate::ground::GroundGrid::build(&killer_assets::scene::build_scene_with(&mut client, &level, &options, Default::default()));
+        let mut resources = Resources::default();
+        let views = |lift: f32| {
+            let mut placement = level.actors.iter().find(|actor| actor.name == "Mover1").unwrap().placement;
+            placement.location[2] += lift;
+            [View { name: "23_18".into(), level: level.clone(), poses: [("Mover1".into(), killer_assets::collision::world::Pose { placement, mesh: None, disabled: false })].into_iter().collect() }]
+        };
+        let feet = Vec3::new(113252.88, 15914.121, 4594.0);
+        assert_eq!(ground.ground_at(feet.x, feet.y, feet.z + 100.0, feet.z - 100.0), None);
+        let mut me = crate::characters::demo_entity(1, killer_world::EntityKind::Npc { npc_id: 1, rhand: 0, chest: 0, lhand: 0, attackable: false }, feet, 0, BODY.z);
+        me.collision_radius = BODY.x;
+        let stood = ground.place_with(&mut me, |top, bottom| solid_floor(&mut client, &mut resources, &views(300.0), feet, BODY, top, bottom));
+        assert_eq!(stood, Stood::Ground);
+        let (mut world, mut state) = (killer_world::World { me: Some(me), ..Default::default() }, WalkState::default());
+        state.stood(1, stood, false);
+        for frame in 1..=60 {
+            let before = state.snapshot(&world);
+            world.tick(1.0 / 30.0);
+            let (_, error) = walk_entities(&mut client, &mut resources, &mut state, &mut world, Frame { before: &before, views: &views(300.0 - 2.0 * frame as f32), spawned: &[], dt: 1.0 / 30.0, options: &options });
+            assert_eq!(error, None);
+        }
+        let left = world.me.unwrap().position.z - BODY.z - (feet.z - 120.0);
+        assert!((0.0..12.0).contains(&left), "{left} over the lift");
     }
 
     /// The server says somebody stands on the far side of a wall in Giran. Lying or standing, they are stopped by the wall
