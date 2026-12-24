@@ -499,6 +499,50 @@ for (const [what,leave] of [
     assert.equal(messages.some(message=>message.type==='entered'),false);
 });
 
+// The engine asks for the map of the first one watched, which is still being prepared when the viewer goes on.
+const farAway=station+`
+    client.settings=()=>'{}';client.leave_feed=()=>{};client.loading_stats=()=>'{}';
+    client.begin_world=()=>{state.begun=true;};client.step_world=()=>{state.stepped=true;return '{"entered":true}';};
+    client.game_receive=bytes=>{state.received.push([...bytes]);return bytes[0]===1?'{"loadWorld":"23_24"}':'{}';};
+    preparation={run:()=>new Promise(resolve=>{state.prepared=resolve;}),cancel(){state.cancelled=(state.cancelled??0)+1;}};
+`;
+for (const [what,next] of [
+    ['a slow channel','fetch=()=>new Promise(()=>{});void watch("Cleo","/feed");'],
+    ['a channel that is off the air','state.offline=true;void watch("Cleo","/feed");'],
+    ['no channel','void watch("","/feed");'],
+]) test(`a map that is loading for somebody never brings them into the picture after ${what}`,async()=>{
+    const {messages,state,run}=worker();
+    run(farAway+'void watch("Bora","/feed");');
+    await turn();
+    state.feed.send([1]);
+    await turn();
+    state.feed.send([2]);
+    await turn();
+    assert.equal(run('loading'),true);
+    const before=state.cancelled;
+    run(next);
+    await turn();
+    assert.equal(state.cancelled,before+1,'the preparation ends at once');
+    state.prepared({scene:{},trace:{}});
+    await turn();
+    assert.deepEqual([state.begun,run('loading'),run('pendingPackets.length')],[undefined,false,0]);
+    assert.equal(messages.some(message=>message.type==='entered'),false);
+    assert.equal(JSON.stringify(state.received),'[[1]]');
+});
+
+test('a map that is loading goes on when the feed only breaks off',async()=>{
+    const {messages,state,run}=worker();
+    run(farAway+'void watch("Bora","/feed");');
+    await turn();
+    state.feed.send([1]);
+    await turn();
+    state.feed.end();
+    await turn();
+    state.prepared({scene:{},trace:{}});
+    await turn();
+    assert.equal(messages.find(message=>message.type==='entered')?.name,'Bora');
+});
+
 test('the page hears of the next character when they take over the picture',async()=>{
     const {messages,state,run}=worker();
     run(station+waitingRoom+'void watch("Bora","/feed");');

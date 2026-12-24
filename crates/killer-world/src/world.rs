@@ -1509,7 +1509,10 @@ impl World {
                 let position = Vec3::new(c.x as f32, c.y as f32, c.z as f32);
                 let me = self.is_me(c.object_id) && !self.spectating;
                 let change = WaitChange::from_packet(c.kind);
+                let watched = self.is_me(c.object_id) && self.spectating;
                 self.update(c.object_id, |e| {
+                    // A feed begins with how the character sits or lies. Nobody has seen them yet, so nobody sees them get there.
+                    let unseen = watched && e.anim.pending.contains(&Trigger::Spawn);
                     if !me && c.sitting {
                         movement::settle(e, position);
                     } else if !me && e.vehicle.is_none() {
@@ -1520,7 +1523,7 @@ impl World {
                     if e.sitting != c.sitting {
                         movement::stop(e);
                     }
-                    if let Some(change) = change {
+                    if let Some(change) = change && !unseen {
                         e.anim.push(Trigger::ChangeWaitType { change, from: e.wait_type() });
                     }
                     e.sitting = c.sitting;
@@ -3378,6 +3381,30 @@ mod tests {
             let me = second.me.as_ref().unwrap();
             assert_eq!((me.sitting, me.fake_dead), are, "{was:?} {said:?}");
         }
+    }
+
+    #[test]
+    fn a_feed_shows_somebody_sitting_or_lying_without_the_way_down() {
+        let id = head().object_id;
+        let wait = |kind: i32| WorldEvent::ChangeWaitType(ChangeWaitType { object_id: id, kind, sitting: kind == 0, x: 0, y: 0, z: 0 });
+        for (kind, posture) in [(0, WaitType::Sit), (1, WaitType::Stand), (2, WaitType::FakeDead)] {
+            let mut world = World { spectating: true, ..World::default() };
+            world.apply(&SessionEvent::UserInfo(Box::new(head())));
+            world.apply_world(&wait(kind));
+            let me = world.me.as_mut().unwrap();
+            assert_eq!((me.wait_type(), &me.anim.pending[..]), (posture, &[Trigger::Spawn][..]));
+
+            // Whoever gets up or sits down in front of the viewer does so visibly.
+            me.anim.pending.clear();
+            let next = if kind == 0 { 1 } else { 0 };
+            world.apply_world(&wait(next));
+            assert_eq!(world.me.as_ref().unwrap().anim.pending, [Trigger::ChangeWaitType { change: WaitChange::from_packet(next).unwrap(), from: posture }]);
+        }
+        // The player's own character has always shown it.
+        let mut world = World::default();
+        world.apply(&SessionEvent::UserInfo(Box::new(head())));
+        world.apply_world(&wait(0));
+        assert_eq!(world.me.as_ref().unwrap().anim.pending.len(), 2);
     }
 
     #[test]
