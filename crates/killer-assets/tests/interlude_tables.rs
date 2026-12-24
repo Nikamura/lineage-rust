@@ -53,6 +53,7 @@ fn every_dat_table_reads_on_the_client_in_client_dir() {
     probe!(client, report, "mobskillanimgrp.dat", l2_dat::mobskillanimgrp::read);
     probe!(client, report, "actionname-e.dat", l2_dat::actionname::read);
     probe!(client, report, "commandname-e.dat", l2_dat::commandname::read);
+    probe!(client, report, "optiondata_client-e.dat", l2_dat::optiondata::read);
     probe!(client, report, "obscene-e.dat", |body: &[u8]| l2_dat::obscene::read_as(body, chronicle));
     probe!(client, report, "musicinfo.dat", l2_dat::musicinfo::read);
     probe!(client, report, "entereventgrp.dat", l2_dat::entereventgrp::read);

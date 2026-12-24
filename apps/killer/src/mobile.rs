@@ -276,6 +276,38 @@ impl Layout {
         None
     }
 
+    /// The opponents of a duel stand below the own party while there is room above the stick. Otherwise they go beside it, below
+    /// the target, in as many columns as it takes: the Target button doesn't find them, so each one needs a place to tap.
+    fn arrange_duel(self, ui: &mut GameUi, units: f32, (x, y): (i32, i32)) -> (i32, i32) {
+        let size = |id| ui.desktop.window(id).filter(|w| w.visible).map_or((0, 0), |w| (w.rect.w, w.rect.h));
+        let (status, buffs, party) = (size(Id::STATUS), size(Id::ABNORMAL_STATUS), size(Id::PARTY_STATUS));
+        let count = ui.keys.duel.view.opponents.len();
+        let under_target = (self.target().bottom() * units).ceil() as i32 + 4;
+        let mut below = y + status.1 + buffs.1 + 9 + party.1;
+        if self.portrait() {
+            below = below.max(under_target);
+        }
+        let stick = ((self.stick().y - STICK_REACH) * units) as i32;
+        if below + killer_ui::duel::height(count) <= stick {
+            ui.keys.duel.view.columns = Default::default();
+            return (x, below);
+        }
+        let left = x + status.0.max(party.0) + 4;
+        let mut top = under_target;
+        if x + buffs.0 > left {
+            top = top.max(y + status.1 + buffs.1 + 9);
+        }
+        let (target, radius) = self.action(Button::Target);
+        let (right, bottom) = if self.portrait() {
+            (self.safe.right() - GAP, self.stick().y - STICK_REACH)
+        } else {
+            (target.x - radius - GAP, self.shortcuts().top() - GAP)
+        };
+        let room = ((right * units) as i32 - left, (bottom * units) as i32 - top);
+        ui.keys.duel.view.columns = killer_ui::duel::Columns::fit(count, room);
+        (left, top)
+    }
+
     // Use the same rects for the renderer and the original window hit tests.
     pub fn arrange(self, ui: &mut GameUi, scale: f32, chat: bool) {
         let units = self.density / scale;
@@ -292,6 +324,7 @@ impl Layout {
 
         let buff_h = ui.desktop.window(Id::ABNORMAL_STATUS).filter(|w| w.visible).map_or(0, |w| w.rect.h);
         let status_h = ui.desktop.window(Id::STATUS).map_or(0, |w| w.rect.h);
+        let duel_at = self.arrange_duel(ui, units, (x, y));
         for window in &mut ui.desktop.windows {
             let id = window.id;
             let r = &mut window.rect;
@@ -328,6 +361,10 @@ impl Layout {
                     r.x = x;
                     r.y = y + status_h + buff_h + 9;
                 }
+                killer_ui::duel::WINDOW_ID => {
+                    (r.x, r.y) = duel_at;
+                    (r.w, r.h) = ui.keys.duel.view.size();
+                }
                 Id::SHORTCUT => window.visible = false,
                 Id::TUTORIAL_VIEWER if self.portrait() && window.visible && drag != Some(id) => {
                     r.x = x + (panel_right - x - r.w).max(0) / 2;
@@ -359,6 +396,7 @@ fn panel(id: Id) -> bool {
             | Id::CHAT
             | Id::SYSTEM_MSG
             | Id::MENU
+            | killer_ui::duel::WINDOW_ID
     )
 }
 
@@ -1465,6 +1503,48 @@ mod tests {
         }
         assert!(ui.board.scroll > 0);
         assert!(ui.take_commands().is_empty());
+    }
+
+    #[test]
+    fn every_duel_opponent_has_a_place_to_tap_on_a_phone() {
+        let member = |object_id| killer_ui::party::PartyMemberView {
+            object_id, name: format!("P{object_id}"), class_id: 88, cp: (1, 1), hp: (1, 1), mp: (1, 1), leader: false, buffs: Vec::new(),
+        };
+        for layout in [
+            phone(),
+            Layout::browser((1688, 780), 2., [47., 0., 47., 21.]),
+            Layout::browser((740, 360), 1., [0.; 4]),
+            Layout::browser((390, 844), 1., [0.; 4]),
+            Layout::browser((360, 640), 1., [0.; 4]),
+        ] {
+            for (own, count, buffs) in [(0, 1, 0), (1, 2, 0), (3, 4, 0), (8, 9, 0), (8, 9, 252)] {
+                let mut ui = fixture_ui((1024, 768));
+                ui.keys.duel.view.opponents = (1..=count).map(member).collect();
+                ui.desktop.window_mut(killer_ui::duel::WINDOW_ID).unwrap().visible = true;
+                for (id, w, h) in [(Id::PARTY_STATUS, killer_ui::party::PARTY_WIDTH, own * 46), (Id::ABNORMAL_STATUS, buffs, 50)] {
+                    let window = ui.desktop.window_mut(id).unwrap();
+                    window.visible = w * h > 0;
+                    (window.rect.w, window.rect.h) = (w, h);
+                }
+                let scale = layout.scale(Some(&ui), None);
+                layout.arrange(&mut ui, scale, false);
+                let units = layout.density / scale;
+                let rect = ui.desktop.window(killer_ui::duel::WINDOW_ID).unwrap().rect;
+                let mut found = std::collections::BTreeSet::new();
+                for (px, py) in (0..rect.h).step_by(6).flat_map(|py| (0..rect.w).step_by(6).map(move |px| (px, py))) {
+                    let Some(id) = ui.keys.duel.view.row_at(px, py).map(|member| member.object_id) else { continue };
+                    let p = pos2((rect.x + px) as f32, (rect.y + py) as f32) / units;
+                    let free = layout.hit(p, false, false).is_none() && p.distance(layout.stick()) > STICK_REACH;
+                    let covered = [Id::PARTY_STATUS, Id::ABNORMAL_STATUS, Id::STATUS]
+                        .iter()
+                        .filter_map(|id| ui.desktop.window(*id).filter(|w| w.visible))
+                        .any(|w| w.rect.contains(rect.x + px, rect.y + py));
+                    assert!(layout.safe.contains(p) && free && !covered && !layout.target().contains(p), "{:?} {own} {count} {buffs} {rect:?} {p}", layout.safe);
+                    found.insert(id);
+                }
+                assert_eq!(found.len(), count as usize, "{:?} {own} {count} {rect:?}", layout.safe);
+            }
+        }
     }
 
     #[test]

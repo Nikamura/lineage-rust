@@ -393,6 +393,7 @@ pub struct InventoryItemView {
     pub description: String,
     pub weight: i32,
     pub tip: Option<crate::item_tip::ItemTipData>,
+    pub augmentation: i32,
 }
 
 impl InventoryItemView {
