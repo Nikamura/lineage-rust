@@ -1160,6 +1160,9 @@ pub struct World {
     /// Everybody but `me` whose map tile isn't there yet. They go along at the heights the server names, and
     /// don't fall. `ground_under` and `people_with_new_ground` keep this.
     pub groundless: std::collections::HashSet<i32>,
+    /// Walks that ended with the last step: where that left them, and the height the walk led to. Whoever turns out to have
+    /// no ground there gets that height.
+    pub walks_ended: std::collections::HashMap<i32, (Vec3, f32)>,
     /// `me` is somebody else's character: it follows the server like any other pawn, instead of leading it.
     pub spectating: bool,
     /// A packet has said whether `me` sits, stands or plays dead, which a UserInfo doesn't.
@@ -1381,12 +1384,21 @@ impl World {
 
     pub fn apply_world(&mut self, event: &WorldEvent) {
         let opening = std::mem::take(&mut self.opening);
-        self.follow_without_ground(event);
         self.track_attack_intend(event);
         if matches!(event, WorldEvent::TeleportToLocation(t) if self.is_me(t.target_id)) {
             self.duel.clear();
         }
         self.track_walk_ahead(event);
+        // Whoever has no ground is exactly where the server says. Others may be a little behind, and walk there.
+        let exact = match event {
+            WorldEvent::MoveToLocation(m) => self.groundless.contains(&m.object_id),
+            WorldEvent::MoveToPawn(m) => self.groundless.contains(&m.object_id),
+            WorldEvent::StopMove(s) => self.groundless.contains(&s.object_id),
+            WorldEvent::ValidateLocation(v) => self.groundless.contains(&v.object_id),
+            WorldEvent::ChangeWaitType(c) => self.groundless.contains(&c.object_id),
+            WorldEvent::Attack(a) => self.groundless.contains(&a.attacker_id),
+            _ => false,
+        };
         self.posture_told |= match event {
             WorldEvent::MoveToLocation(m) => self.is_me(m.object_id),
             WorldEvent::ChangeWaitType(c) => self.is_me(c.object_id),
@@ -1425,7 +1437,7 @@ impl World {
                         return;
                     }
                     if !me {
-                        movement::adjust_pawn_location(e, origin);
+                        movement::put_near(e, origin, exact);
                     }
                     e.sitting = false;
                     movement::add_move_to(e, origin, dest);
@@ -1441,7 +1453,7 @@ impl World {
                         movement::settle(e, position);
                     } else if !me && !e.dead && e.vehicle.is_none() {
                         // aboard, the coordinates are the ship's own
-                        movement::adjust_pawn_location(e, position);
+                        movement::put_near(e, position, exact);
                         movement::rest_at(e, position);
                     }
                     movement::stop(e);
@@ -1459,7 +1471,10 @@ impl World {
                         log::debug!("ValidateLocation corrige o personagem em {delta:.1} u (xy)");
                     }
                 } else {
-                    self.update(v.object_id, |e| movement::validate_other(e, position));
+                    self.update(v.object_id, |e| {
+                        movement::put_near(e, position, exact);
+                        movement::validate_other(e, position);
+                    });
                 }
             }
             WorldEvent::TeleportToLocation(t) if self.teleport_fades && t.instant == 0 && self.me.as_ref().is_some_and(|me| me.object_id == t.target_id) => {
@@ -1545,7 +1560,7 @@ impl World {
                         movement::settle(e, position);
                     } else if !me && e.vehicle.is_none() {
                         // aboard, the coordinates are the ship's own
-                        movement::adjust_pawn_location(e, position);
+                        movement::put_near(e, position, exact);
                         movement::rest_at(e, position);
                     }
                     if e.sitting != c.sitting {
@@ -1615,7 +1630,7 @@ impl World {
                 let me = self.is_me(m.object_id) && !self.spectating;
                 self.update(m.object_id, |e| {
                     if !me {
-                        movement::adjust_pawn_location(e, origin);
+                        movement::put_near(e, origin, exact);
                     }
                     match target {
                         Some(position) => movement::follow(e, origin, m.target_id, position, m.distance as f32),
@@ -1707,7 +1722,7 @@ impl World {
                     soulshot_grade: (h.flags & 0x0f) as i32,
                 });
                 self.update(a.attacker_id, |e| {
-                    movement::adjust_pawn_location(e, Vec3::new(a.x as f32, a.y as f32, a.z as f32));
+                    movement::put_near(e, Vec3::new(a.x as f32, a.y as f32, a.z as f32), exact);
                     movement::stop(e);
                     if let Some(position) = target_position {
                         let delta = position - e.position;
@@ -2367,8 +2382,9 @@ impl World {
         let Some(variant) = magic::variant_of(target).filter(|_| magic::admitted(&context)) else { return };
         let position = Vec3::new(m.x as f32, m.y as f32, m.z as f32);
         if !caster_is_me {
+            let exact = self.groundless.contains(&m.caster_id);
             self.update(m.caster_id, |e| {
-                movement::adjust_pawn_location(e, position);
+                movement::put_near(e, position, exact);
             });
         }
         if m.hit_time < 0 {
@@ -2566,6 +2582,7 @@ impl World {
         if self.still {
             return;
         }
+        self.walks_ended.clear();
         self.tick_rising(dt);
         let followed: Vec<i32> = self.me.iter().chain(self.entities.values()).filter_map(|e| e.follow).map(|f| f.target_id).collect();
         let positions: std::collections::HashMap<i32, Vec3> =
@@ -2588,7 +2605,11 @@ impl World {
             if entity.vehicle.is_none() && self.groundless.contains(&entity.object_id) {
                 movement::step_without_ground(entity, dt);
             } else {
+                let led_to = entity.dest;
                 movement::step(entity, dt);
+                if let Some(dest) = led_to.filter(|&dest| entity.dest.is_none() && movement::has_reached(entity, dest)) {
+                    self.walks_ended.insert(entity.object_id, (entity.position, dest.z));
+                }
             }
             entity.tick_name_blink(dt);
         }
@@ -2603,7 +2624,12 @@ impl World {
             return Ground::Known;
         }
         if !covered(entity.position) {
-            if !self.is_me(object_id) { self.groundless.insert(object_id); }
+            if !self.is_me(object_id) && self.groundless.insert(object_id)
+                && let Some((at, height)) = self.walks_ended.remove(&object_id)
+                && let Some(entity) = self.entities.get_mut(&object_id).filter(|entity| entity.position == at)
+            {
+                entity.position.z = height;
+            }
             return Ground::Missing;
         }
         if self.groundless.remove(&object_id) { Ground::New } else { Ground::Known }
@@ -2614,25 +2640,6 @@ impl World {
         self.groundless.retain(|id| self.entities.contains_key(id));
         let everybody: Vec<i32> = self.entities.keys().copied().collect();
         everybody.into_iter().filter(|&id| self.ground_under(id, &covered) == Ground::New).collect()
-    }
-
-    /// Whoever has no ground is exactly where the server says. Others may be a little behind, and walk there.
-    fn follow_without_ground(&mut self, event: &WorldEvent) {
-        let (object_id, x, y, z) = match event {
-            WorldEvent::MoveToLocation(m) => (m.object_id, m.x, m.y, m.z),
-            WorldEvent::MoveToPawn(m) => (m.object_id, m.x, m.y, m.z),
-            WorldEvent::StopMove(s) => (s.object_id, s.x, s.y, s.z),
-            WorldEvent::ValidateLocation(v) => (v.object_id, v.x, v.y, v.z),
-            WorldEvent::ChangeWaitType(c) => (c.object_id, c.x, c.y, c.z),
-            WorldEvent::Attack(a) => (a.attacker_id, a.x, a.y, a.z),
-            WorldEvent::MagicSkillUse(m) => (m.caster_id, m.x, m.y, m.z),
-            _ => return,
-        };
-        if self.groundless.contains(&object_id)
-            && let Some(entity) = self.entities.get_mut(&object_id).filter(|entity| entity.vehicle.is_none())
-        {
-            entity.position = Vec3::new(x as f32, y as f32, z as f32);
-        }
     }
 
     pub fn observer_fade_done(&mut self) -> bool {
@@ -4149,6 +4156,19 @@ mod tests {
         world.still = false;
         world.tick(1.0);
         assert!(world.me.as_ref().unwrap().position.x > 100.0);
+    }
+
+    #[test]
+    fn a_late_packet_does_not_move_a_body_without_ground() {
+        let mut world = World::default();
+        world.apply(&SessionEvent::UserInfo(Box::new(head())));
+        let mut info = char_info(2);
+        (info.x, info.y, info.z) = (1000, 0, 400);
+        world.apply_world(&WorldEvent::CharInfo(Box::new(info)));
+        assert_eq!(world.ground_under(2, |_| false), Ground::Missing);
+        world.apply_world(&WorldEvent::Die(l2_net::game::Die { object_id: 2, to_village: false, to_hideout: false, to_castle: false, to_siege_hq: false, sweepable: false, to_fixed_spot: false }));
+        world.apply_world(&WorldEvent::StopMove(StopMove { object_id: 2, x: 950, y: 0, z: 100, heading: 0 }));
+        assert_eq!(world.entities[&2].position, Vec3::new(1000.0, 0.0, 400.0));
     }
 
     #[test]

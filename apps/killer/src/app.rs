@@ -1407,7 +1407,7 @@ impl App {
     /// Puts whoever the server has just placed onto the ground. `from`: where they were before, if they were here.
     fn put_down(&mut self, event: &WorldEvent, from: Option<Vec3>) {
         let Some(object_id) = event.placed_object() else { return };
-        let ground = self.world_view.as_ref().map_or(Ground::Missing, |view| self.world.ground_under(object_id, |at| view.covers(at)));
+        let ground = self.world.ground_under(object_id, |at| self.world_view.as_ref().is_some_and(|view| view.covers(at)));
         if ground == Ground::Missing { return; }
         if ground == Ground::New && !self.walk.is_swimming(object_id) { return self.place(object_id); }
         if event.is_about_a_present_object(from.is_some()) { self.settle(object_id, from) } else { self.place(object_id) }
@@ -1479,10 +1479,9 @@ impl App {
             self.tile.as_deref() == Some(tile.as_str()) || self.world_view.as_ref().is_some_and(|view| TileId::parse(&tile).is_some_and(|id| view.neighbours.is_loaded(id)))
         });
         // While the player's own tile is on its way nobody has ground: the tile around the old place may go at any moment.
-        if let Some(view) = self.world_view.as_ref() {
-            for object_id in self.walk.sort_out_groundless(&mut self.world, &mut before, |at| me_tile_ready && view.covers(at)) {
-                if self.walk.is_swimming(object_id) { self.settle(object_id, None) } else { self.place(object_id) }
-            }
+        let covers = |at: Vec3| me_tile_ready && self.world_view.as_ref().is_some_and(|view| view.covers(at));
+        for object_id in self.walk.sort_out_groundless(&mut self.world, &mut before, covers) {
+            if self.walk.is_swimming(object_id) { self.settle(object_id, None) } else { self.place(object_id) }
         }
         if let (Some(view), true) = (self.world_view.as_ref(), me_tile_ready) {
             let origin = self.world.me.as_ref().map_or(Vec3::ZERO, |me| me.position);
@@ -3770,7 +3769,7 @@ impl App {
         }
         self.world.teleport_fades = true;
         let dt = pace::run(&mut self.world, elapsed);
-        if self.stage.is_some() { self.walk_people(before, dt); }
+        self.walk_people(before, dt);
         self.profile.lap("física", Instant::now());
         if let Some(stage) = self.stage.as_mut() {
             self.ferries.sync(&self.world, &mut stage.renderer);
@@ -5550,6 +5549,40 @@ mod tests {
         }).map(|(i, place)| (place, late.at(100 + i as i32))).collect();
         println!("{} people, {} fallen", places.len(), fallen.len());
         assert!(fallen.is_empty(), "{fallen:?}");
+    }
+
+    #[test]
+    fn a_walk_that_ends_before_the_first_map_is_there_ends_at_its_height() {
+        let mut late = LateTile::new("first");
+        let view = late.app.world_view.take();
+        late.app.tile = None;
+        late.appear(11, Vec3::ZERO);
+        late.walk(11, Vec3::ZERO, Vec3::new(240.0, 0.0, LateTile::UPPER));
+        late.pass(3.0);
+        assert_eq!(late.at(11).z, LateTile::UPPER);
+        late.app.world_view = view;
+        late.app.tile = Some("22_22".into());
+        late.app.place_everybody();
+        late.arrive();
+        late.frame();
+        assert_eq!(late.at(11).z, LateTile::UPPER + ON_FLOOR);
+    }
+
+    /// The step that takes them off the loaded map is also the last of the walk.
+    #[test]
+    fn a_walk_that_ends_with_the_step_onto_a_missing_tile_ends_at_its_height() {
+        let mut late = LateTile::new("last-step");
+        let edge = late.east.x - 16384.0;
+        let from = Vec3::new(edge - 1.0, late.east.y, 0.0) - late.east;
+        let to = from + Vec3::new(10.0, 0.0, LateTile::UPPER);
+        late.appear(11, from);
+        late.walk(11, from, to);
+        // 240 units in one step.
+        let before = late.app.walk.snapshot(&late.app.world);
+        late.app.world.tick(2.0);
+        late.app.walk_people(before, 2.0);
+        assert!(late.app.world.groundless.contains(&11) && late.app.world.entities[&11].dest.is_none());
+        assert_eq!(late.at(11).z, LateTile::UPPER);
     }
 
     #[test]

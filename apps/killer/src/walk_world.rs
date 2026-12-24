@@ -430,7 +430,8 @@ impl WalkState {
             self.grounded.remove(id);
             self.steep.remove(id);
         }
-        before.retain(|(id, _)| !world.groundless.contains(id) && !landing.contains(id));
+        let left_out: std::collections::HashSet<i32> = world.groundless.iter().chain(&landing).copied().collect();
+        before.retain(|(id, _)| !left_out.contains(id));
         landing
     }
 
