@@ -37,8 +37,7 @@ impl Ahead {
         let started = Instant::now();
         let same = |(place, tiles): &(Vec3, Vec<String>)| place.distance(at) < STEP && tiles.iter().eq(views.iter().map(|view| &view.name));
         if !self.around.as_ref().is_some_and(same) {
-            self.wanted = missing(resources, views, at);
-            self.wanted.retain(|piece| !self.reading.iter().any(|(other, _)| other == piece));
+            self.want(missing(resources, views, at));
             self.around = Some((at, views.iter().map(|view| view.name.clone()).collect()));
         }
         if self.wanted.is_empty() && self.reading.is_empty() { return; }
@@ -51,6 +50,13 @@ impl Ahead {
             if let Err(missing) = read(&piece, client, resources) { self.reading.push((piece, missing)); }
         }
         deferred_io::dispatch();
+    }
+
+    /// What is still being read for another place gives way, or it would hold up what is needed here.
+    fn want(&mut self, wanted: VecDeque<Piece>) {
+        self.reading.retain(|(piece, _)| wanted.contains(piece));
+        self.wanted = wanted;
+        self.wanted.retain(|piece| !self.reading.iter().any(|(other, _)| other == piece));
     }
 }
 
@@ -127,5 +133,14 @@ mod tests {
         assert_eq!(missing(&resources, &views, Vec3::ZERO), list(&["t.brush", "s.hull", "s.Soon", "s.soon2", "s.Late", "s.wide"]));
         resources.keep_mesh("S.SOON", l2_catalog::StaticCollision { bounding_box: [[0.0; 3]; 2], simple_line: false, simple_box: false, positions: Vec::new(), triangles: Vec::new(), nodes: Vec::new(), model: None });
         assert!(!missing(&resources, &views, Vec3::ZERO).contains(&Piece::Mesh("s.Soon".into())), "whatever the letters look like");
+    }
+
+    #[test]
+    fn elsewhere_the_reading_for_the_old_place_gives_way() {
+        let mesh = |path: String| Piece::Mesh(path);
+        let mut ahead = Ahead { reading: (0..TOGETHER).map(|index| (mesh(format!("s.old{index}")), Ticket::default())).collect(), ..Default::default() };
+        ahead.want([mesh("s.new".into()), mesh("s.old3".into())].into());
+        assert_eq!(ahead.reading.iter().map(|(piece, _)| piece).collect::<Vec<_>>(), [&mesh("s.old3".into())], "it is near here too");
+        assert_eq!(ahead.wanted, [mesh("s.new".into())], "and isn't read twice");
     }
 }
