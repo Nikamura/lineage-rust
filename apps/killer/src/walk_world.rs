@@ -81,6 +81,14 @@ pub fn camera_hit(client: &mut Client, resources: &mut Resources, views: &[View]
     }))
 }
 
+/// The first floor from one height down to another that the body of somebody at `position` comes to stand on, also one too
+/// steep to walk on: `GroundGrid` has only the others.
+pub fn solid_floor(client: &mut Client, resources: &mut Resources, views: &[View], position: Vec3, extent: Vec3, top: f32, bottom: f32) -> Option<f32> {
+    let query = TraceQuery { start: position.with_z(top + extent.z), end: position.with_z(bottom + extent.z), extent, flags: WORLD_FLAGS };
+    let hit = trace_spawned(client, resources, views, query, &[], &[]).ok()??;
+    Some(hit.hit.position.z - extent.z)
+}
+
 /// The first solid thing between two places, and whether it is a ship. Fails when nobody can tell, also because the map is not there yet.
 pub fn floor_between(client: &mut Client, resources: &mut Resources, views: &[View], spawned: &[Spawned], from: Vec3, to: Vec3) -> Result<Option<crate::ferries::Floor>, String> {
     let query = TraceQuery { start: from, end: to, extent: Vec3::ONE, flags: WORLD_FLAGS };
@@ -177,6 +185,24 @@ impl WalkPhysics {
         Self { root, client: None, resources: Resources::default(), state: WalkState::default(), disabled: false, warned: Default::default() }
     }
 
+    fn open(&mut self) {
+        if self.client.is_none() && !self.disabled {
+            match Client::open(&self.root) {
+                Ok(client) => self.client = Some(client),
+                Err(error) => {
+                    log::warn!("física de andar desligada: {error}");
+                    self.disabled = true;
+                }
+            }
+        }
+    }
+
+    /// Also before anybody took a step.
+    pub fn solid_floor(&mut self, views: &[View], position: Vec3, extent: Vec3, top: f32, bottom: f32) -> Option<f32> {
+        self.open();
+        solid_floor(self.client.as_mut()?, &mut self.resources, views, position, extent, top, bottom)
+    }
+
     pub fn absorb(&mut self, resources: Resources) {
         self.resources.absorb(resources);
     }
@@ -269,16 +295,7 @@ impl WalkPhysics {
         if self.disabled || before.is_empty() || views.is_empty() || dt <= 0.0 {
             return handled;
         }
-        if self.client.is_none() {
-            match Client::open(&self.root) {
-                Ok(client) => self.client = Some(client),
-                Err(error) => {
-                    log::warn!("física de andar desligada: {error}");
-                    self.disabled = true;
-                    return handled;
-                }
-            }
-        }
+        self.open();
         let Some(client) = self.client.as_mut() else { return handled };
         let started = killer_platform::time::Instant::now();
         let (handled, error) = walk_entities(client, &mut self.resources, &mut self.state, world, Frame { before, views, spawned, dt, options });
@@ -728,6 +745,42 @@ mod tests {
             crossed += usize::from(world.me.unwrap().position.y > edge);
         }
         assert!(crossed >= 30, "{crossed} of 40 crossed the edge");
+    }
+
+    /// The hill in the Forest of the Dead (Nikamura/l2c6-cn#199) is too steep to walk on, but the server lets people fight
+    /// there. They were left inside it, fell through and stood on the plane under the map, or under a rock beside it.
+    /// They may slide down the hill, but not into it.
+    #[test]
+    #[ignore = "needs the Interlude client: checks what is in its map of the Forest of the Dead"]
+    fn whoever_the_server_puts_on_a_steep_hill_does_not_fall_through_it() {
+        let root = std::path::PathBuf::from(std::env::var_os("KILLER_INTERLUDE_DIR").expect("KILLER_INTERLUDE_DIR"));
+        let mut client = Client::open(&root).unwrap();
+        let options = killer_assets::options::ClientOptions::load(&mut client).unwrap();
+        let level = client.load_level("21_16").unwrap().level;
+        let ground = crate::ground::GroundGrid::build(&killer_assets::scene::build_scene_with(&mut client, &level, &options, Default::default()));
+        let views = [View { name: "21_16".into(), level: Arc::new(level), poses: Default::default() }];
+        let mut resources = Resources::default();
+        // Floors of the server's geodata: the fight of the issue, other places on the hill, and rocks with ground below them.
+        for (x, y, z) in [(53369.0, -39602.0, -2184.0), (51369.0, -40102.0, -2208.0), (51569.0, -40102.0, -2304.0), (52169.0, -40002.0, -1896.0), (52069.0, -40102.0, -2120.0)] {
+            let feet = Vec3::new(x, y, z);
+            let mut me = crate::characters::demo_entity(1, killer_world::EntityKind::Npc { npc_id: 1, rhand: 0, chest: 0, lhand: 0, attackable: false }, feet, 0, 23.0);
+            me.collision_radius = 9.0;
+            let body = me.body();
+            assert!(ground.place_with(&mut me, |top, bottom| solid_floor(&mut client, &mut resources, &views, feet, body, top, bottom)));
+            assert!((me.position.z - 23.0 - z).abs() < 80.0, "put at {} instead of {feet}", me.position);
+            let mut world = killer_world::World { spectating: true, me: Some(me), ..Default::default() };
+            let mut state = WalkState::default();
+            for _ in 0..90 {
+                let before = state.snapshot(&world);
+                world.tick(1.0 / 30.0);
+                let (_, error) = walk_entities(&mut client, &mut resources, &mut state, &mut world, Frame { before: &before, views: &views, spawned: &[], dt: 1.0 / 30.0, options: &options });
+                assert_eq!(error, None);
+            }
+            let at = world.me.unwrap().position;
+            assert!(at.z > -3300.0, "fell from {feet} to {at}");
+            let sky = TraceQuery { start: at.with_z(at.z + 3000.0), end: at + Vec3::Z * 60.0, extent: Vec3::splat(0.1), flags: WORLD_FLAGS };
+            assert!(trace_spawned(&mut client, &mut resources, &views, sky, &[], &[]).unwrap().is_none(), "under the hill at {at}");
+        }
     }
 
     /// The server says somebody stands on the far side of a wall in Giran. Lying or standing, they are stopped by the wall

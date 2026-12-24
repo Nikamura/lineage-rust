@@ -1402,7 +1402,11 @@ impl App {
 
     fn place(&mut self, object_id: i32) {
         if let (Some(view), Some(entity)) = (&self.world_view, self.world.entity_mut(object_id)) {
-            view.ground_for(entity.position).place(entity);
+            let (position, body) = (entity.position, entity.body());
+            let (walk, stage) = (&mut self.walk, &self.stage);
+            view.ground_for(position).place_with(entity, |top, bottom| {
+                walk.solid_floor(&crate::items::views(view, stage.as_ref().map(|stage| &stage.renderer), position), position, body, top, bottom)
+            });
         }
     }
 
@@ -1420,7 +1424,10 @@ impl App {
             .unwrap_or(0.0);
         if let (Some(view), Some(entity)) = (&self.world_view, self.world.entity_mut(object_id)) {
             let ground = view.ground_for(entity.position);
-            if swimming { ground.unbury(entity, carried) } else { ground.settle(entity, carried) };
+            let (position, body) = (entity.position, entity.body());
+            let (walk, stage) = (&mut self.walk, &self.stage);
+            let solid = |top, bottom| walk.solid_floor(&crate::items::views(view, stage.as_ref().map(|stage| &stage.renderer), position), position, body, top, bottom);
+            if swimming { ground.unbury_with(entity, carried, solid) } else { ground.settle_with(entity, carried, solid) };
         }
     }
 
@@ -2103,8 +2110,10 @@ impl App {
             }
             log::info!("modo demo: personagem e {} entidades em volta do PlayerStart", self.world.entities.len());
         }
+        let views = [killer_assets::collision::world::View { name: tile.clone(), level: loaded.level.clone(), poses: Default::default() }];
         for entity in self.world.me.iter_mut().chain(self.world.entities.values_mut()) {
-            ground.place(entity);
+            let (position, body, walk) = (entity.position, entity.body(), &mut self.walk);
+            ground.place_with(entity, |top, bottom| walk.solid_floor(&views, position, body, top, bottom));
         }
         if let Some(ui) = self.game_ui.as_mut() {
             ui.reset_zone();
