@@ -282,6 +282,14 @@ Use the resulting base URL as `KILLER_CLIENT_URL` / `--client-url` / `clientUrl`
 `web/config.mjs`. No default bucket is configured in this repository: you host your own copy of
 the client, under your own responsibility.
 
+## Country flags beside names
+
+The browser client shows a small flag before the name of everybody on a public list, `/live-api/tv/countries` of the same
+site (or `countries` in `config.mjs`): `{"countries":{"LT":["Name","Another"],"PL":["Third"]}}`, with ISO 3166-1 codes. It is
+read every three minutes while players can have names. A server without the list (404) is asked once, and there are no flags
+then. The player can switch them off with "Flags" on the Game page of the options. `scripts/flags.sh` makes the picture of
+all flags.
+
 ## Project layout
 
 ```
@@ -350,3 +358,4 @@ reason passes. If one fails, something broke.
 Original code is under the MIT license ([`LICENSE`](LICENSE)). The vendored CanastraEngine crates
 are under the Canastra Source License 1.0 ([`crates/LICENSE-CANASTRA`](crates/LICENSE-CANASTRA));
 details in [`crates/VENDORED.md`](crates/VENDORED.md). Game data is not part of this repository.
+The flags in `web/art/flags.webp` are made from [flag-icons](https://github.com/lipis/flag-icons) (MIT, [`web/art/flags-license.txt`](web/art/flags-license.txt)).

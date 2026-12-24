@@ -1,4 +1,4 @@
-use crate::option_game::GamePage;
+use crate::option_game::{FLAGS_ID, GamePage};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GameState {
@@ -79,6 +79,10 @@ impl GamePage {
         state.system_consumables = read_bool(backend, "SystemMsgWndExpendableItem", 1);
         for (id, value) in [(0xf0f01461, group), (0xf0f01459, state.my_name), (0xf0f01460, state.npc_name), (0xf0f01462, state.pledge_name), (0xf0f01463, state.party_name), (0xf0f01464, state.other_pc_name)] {
             self.set_checked(id, value != 0);
+        }
+        if self.offers_flags() {
+            let shown = read_bool(backend, "CountryFlags", 1);
+            self.set_checked(FLAGS_ID, shown != 0);
         }
         self.message(0x501, 0xf0f01461, false);
         if group == 0 {
