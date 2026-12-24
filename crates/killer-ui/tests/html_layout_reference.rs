@@ -42,12 +42,24 @@ fn leaf_type(kind: &LeafKind, is_text: bool) -> i64 {
     }
 }
 
+/// The colored parts of a text without the spaces around them, which the C4 client keeps with the part before.
+fn native_colors(leaf: &html_layout::Leaf) -> Vec<(u32, String)> {
+    let part = |from: usize, to: usize| leaf.text.chars().skip(from).take(to + 1 - from).collect::<String>().trim().to_string();
+    leaf.colors.iter().map(|&(from, to, color)| (color.0, part(from, to))).collect()
+}
+
+/// The C4 client writes marker, color, marker, colored text.
+fn original_colors(colors: &str) -> Vec<(u32, String)> {
+    let pieces: Vec<&str> = colors.split('\u{1e}').skip(1).collect();
+    pieces.chunks_exact(2).map(|pair| (html::font_color(pair[0]).0, pair[1].trim().to_string())).collect()
+}
+
 fn native_child(child: &html_layout::Child, depth: usize, out: &mut Vec<String>) {
     let pad = " ".repeat(depth);
     match child {
         html_layout::Child::Leaf(leaf) => {
             let text = if leaf.is_text { leaf.text.clone() } else { String::new() };
-            out.push(format!("{pad}leaf t={} x={} y={} w={} h={} f4={} f8={} {:?} {:?}", leaf_type(&leaf.kind, leaf.is_text), leaf.x, leaf.y, leaf.w, leaf.h, leaf.start, leaf.end, text, leaf.colors));
+            out.push(format!("{pad}leaf t={} x={} y={} w={} h={} f4={} f8={} {:?} {:?}", leaf_type(&leaf.kind, leaf.is_text), leaf.x, leaf.y, leaf.w, leaf.h, leaf.start, leaf.end, text, native_colors(leaf)));
         }
         html_layout::Child::Container(container) => native_container(container, depth, out),
         html_layout::Child::Table(table) => {
@@ -91,7 +103,7 @@ fn original_node(node: &Value, depth: usize, out: &mut Vec<String>) {
             let ty = int("type");
             let text = if ty == 1 { node["f0"].as_str().unwrap_or("").to_string() } else { String::new() };
             let colors = if ty == 1 { node["e4"].as_str().unwrap_or("").replace("\\x1e", "\u{1e}") } else { String::new() };
-            out.push(format!("{pad}leaf t={} x={} y={} w={} h={} f4={} f8={} {:?} {:?}", ty, int("x"), int("y"), int("w"), int("h"), int("f4"), int("f8"), text, colors));
+            out.push(format!("{pad}leaf t={} x={} y={} w={} h={} f4={} f8={} {:?} {:?}", ty, int("x"), int("y"), int("w"), int("h"), int("f4"), int("f8"), text, original_colors(&colors)));
         }
         "container" => original_container(node, depth, out),
         "table" => {
