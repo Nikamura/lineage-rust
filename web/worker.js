@@ -435,8 +435,10 @@ function startingOptions(data) {
 }
 // Everybody else starts with sound. The browser plays none before the first click or key press.
 function startingSound(data) {
-    if (!data.trusted) return;
-    try {client.start_with_sound();}
+    try {
+        if (data.trusted) client.start_with_sound();
+        client.heed_mute();
+    }
     catch (error) {console.warn('Starting sound:',error.message || error);}
 }
 

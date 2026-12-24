@@ -634,13 +634,14 @@ test('the player can stop the way back and log in by hand',()=>{
 test('everybody who gets the game files from us starts with sound, touch controls and viewers too',()=>{
     const {state,run}=worker();
     run(`
-        state.sound=[];
-        const begin=(name,data)=>{client.start_with_sound=()=>{state.sound.push(name);};startingSound(data);};
+        state.sound=[];state.heeded=[];
+        const begin=(name,data)=>{client.start_with_sound=()=>{state.sound.push(name);};client.heed_mute=()=>{state.heeded.push(name);};startingSound(data);};
         begin('hosted',{trusted:true});
         begin('streaming',{trusted:true,streaming:true});
         begin('own folder',{trusted:false});
     `);
     assert.deepEqual(Array.from(state.sound),['hosted','streaming']);
+    assert.deepEqual(Array.from(state.heeded),['hosted','streaming','own folder']);
 });
 
 test('a connection lost while the world loads in steps drops the half of it and goes the way back',async()=>{
