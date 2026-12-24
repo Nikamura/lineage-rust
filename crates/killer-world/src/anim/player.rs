@@ -279,6 +279,7 @@ impl AnimPlayer {
         }
         let pending = std::mem::take(&mut self.pending);
         for trigger in pending {
+            if trigger == Trigger::Spawn { self.last_yaw = yaw; } // They face that way already, and don't turn there.
             self.apply(trigger, view, set, tables, &mut events);
         }
         self.tick_special(dt, view, set, tables, moving, yaw, &mut events);

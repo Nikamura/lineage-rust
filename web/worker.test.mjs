@@ -471,7 +471,7 @@ test('the engine learns how long the next feed took and who wants no camera flig
 const waitingRoom=`
     state.picture='Alba';
     client.game_receive=bytes=>{state.waiting=String.fromCharCode(...bytes);return '{"entered":false}';};
-    client.leave_feed=()=>{state.waiting=undefined;};
+    client.leave_feed=client.abandon_feed=()=>{state.waiting=undefined;};
     client.frame=()=>{if (state.waiting) {state.picture=state.waiting;state.waiting=undefined;state.exchanged=true;}};
     client.exchanged=()=>{const was=Boolean(state.exchanged);state.exchanged=false;return was;};
     for (const name of ['settings_revision','viewer_layout_revision','frame_limit']) client[name]=()=>0;
@@ -501,7 +501,7 @@ for (const [what,leave] of [
 
 // The engine asks for the map of the first one watched, which is still being prepared when the viewer goes on.
 const farAway=station+`
-    client.settings=()=>'{}';client.leave_feed=()=>{};client.loading_stats=()=>'{}';
+    client.settings=()=>'{}';client.leave_feed=()=>{};client.abandon_feed=behind=>{(state.abandoned??=[]).push(behind);};client.loading_stats=()=>'{}';
     client.begin_world=()=>{state.begun=true;};client.step_world=()=>{state.stepped=true;return '{"entered":true}';};
     client.game_receive=bytes=>{state.received.push([...bytes]);return bytes[0]===1?'{"loadWorld":"23_24"}':'{}';};
     preparation={run:()=>new Promise(resolve=>{state.prepared=resolve;}),cancel(){state.cancelled=(state.cancelled??0)+1;}};
@@ -530,6 +530,26 @@ for (const [what,next] of [
     assert.equal(JSON.stringify(state.received),'[[1]]');
 });
 
+for (const [what,setup] of [
+    ['is being installed','enterWorld=async(client,file,current)=>{client.begin_world();await new Promise(resolve=>{state.goOn=resolve;});return current()?client.step_world():undefined;};'],
+    ['is up but still compiles its shaders','client.compiling=()=>true;setTimeout=task=>{state.goOn=task;};'],
+]) test(`the engine frees a world that ${what} when the viewer goes on`,async()=>{
+    const {messages,state,run}=worker();
+    run(farAway+setup+'void watch("Bora","/feed");');
+    await turn();
+    state.feed.send([1]);
+    await turn();
+    state.prepared({scene:{},trace:{}});
+    await turn();
+    assert.deepEqual([state.begun,run('loading')],[true,true]);
+    assert.deepEqual([...state.abandoned],[false],'nothing to free at the first channel');
+    run('client.compiling=()=>false;state.offline=true;void watch("Cleo","/feed");');
+    state.goOn?.();
+    await turn();await turn();
+    assert.deepEqual([...state.abandoned],[false,true]);
+    assert.equal(messages.some(message=>message.type==='entered'),false);
+});
+
 test('a map that is loading goes on when the feed only breaks off',async()=>{
     const {messages,state,run}=worker();
     run(farAway+'void watch("Bora","/feed");');
@@ -541,6 +561,7 @@ test('a map that is loading goes on when the feed only breaks off',async()=>{
     state.prepared({scene:{},trace:{}});
     await turn();
     assert.equal(messages.find(message=>message.type==='entered')?.name,'Bora');
+    assert.deepEqual([...state.abandoned],[false],'nothing was freed under it');
 });
 
 test('the page hears of the next character when they take over the picture',async()=>{
