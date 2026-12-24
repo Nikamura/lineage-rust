@@ -1,3 +1,4 @@
+use crate::color::Argb;
 use crate::html_tags::TAGS;
 
 pub const KIND_TEXT: u32 = 1;
@@ -13,6 +14,8 @@ pub const KIND_TR: u32 = 41;
 pub const KIND_TD: u32 = 42;
 pub const KIND_HTML: u32 = 43;
 pub const ATTR_HTML_TEXTANI: usize = 5;
+pub const ATTR_FONT_COLOR: usize = 1;
+pub const KIND_FONT: u32 = 19;
 pub const KIND_BODY: u32 = 44;
 pub const KIND_BUTTON: u32 = 49;
 pub const KIND_MULTIEDIT: u32 = 50;
@@ -20,15 +23,14 @@ pub const KIND_EDIT: u32 = 51;
 pub const KIND_COMBOBOX: u32 = 52;
 pub const KIND_BR1: u32 = 53;
 
-const MARKER: char = '\u{1e}';
-
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Token {
     pub kind: u32,
     pub open: bool,
     pub attributes: Vec<(usize, String)>,
     pub text: String,
-    pub colors: String,
+    /// The parts of `text` that a font colors, in order: first and last character, color.
+    pub colors: Vec<(usize, usize, Argb)>,
 }
 
 impl Token {
@@ -74,10 +76,6 @@ fn upper(c: char) -> char {
     c.to_uppercase().next().unwrap_or(c)
 }
 
-fn starts_with(text: &[char], index: usize, needle: &str) -> bool {
-    needle.chars().enumerate().all(|(offset, c)| at(text, index + offset) == c)
-}
-
 fn lookup_tag(name: &str) -> Option<usize> {
     TAGS.binary_search_by(|tag| tag.name.cmp(name)).ok()
 }
@@ -106,9 +104,6 @@ fn tag_name(text: &[char], start: usize, token: &mut Token) -> (i32, usize) {
         index = skip_space(text, index + 1);
     } else {
         token.open = true;
-    }
-    if starts_with(text, index, "font") {
-        return (NOT_A_TAG, index);
     }
     if !is_alphanumeric(at(text, index)) {
         return (NOT_A_TAG, index);
@@ -207,156 +202,98 @@ fn skip_extend(text: &[char], start: usize, tag: usize) -> usize {
     }
 }
 
-fn find_text(haystack: &[char], needle: &str, from: usize) -> usize {
-    let needle: Vec<char> = needle.chars().collect();
-    if needle.is_empty() {
-        return from.min(haystack.len());
-    }
-    if haystack.len() < needle.len() {
-        return usize::MAX;
-    }
-    (from..=haystack.len() - needle.len()).find(|&start| haystack[start..start + needle.len()] == needle[..]).unwrap_or(usize::MAX)
+/// Makes every run of spaces one and drops those at the start and the end of the text, which comes in pieces.
+#[derive(Default)]
+struct Collapse {
+    seen: bool,
+    pending: bool,
 }
 
-fn collapse(text: &mut Vec<char>, markers: bool) {
-    let mut index = 0;
-    let (mut seen, mut pending) = (false, false);
-    while index < text.len() {
-        let c = text[index];
-        if is_space(c) {
-            text.remove(index);
-            if seen && (!markers || index == 0 || text[index - 1] != MARKER) {
-                pending = true;
-            }
-        } else {
-            seen = true;
-            if pending {
-                text.insert(index, ' ');
-                pending = false;
-            }
-            index += 1;
-        }
-    }
-}
-
-fn replace_range(text: &mut Vec<char>, start: usize, count: usize, with: &[char]) {
-    if start > text.len() {
-        return;
-    }
-    let end = start.saturating_add(count).min(text.len());
-    text.splice(start..end, with.iter().copied());
-}
-
-fn erase(text: &mut Vec<char>, start: usize, count: usize) {
-    replace_range(text, start, count, &[]);
-}
-
-fn mid(text: &[char], start: usize, count: usize) -> Vec<char> {
-    if start >= text.len() {
-        return Vec::new();
-    }
-    text[start..start.saturating_add(count).min(text.len())].to_vec()
-}
-
-fn text_token(text: &[char], start: usize, resolve: &dyn Fn(crate::html::Marker, i32) -> Option<String>) -> (Token, usize) {
-    let mut index = start;
-    if at(text, index) == '<' {
-        index += 1;
-    }
-    let begin = index;
-    let mut has_font = false;
-    while at(text, index) != '\0' {
-        if at(text, index) == '<' {
-            if starts_with(text, index, "</font") || starts_with(text, index, "<font") {
-                has_font = true;
+impl Collapse {
+    fn piece(&mut self, piece: &[char]) -> String {
+        let mut out = String::with_capacity(piece.len());
+        for &c in piece {
+            if is_space(c) {
+                self.pending = self.seen;
             } else {
-                break;
+                if std::mem::take(&mut self.pending) {
+                    out.push(' ');
+                }
+                self.seen = true;
+                out.push(c);
             }
         }
-        index += 1;
+        out
     }
-    let _ = begin;
-    let mut display: Vec<char> = text[start..index].to_vec();
-    display = drop_unpaired_fonts(&display);
-    has_font = has_font && find_tag(&display, 0, "<font").is_some();
-    let mut colors: Vec<char> = Vec::new();
-    if has_font {
-        let marker = [MARKER];
-        loop {
-            let color_at = find_text(&display, "color=", 1);
-            let mut quote = find_text(&display, "\"", color_at);
-            if quote != 0 && quote < display.len() {
-                replace_range(&mut display, quote, 1, &marker);
-            }
-            quote = find_text(&display, "\"", quote);
-            if quote != 0 && quote < display.len() {
-                replace_range(&mut display, quote, 1, &marker);
-            }
-            let close_angle = find_text(&display, ">", color_at);
-            let font_end = find_text(&display, "</font>", close_angle);
-            if color_at > display.len() {
-                break;
-            }
-            let span = close_angle.wrapping_sub(color_at);
-            colors.extend(mid(&display, color_at + 6, span.wrapping_sub(6)));
-            let tail = font_end.wrapping_sub(close_angle);
-            colors.extend(mid(&display, close_angle.wrapping_add(1), tail.wrapping_sub(1)));
-            erase(&mut display, color_at.wrapping_sub(6), span.wrapping_add(7));
-            erase(&mut display, color_at.wrapping_add(tail).wrapping_sub(7), 7);
-            if color_at > display.len() {
-                break;
-            }
-        }
+}
+
+/// The colors of the fonts that are open, innermost last. `None` is a value that is no color.
+///
+/// The Interlude client keeps such a stack for the whole page and gives every text the color on top, inside links and
+/// after line breaks too. It reads a font's attributes like those of any other tag, so those it does not know (`name`)
+/// are skipped. A font without a color does not count there: each `</font>` ends the last one that has a color.
+/// The stack is one for all table cells too: a cell runs the same parser (0x100876c0) as the page, and only the end of
+/// the page empties the stack (0x100869a4, 0x10087bd6). So a font left open in a cell colors the cells after it.
+type Fonts = Vec<Option<Argb>>;
+
+/// Reads the font tag at `start`, if there is one, and returns where it ends.
+fn font_tag(text: &[char], start: usize, fonts: &mut Fonts) -> Option<usize> {
+    if at(text, start) != '<' {
+        return None;
     }
-    collapse(&mut display, false);
-    collapse(&mut colors, true);
-    let display = crate::html::expand_markers(&display.iter().collect::<String>(), resolve);
-    let colors = crate::html::expand_markers(&colors.iter().collect::<String>(), resolve);
-    (Token { kind: KIND_TEXT, open: true, text: display, colors, ..Token::default() }, index)
+    let mut token = Token::default();
+    let (kind, end) = tag_name(text, skip_space(text, start + 1), &mut token);
+    let tag = usize::try_from(kind).ok().filter(|tag| TAGS[*tag].kind == KIND_FONT)?;
+    let end = parse_attributes(text, end, tag, &mut token);
+    if !token.open {
+        fonts.pop();
+    } else if let Some(color) = token.attribute(ATTR_FONT_COLOR) {
+        // `#0e0e0` would come out fully transparent.
+        let valid = color == "LEVEL" || color.starts_with(|c: char| c.is_ascii_hexdigit());
+        fonts.push(valid.then(|| crate::html::font_color(color)));
+    }
+    Some(end)
 }
 
-fn tag_at(text: &[char], at: usize, tag: &str) -> bool {
-    text.get(at..at + tag.len()).is_some_and(|found| found.iter().zip(tag.chars()).all(|(a, b)| a.eq_ignore_ascii_case(&b)))
-}
-
-fn find_tag(text: &[char], from: usize, tag: &str) -> Option<usize> {
-    (from..text.len()).find(|&at| tag_at(text, at, tag))
-}
-
-fn tag_end(text: &[char], from: usize) -> usize {
-    text[from..].iter().position(|c| *c == '>').map_or(text.len(), |at| from + at + 1)
-}
-
-fn drop_unpaired_fonts(text: &[char]) -> Vec<char> {
-    let mut out = Vec::with_capacity(text.len());
-    let mut index = 0;
-    let mut open = 0usize;
-    while index < text.len() {
-        if tag_at(text, index, "</font") {
-            let end = tag_end(text, index);
-            if open > 0 {
-                open -= 1;
-                out.extend_from_slice(&text[index..end]);
-            }
+/// Reads text up to the next tag that is no font.
+fn text_token(text: &[char], start: usize, fonts: &mut Fonts, resolve: &dyn Fn(crate::html::Marker, i32) -> Option<String>) -> (Token, usize) {
+    let mut token = Token { kind: KIND_TEXT, open: true, ..Token::default() };
+    let mut spaces = Collapse::default();
+    let mut length = 0;
+    let mut color = fonts.last().copied().flatten();
+    let mut run = start;
+    let mut index = start;
+    loop {
+        let from = index;
+        let font = font_tag(text, from, fonts);
+        if let Some(end) = font {
             index = end;
-        } else if tag_at(text, index, "<font") {
-            let end = tag_end(text, index);
-            if find_tag(text, end, "</font").is_some() {
-                open += 1;
-                out.extend_from_slice(&text[index..end]);
-            }
-            index = end;
-        } else {
-            out.push(text[index]);
+        } else if from < text.len() && (from == start || text[from] != '<') {
             index += 1;
+            continue;
         }
+        let mut piece = spaces.piece(&text[run..from]);
+        if piece.contains('&') {
+            piece = crate::html::expand_markers(&piece, resolve);
+        }
+        let first = length + piece.chars().take_while(|c| *c == ' ').count();
+        length += piece.chars().count();
+        if let Some(color) = color.filter(|_| length > first) {
+            token.colors.push((first, length - 1, color));
+        }
+        token.text.push_str(&piece);
+        if font.is_none() {
+            return (token, index);
+        }
+        color = fonts.last().copied().flatten();
+        run = index;
     }
-    out
 }
 
 pub fn tokenize(html: &str, resolve: &dyn Fn(crate::html::Marker, i32) -> Option<String>) -> Vec<Token> {
     let text: Vec<char> = html.chars().collect();
     let mut tokens = Vec::new();
+    let mut fonts = Fonts::new();
     let mut index = 0;
     while index < text.len() {
         let start = index;
@@ -364,8 +301,8 @@ pub fn tokenize(html: &str, resolve: &dyn Fn(crate::html::Marker, i32) -> Option
         if at(&text, index) == '<' {
             let after = skip_space(&text, index + 1);
             let (kind, end) = tag_name(&text, after, &mut token);
-            if kind <= NOT_A_TAG {
-                let (parsed, next) = text_token(&text, start, resolve);
+            if kind <= NOT_A_TAG || usize::try_from(kind).is_ok_and(|tag| TAGS[tag].kind == KIND_FONT) {
+                let (parsed, next) = text_token(&text, start, &mut fonts, resolve);
                 token = parsed;
                 index = next;
             } else if kind < 0 {
@@ -390,12 +327,12 @@ pub fn tokenize(html: &str, resolve: &dyn Fn(crate::html::Marker, i32) -> Option
                 }
             }
             if index == start {
-                let (parsed, next) = text_token(&text, start, resolve);
+                let (parsed, next) = text_token(&text, start, &mut fonts, resolve);
                 token = parsed;
                 index = next;
             }
         } else {
-            let (parsed, next) = text_token(&text, start, resolve);
+            let (parsed, next) = text_token(&text, start, &mut fonts, resolve);
             token = parsed;
             index = next;
         }
@@ -473,7 +410,7 @@ mod analyzer_tests {
 }
 
 #[cfg(test)]
-mod unpaired_font_tests {
+mod font_tests {
     use super::*;
 
     #[test]
@@ -490,7 +427,141 @@ mod unpaired_font_tests {
         let text: Vec<_> = tokens.iter().filter(|token| token.kind == KIND_TEXT).collect();
         assert_eq!(text.len(), 1);
         assert_eq!(text[0].text, "746");
-        assert!(!text[0].colors.is_empty());
+        assert_eq!(text[0].colors, [(0, 2, crate::html::LEVEL_COLOR)]);
+    }
+
+    /// Every text, and its colored parts as `color:part`.
+    fn text_and_colors(html: &str) -> Vec<(String, String)> {
+        let resolve = |_, id: i32| match id {
+            2306 => Some("Notice".to_string()),
+            999999 => Some(String::new()),
+            _ => None,
+        };
+        let part = |text: &str, &(from, to, color): &(usize, usize, Argb)| {
+            let part: String = text.chars().skip(from).take(to + 1 - from).collect();
+            if color == crate::html::LEVEL_COLOR { format!("LEVEL:{part}") } else { format!("{:06X}:{part}", color.0 & 0xFFFFFF) }
+        };
+        let texts = tokenize(html, &resolve).into_iter().filter(|token| token.kind == KIND_TEXT);
+        texts.map(|token| (token.text.clone(), token.colors.iter().map(|colored| part(&token.text, colored)).collect::<Vec<_>>().join("|"))).collect()
+    }
+
+    #[test]
+    fn a_font_skips_attributes_it_does_not_know_and_keeps_its_color() {
+        let expected = text_and_colors("<td><font color=\"CDB67F\">Settings</font></td>");
+        assert_eq!(expected, [("Settings".into(), "CDB67F:Settings".into())]);
+        for tag in [
+            "<font name=\"hs12\" color=\"CDB67F\">",
+            "<font color=\"CDB67F\" name=\"hs12\">",
+            "<font name=\"hs8\" color=CDB67F size=-1>",
+            "<font color = \"CDB67F\">",
+        ] {
+            assert_eq!(text_and_colors(&format!("<td>{tag}Settings</font></td>")), expected, "{tag}");
+        }
+    }
+
+    #[test]
+    fn a_font_without_a_usable_color_leaves_plain_text() {
+        for tag in ["<font>", "<font name=\"hs12\">", "<font color\"LEVEL\">", "<font color=#0e0e0>"] {
+            assert_eq!(text_and_colors(&format!("a {tag}&$2306;</font> b")), [("a Notice b".into(), String::new())], "{tag}");
+        }
+    }
+
+    #[test]
+    fn a_font_without_color_inside_a_colored_one_leaves_no_tag() {
+        let found = text_and_colors("<font color=\"LEVEL\">one <font name=\"hs12\">two</font> three</font> four");
+        assert_eq!(found, [("one two three four".into(), "LEVEL:one|LEVEL:two".into())]);
+    }
+
+    #[test]
+    fn a_color_reaches_into_links_and_over_line_breaks() {
+        let colored = |text: &str| (text.to_string(), format!("LEVEL:{text}"));
+        assert_eq!(
+            text_and_colors("<font color=\"LEVEL\">one<br><a action=\"x\">two</a> three</font><a action=\"x\">four</a>"),
+            [colored("one"), colored("two"), colored("three"), ("four".into(), String::new())]
+        );
+        assert_eq!(text_and_colors("<FONT color=LEVEL>one</FONT><br>two"), [colored("one"), ("two".into(), String::new())]);
+    }
+
+    #[test]
+    fn ordinary_text_that_looks_like_a_color_is_only_text() {
+        assert_eq!(
+            text_and_colors("x<font name=\"hs12\">color=abc></font><font color=LEVEL>y</font>"),
+            [("xcolor=abc>y".into(), "LEVEL:y".into())]
+        );
+    }
+
+    /// As in the Interlude client, a quoted value ends at the next quote or the end of the page, not at `>`.
+    #[test]
+    fn a_missing_quote_swallows_the_text_up_to_the_next_one() {
+        assert_eq!(text_and_colors("Before <font name=\"hs12>Settings</font> after"), [("Before".into(), String::new())]);
+        assert_eq!(text_and_colors("Before <font name=\"hs12>Settings</font> \"color=LEVEL>after"), [("Before after".into(), "LEVEL:after".into())]);
+    }
+
+    #[test]
+    fn a_colored_marker_without_text_colors_nothing() {
+        assert_eq!(text_and_colors("before <font color=LEVEL>&$999999;</font> after"), [("before  after".into(), String::new())]);
+        assert_eq!(text_and_colors("<font color=LEVEL>&$999999;</font>"), []);
+    }
+
+    #[test]
+    fn a_repeated_text_is_colored_where_its_font_stands() {
+        let html = "Neutral Zone. The <font color=\"LEVEL\">Neutral Zone</font> &$2306; <font color=00FF00>Notice</font>";
+        let tokens = tokenize(html, &|_, _| Some("Notice".to_string()));
+        assert_eq!(tokens[0].text, "Neutral Zone. The Neutral Zone Notice Notice");
+        assert_eq!(tokens[0].colors, [(18, 29, crate::html::LEVEL_COLOR), (38, 43, Argb(0xFF00FF00))]);
+    }
+
+    /// As in the Interlude client, a comment ends at the first `<` or `>` (0x1008e690).
+    #[test]
+    fn a_font_inside_a_comment_opens() {
+        assert_eq!(text_and_colors("<!-- <font color=LEVEL> -->plain"), [("-->plain".into(), "LEVEL:-->plain".into())]);
+    }
+
+    /// As in the Interlude client, see `Fonts`.
+    #[test]
+    fn a_font_left_open_in_a_cell_colors_the_next_ones() {
+        assert_eq!(
+            text_and_colors("<table><tr><td><font color=\"FFAABB\">Cost</td><td>Use</td></tr></table>Fee</font>Tax"),
+            [("Cost".into(), "FFAABB:Cost".into()), ("Use".into(), "FFAABB:Use".into()), ("FeeTax".into(), "FFAABB:Fee".into())]
+        );
+    }
+
+    /// Runs in a thread of its own, so that a loop without end fails instead of hanging.
+    fn within_ten_seconds(work: impl FnOnce() + Send + 'static) {
+        let (done, finished) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            work();
+            let _ = done.send(());
+        });
+        finished.recv_timeout(std::time::Duration::from_secs(10)).expect("the tokenizer finishes");
+    }
+
+    #[test]
+    fn every_mix_of_tag_pieces_ends() {
+        within_ten_seconds(|| {
+            let pieces = ["<", ">", "\"", "=", " ", "/", "font", "FONT", "color=", "LEVEL", "abc", "name=", "<font ", "</font>", "<br>", "<a ", "</a>", "<!-", "<extend>", "&$1;", "\0"];
+            let mut seed = 1u64;
+            for _ in 0..50_000 {
+                let mut html = String::new();
+                for _ in 0..24 {
+                    seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                    html.push_str(pieces[(seed >> 33) as usize % pieces.len()]);
+                }
+                text_and_colors(&html);
+            }
+        });
+    }
+
+    #[test]
+    fn many_fonts_do_not_scan_the_page_again_for_each() {
+        within_ten_seconds(|| {
+            for html in ["<font color=LEVEL>", "<font color=LEVEL>x", "<font color=LEVEL>x</font>", "<font name=\"", "</font>"] {
+                tokenize(&html.repeat(100_000), &|_, _| None);
+            }
+            tokenize(&"a ".repeat(100_000), &|_, _| None);
+            let long = format!("<font color={}>", "a".repeat(100_000));
+            tokenize(&(long + &"x<font name=\"hs12\">".repeat(100_000)), &|_, _| None);
+        });
     }
 }
 
