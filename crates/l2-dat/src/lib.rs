@@ -12,6 +12,7 @@ pub mod equipment;
 pub mod etcitemgrp;
 pub mod eula;
 pub mod obscene;
+pub mod optiondata;
 pub mod warningnotice;
 pub mod hairaccessarygrp;
 pub mod hairaccessorylocgrp;

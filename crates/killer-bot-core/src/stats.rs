@@ -117,7 +117,7 @@ mod tests {
         let mut world = crate::testkit::world_of(&[user_info(1, "Wender", &Vitals::full(), [0, 0, 0])]);
         world.inventory.items = items
             .iter()
-            .map(|(object_id, item_id, count)| l2_net::game::InventoryItem { type1: 0, object_id: *object_id, item_id: *item_id, count: *count, type2: 0, custom_type1: 0, equipped: false, body_part: 0, enchant: 0, custom_type2: 0 })
+            .map(|(object_id, item_id, count)| l2_net::game::InventoryItem { type1: 0, object_id: *object_id, item_id: *item_id, count: *count, type2: 0, custom_type1: 0, equipped: false, body_part: 0, enchant: 0, custom_type2: 0, augmentation: 0 })
             .collect();
         world
     }
@@ -144,7 +144,7 @@ mod tests {
         stats.observe(Duration::ZERO, &empty);
         empty.inventory.apply_list(&l2_net::game::ItemList {
             show_window: false,
-            items: vec![l2_net::game::InventoryItem { type1: 0, object_id: 1, item_id: 57, count: 1_600_000_000, type2: 0, custom_type1: 0, equipped: false, body_part: 0, enchant: 0, custom_type2: 0 }],
+            items: vec![l2_net::game::InventoryItem { type1: 0, object_id: 1, item_id: 57, count: 1_600_000_000, type2: 0, custom_type1: 0, equipped: false, body_part: 0, enchant: 0, custom_type2: 0, augmentation: 0 }],
         });
         stats.observe(Duration::from_secs(5), &empty);
         assert_eq!(stats.gains(Duration::from_secs(5)).adena_total, 0);

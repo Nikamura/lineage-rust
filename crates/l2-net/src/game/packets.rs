@@ -1816,6 +1816,8 @@ pub struct InventoryItem {
     pub body_part: i32,
     pub enchant: i16,
     pub custom_type2: i16,
+    /// The bonuses of an augmented weapon (`interlude_refine::options`). Always 0 before Interlude.
+    pub augmentation: i32,
 }
 
 pub(super) fn read_inventory_item(r: &mut Reader) -> Result<InventoryItem> {
@@ -1840,6 +1842,7 @@ pub(super) fn read_inventory_item(r: &mut Reader) -> Result<InventoryItem> {
         body_part,
         enchant,
         custom_type2,
+        augmentation: 0,
     })
 }
 
@@ -3532,6 +3535,7 @@ mod inventory_tests {
                 body_part: 0,
                 enchant: 3,
                 custom_type2: 0,
+                augmentation: 0,
             }
         );
         assert!(list.items[1].equipped);

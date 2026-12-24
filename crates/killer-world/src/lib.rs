@@ -4,6 +4,7 @@ pub mod appendix;
 pub mod camera_shake;
 pub mod chat;
 pub mod clock;
+pub mod duel;
 pub mod engine_input;
 pub mod enter_event;
 pub mod equip_sound;

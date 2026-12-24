@@ -26,6 +26,9 @@ use l2_net::game::{
 pub use l2_net::game::UserSocial;
 pub use l2_net::game::UserStats as Stats;
 
+use l2_net::game::interlude_duel::DuelEvent;
+use l2_net::game::interlude_refine::RefineEvent;
+
 use crate::anim::{AnimEvent, AnimPlayer, Hit, MoveType, PawnView, Tables, Trigger, WaitChange, WaitType};
 use crate::clock::{GameClock, SUN_RISE_MINUTES, SUN_SET_MINUTES};
 use crate::inventory::Inventory;
@@ -964,6 +967,8 @@ pub enum WorldEvent {
     PrivateStoreMsgSell(PrivateStoreMsg),
     ShowMinimap(ShowMinimap),
     BossRecord(l2_net::game::interlude::BossRecord),
+    Duel(DuelEvent),
+    Refine(RefineEvent),
     CursedWeaponList(Vec<i32>),
     CursedWeaponLocation(Vec<l2_net::game::interlude::CursedWeaponLocation>),
     ScreenMessage(l2_net::game::interlude_screen::ScreenMessage),
@@ -1176,6 +1181,7 @@ pub struct World {
     pub requests: Vec<NetCommand>,
     pub party: Party,
     pub dialogs: Dialogs,
+    pub duel: crate::duel::Duel,
     pub pending_client_action: Option<i32>,
     pub time_check: Option<(i32, i32)>,
     pub regen_fill: crate::regen::RegenFill,
@@ -1339,6 +1345,9 @@ impl World {
 
     pub fn apply_world(&mut self, event: &WorldEvent) {
         self.track_attack_intend(event);
+        if matches!(event, WorldEvent::TeleportToLocation(t) if self.is_me(t.target_id)) {
+            self.duel.clear();
+        }
         self.track_walk_ahead(event);
         match event {
             WorldEvent::CharInfo(c) => {
@@ -1709,6 +1718,14 @@ impl World {
                     self.dialogs.push(Dialog::JoinPledge(ask.clone()));
                 } else {
                     self.requests.push(NetCommand::AnswerJoinPledge { accept: false });
+                }
+            }
+            WorldEvent::Duel(event) => {
+                self.duel.apply(event);
+                if let DuelEvent::Ask { name, party } = event {
+                    // The server lets one challenge run at a time, so an older one still waiting here has run out.
+                    self.dialogs.pending.retain(|dialog| !matches!(dialog, Dialog::Duel { .. }));
+                    self.dialogs.push(Dialog::Duel { challenger: name.clone(), party: *party, asked: Instant::now() });
                 }
             }
             WorldEvent::AskJoinParty(ask) => {
@@ -2191,7 +2208,8 @@ impl World {
                 self.stores.buy_messages.insert(msg.object_id, msg.message.clone());
             }
             WorldEvent::ShowMinimap(map) => self.windows.minimap = Some(*map),
-            WorldEvent::BossRecord(_) | WorldEvent::CursedWeaponList(_) | WorldEvent::CursedWeaponLocation(_) | WorldEvent::ScreenMessage(_) | WorldEvent::PartyWaitingList(_) => {}
+            WorldEvent::BossRecord(_) | WorldEvent::CursedWeaponList(_) | WorldEvent::CursedWeaponLocation(_) | WorldEvent::ScreenMessage(_)
+            | WorldEvent::PartyWaitingList(_) | WorldEvent::Refine(_) => {}
             WorldEvent::TutorialShowHtml(html) => self.tutorial.html = Some(html.html.clone()),
             WorldEvent::TutorialShowQuestionMark(mark) => self.tutorial.question_mark = Some(mark.mark_id),
             WorldEvent::TutorialEnableClientEvent(event) => self.tutorial.client_event = Some(event.event_id),
@@ -5164,6 +5182,7 @@ mod frente_g_tests {
             body_part,
             enchant: 0,
             custom_type2: 0,
+            augmentation: 0,
         }
     }
 
@@ -6545,6 +6564,7 @@ mod frente_p_window_tests {
             body_part: 0,
             enchant: 0,
             custom_type2: 0,
+            augmentation: 0,
         };
         world.apply_world(&WorldEvent::PetItemList(PetItemList { items: vec![pet_item] }));
         assert_eq!(world.pet_inventory.items.len(), 1);
