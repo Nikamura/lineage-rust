@@ -3,6 +3,7 @@ use crate::camera::{CameraSettings, FreeCamera, Movement, OrbitCamera, UE_UNITS_
 use crate::characters::{self, CharacterCache, DisplaySettings, Frame, Label, LoadedCharacter};
 use crate::gpu::Gpu;
 use crate::ground::GroundGrid;
+use killer_world::world::Ground;
 use crate::ignored::{HUD_TOP, IgnoredOpcodes};
 use crate::input::{self, ClickTracker, target_action};
 use crate::loader::{LoadRequest, LoadResult, Loader};
@@ -140,6 +141,11 @@ impl WorldView {
 
     pub fn ground_for(&self, position: Vec3) -> &GroundGrid {
         self.neighbours.ground_at(position, &self.ground)
+    }
+
+    /// Whether there is ground for whoever stands here. A map that isn't a tile of the world is all there is.
+    pub fn covers(&self, position: Vec3) -> bool {
+        TileId::parse(&self.tile).is_none() || self.neighbours.covers(position)
     }
 
     pub fn actor_lighting(&self, query: Query) -> Sample {
@@ -1170,9 +1176,7 @@ impl App {
                             _ => {}
                         }
                     }
-                    if let Some(object_id) = event.placed_object() {
-                        if event.is_about_a_present_object(placed_from.is_some()) { self.settle(object_id, placed_from) } else { self.place(object_id) }
-                    }
+                    self.put_down(&event, placed_from);
                     if teleported && !deferred {
                         self.teleported();
                     }
@@ -1400,8 +1404,27 @@ impl App {
         }
     }
 
+    /// Puts whoever the server has just placed onto the ground. `from`: where they were before, if they were here.
+    fn put_down(&mut self, event: &WorldEvent, from: Option<Vec3>) {
+        let Some(object_id) = event.placed_object() else { return };
+        let ground = self.world_view.as_ref().map_or(Ground::Missing, |view| self.world.ground_under(object_id, |at| view.covers(at)));
+        if ground == Ground::Missing { return; }
+        if ground == Ground::New && !self.walk.is_swimming(object_id) { return self.place(object_id); }
+        if event.is_about_a_present_object(from.is_some()) { self.settle(object_id, from) } else { self.place(object_id) }
+    }
+
+    /// The player's own tile has come. Whoever is on another one waits for that.
+    fn place_everybody(&mut self) {
+        let Some(view) = &self.world_view else { return };
+        self.world.people_with_new_ground(|at| view.covers(at));
+        let everybody: Vec<i32> = self.world.me.iter().chain(self.world.entities.values()).map(|entity| entity.object_id).collect();
+        for object_id in everybody {
+            self.place(object_id);
+        }
+    }
+
     fn place(&mut self, object_id: i32) {
-        if let (Some(view), Some(entity)) = (&self.world_view, self.world.entity_mut(object_id)) {
+        if let (Some(view), Some(entity)) = (&self.world_view, self.world.entity_mut(object_id)) && view.covers(entity.position) {
             let (position, body) = (entity.position, entity.body());
             let (walk, stage, mut views) = (&mut self.walk, &self.stage, None);
             let stood = view.ground_for(position).place_with(entity, |top, bottom| {
@@ -1424,7 +1447,7 @@ impl App {
                 through.then(|| killer_world::movement::planar_distance(from, position))
             })
             .unwrap_or(0.0);
-        if let (Some(view), Some(entity)) = (&self.world_view, self.world.entity_mut(object_id)) {
+        if let (Some(view), Some(entity)) = (&self.world_view, self.world.entity_mut(object_id)) && view.covers(entity.position) {
             let ground = view.ground_for(entity.position);
             let (position, body) = (entity.position, entity.body());
             let (walk, stage, mut views) = (&mut self.walk, &self.stage, None);
@@ -1446,6 +1469,34 @@ impl App {
             log::debug!("colisão de {}: raio {} altura {}", me.name, me.collision_radius, me.collision_height);
             let anchor = (me.position, me.heading);
             self.start_loading(tile, Some(anchor));
+        }
+    }
+
+    /// The physics of everybody who moves or falls. `before`: where they were before this frame's step.
+    fn walk_people(&mut self, mut before: Vec<(i32, Vec3)>, dt: f32) {
+        let me_tile_ready = self.pending.is_none() && self.world.me.as_ref().is_none_or(|me| {
+            let tile = tile_name(me.position.x, me.position.y);
+            self.tile.as_deref() == Some(tile.as_str()) || self.world_view.as_ref().is_some_and(|view| TileId::parse(&tile).is_some_and(|id| view.neighbours.is_loaded(id)))
+        });
+        // While the player's own tile is on its way nobody has ground: the tile around the old place may go at any moment.
+        if let Some(view) = self.world_view.as_ref() {
+            for object_id in self.walk.sort_out_groundless(&mut self.world, &mut before, |at| me_tile_ready && view.covers(at)) {
+                if self.walk.is_swimming(object_id) { self.settle(object_id, None) } else { self.place(object_id) }
+            }
+        }
+        if let (Some(view), true) = (self.world_view.as_ref(), me_tile_ready) {
+            let origin = self.world.me.as_ref().map_or(Vec3::ZERO, |me| me.position);
+            let views = crate::items::views(view, self.stage.as_ref().map(|stage| &stage.renderer), origin);
+            let spawned = solid_objects(&self.fences,&self.ferries,&self.world);
+            self.walk.apply(&mut self.world, &before, &views, &spawned, dt, &view.options);
+            self.music_zone = self.walk.music_zone(&views, origin);
+            let calls = self.walk.take_calls();
+            self.apply_controller_calls(calls);
+            for command in self.ferries.step(&mut self.world, dt, &crate::walk_world::decks(&views, &spawned), |from, to| self.walk.floor(&views, &spawned, from, to)) {
+                self.send(command);
+            }
+            self.cache.set_foot_volumes(self.walk.foot_volumes());
+            self.cache.set_swim_ticks(self.walk.swim_ticks());
         }
     }
 
@@ -2114,11 +2165,6 @@ impl App {
             }
             log::info!("modo demo: personagem e {} entidades em volta do PlayerStart", self.world.entities.len());
         }
-        let views = [killer_assets::collision::world::View { name: tile.clone(), level: loaded.level.clone(), poses: Default::default() }];
-        for entity in self.world.me.iter_mut().chain(self.world.entities.values_mut()) {
-            let (position, body, walk) = (entity.position, entity.body(), &mut self.walk);
-            ground.place_with(entity, |top, bottom| walk.solid_floor(&views, position, body, top, bottom));
-        }
         if let Some(ui) = self.game_ui.as_mut() {
             ui.reset_zone();
         }
@@ -2147,6 +2193,7 @@ impl App {
             neighbours,
             options: loaded.options.clone(),
         });
+        self.place_everybody();
         if std::mem::take(&mut self.fade_in_after_load)
             && let Some(view) = self.world_view.as_mut()
         {
@@ -3723,24 +3770,7 @@ impl App {
         }
         self.world.teleport_fades = true;
         let dt = pace::run(&mut self.world, elapsed);
-        let me_tile_ready = self.pending.is_none() && self.world.me.as_ref().is_none_or(|me| {
-            let tile = tile_name(me.position.x, me.position.y);
-            self.tile.as_deref() == Some(tile.as_str()) || self.world_view.as_ref().is_some_and(|view| TileId::parse(&tile).is_some_and(|id| view.neighbours.is_loaded(id)))
-        });
-        if let (Some(view), Some(stage), true) = (self.world_view.as_ref(), self.stage.as_ref(), me_tile_ready) {
-            let origin = self.world.me.as_ref().map_or(Vec3::ZERO, |me| me.position);
-            let views = crate::items::views(view, Some(&stage.renderer), origin);
-            let spawned = solid_objects(&self.fences,&self.ferries,&self.world);
-            self.walk.apply(&mut self.world, &before, &views, &spawned, dt, &view.options);
-            self.music_zone = self.walk.music_zone(&views, origin);
-            let calls = self.walk.take_calls();
-            self.apply_controller_calls(calls);
-            for command in self.ferries.step(&mut self.world, dt, &crate::walk_world::decks(&views, &spawned), |from, to| self.walk.floor(&views, &spawned, from, to)) {
-                self.send(command);
-            }
-            self.cache.set_foot_volumes(self.walk.foot_volumes());
-            self.cache.set_swim_ticks(self.walk.swim_ticks());
-        }
+        if self.stage.is_some() { self.walk_people(before, dt); }
         self.profile.lap("física", Instant::now());
         if let Some(stage) = self.stage.as_mut() {
             self.ferries.sync(&self.world, &mut stage.renderer);
@@ -5327,13 +5357,23 @@ mod tests {
         app
     }
 
+    /// Two floors over each other around `at`.
+    fn two_storeys(at: Vec3, lower: f32, upper: f32) -> GroundGrid {
+        floors(at, &[lower, upper])
+    }
+
     fn floor_grid(z: f32) -> GroundGrid {
+        floors(Vec3::ZERO, &[z])
+    }
+
+    fn floors(at: Vec3, heights: &[f32]) -> GroundGrid {
         use killer_assets::scene::{DrawKind, MeshDraw, Pass, Vertex, ZoneLighting, texture_material};
         let vertex = |p: [f32; 3]| Vertex { position: p, normal: [0.0, 0.0, 1.0], uv: [0.0; 2], mask_uv: [0.0; 2], color: [1.0; 4] };
         let mut scene = Scene::default();
+        for &z in heights {
         scene.draws.push(MeshDraw {
             instances: Vec::new(),
-            vertices: vec![vertex([-500.0, -500.0, z]), vertex([500.0, -500.0, z]), vertex([500.0, 500.0, z]), vertex([-500.0, 500.0, z])],
+            vertices: [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)].map(|(x, y)| vertex([at.x + 2000.0 * x, at.y + 2000.0 * y, z])).to_vec(),
             indices: vec![0, 1, 2, 0, 2, 3],
             material: texture_material(""),
             mask: None,
@@ -5348,14 +5388,242 @@ mod tests {
             tint: None,
             actor: None,
         });
+        }
         scene.zones.push(ZoneLighting::default());
         GroundGrid::build(&scene)
+    }
+
+    /// People on the tile to the east of the player's, before that tile is there (Nikamura/l2c6-cn#209).
+    /// Its ground has two storeys.
+    struct LateTile {
+        app: App,
+        east: Vec3,
+        root: std::path::PathBuf,
+    }
+
+    impl Drop for LateTile {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+
+    impl LateTile {
+        const FRAME: f32 = 1.0 / 30.0;
+        const LOWER: f32 = 0.0;
+        const UPPER: f32 = 300.0;
+
+        fn new(name: &str) -> Self {
+            // No files: with this client nothing is solid, as on a tile that isn't there.
+            let root = std::env::temp_dir().join(format!("killer-late-tile-{name}-{}", std::process::id()));
+            std::fs::create_dir_all(&root).unwrap();
+            let mut app = App::new(Some(root.clone()), Some("22_22".into()), None, None, false, 0, None);
+            app.world_view = Some(test_view());
+            let [x, y] = TileId { x: 22, y: 22 }.center();
+            app.world = characters::demo_world(Vec3::new(x, y, 0.0), 0, 0);
+            app.world.entities.clear();
+            let [x, y] = TileId { x: 23, y: 22 }.center();
+            Self { app, east: Vec3::new(x, y, 0.0), root }
+        }
+
+        fn event(&mut self, event: WorldEvent) {
+            let from = event.placed_object().and_then(|id| self.app.world.entity(id)).map(|entity| entity.position);
+            self.app.world.apply_world(&event);
+            self.app.put_down(&event, from);
+        }
+
+        /// Somebody the server shows at this place on the eastern tile.
+        fn appear(&mut self, object_id: i32, at: Vec3) {
+            let kind = EntityKind::Npc { npc_id: 1, rhand: 0, chest: 0, lhand: 0, attackable: false };
+            let entity = killer_world::Entity { collision_radius: 8.0, ..characters::demo_entity(object_id, kind, self.east + at, 0, 24.0) };
+            self.app.world.entities.insert(object_id, entity);
+            self.app.place(object_id);
+        }
+
+        fn walk(&mut self, object_id: i32, from: Vec3, to: Vec3) {
+            let ([x, y, z], [to_x, to_y, to_z]) = ((self.east + from).to_array().map(|v| v as i32), (self.east + to).to_array().map(|v| v as i32));
+            self.event(WorldEvent::MoveToLocation(l2_net::game::MoveToLocation { object_id, to_x, to_y, to_z, x, y, z }));
+        }
+
+        fn pass(&mut self, seconds: f32) {
+            for _ in 0..(seconds / Self::FRAME) as u32 {
+                let before = self.app.walk.snapshot(&self.app.world);
+                self.app.world.tick(Self::FRAME);
+                self.app.walk_people(before, Self::FRAME);
+            }
+        }
+
+        fn at(&self, object_id: i32) -> Vec3 {
+            self.app.world.entities[&object_id].position - self.east
+        }
+
+        /// The eastern tile is there now.
+        fn arrive(&mut self) {
+            let view = self.app.world_view.as_mut().unwrap();
+            let me = self.app.world.me.as_ref().unwrap().position;
+            view.neighbours.attach(crate::tiles::NeighbourTile {
+                name: "23_22".into(),
+                trace: TraceMesh::from_scene(&Scene::default()),
+                ground: two_storeys(self.east, Self::LOWER, Self::UPPER),
+                bsp_tree: BspTree::default(),
+                zones: 0,
+                lighting: LightMap::default(),
+                level: Arc::new(Level::default()),
+                draws: 0,
+                triangles: 0,
+            }, me);
+        }
+
+        /// The frame that finds the ground puts them on it. There is nothing solid to stay on in the next.
+        fn frame(&mut self) {
+            self.pass(Self::FRAME * 1.5);
+        }
+    }
+
+    const ON_FLOOR: f32 = 24.0 + crate::ground::FLOOR_HOVER;
+
+    #[test]
+    fn whoever_waits_for_their_tile_does_not_fall_and_stands_on_it_when_it_comes() {
+        let mut late = LateTile::new("standing");
+        late.appear(11, Vec3::new(0.0, 0.0, LateTile::UPPER));
+        late.appear(12, Vec3::new(100.0, 0.0, LateTile::LOWER));
+        late.pass(5.0);
+        assert_eq!([late.at(11).z, late.at(12).z], [LateTile::UPPER, LateTile::LOWER]);
+        late.arrive();
+        late.frame();
+        assert_eq!([late.at(11).z, late.at(12).z], [LateTile::UPPER + ON_FLOOR, LateTile::LOWER + ON_FLOOR]);
+    }
+
+    /// The server says where a walk begins and where it goes, but not when it is over, and names no place for a death.
+    #[test]
+    fn a_walk_goes_on_without_the_tile_and_ends_on_the_storey_it_leads_to() {
+        let mut late = LateTile::new("walking");
+        for id in 11..=13 {
+            late.appear(id, Vec3::new(0.0, id as f32 * 50.0, LateTile::LOWER));
+        }
+        // 120 a second.
+        late.walk(11, Vec3::new(0.0, 550.0, LateTile::LOWER), Vec3::new(240.0, 550.0, LateTile::UPPER));
+        late.walk(12, Vec3::new(0.0, 600.0, LateTile::LOWER), Vec3::new(1200.0, 600.0, LateTile::LOWER));
+        late.walk(13, Vec3::new(0.0, 650.0, LateTile::LOWER), Vec3::new(240.0, 650.0, LateTile::UPPER));
+        late.pass(1.9);
+        let die = l2_net::game::Die { object_id: 13, to_village: false, to_hideout: false, to_castle: false, to_siege_hq: false, sweepable: false, to_fixed_spot: false };
+        late.event(WorldEvent::Die(die));
+        late.pass(3.0);
+        let (arrived, walking, dead) = (late.at(11), late.at(12), late.at(13));
+        assert!((arrived.x - 240.0).abs() <= 10.0 && arrived.z == LateTile::UPPER, "{arrived}");
+        assert!(walking.x > 500.0 && walking.x < 700.0 && walking.z == LateTile::LOWER, "{walking}");
+        assert!((dead.x - 228.0).abs() < 10.0 && dead.z > 270.0 && dead.z < LateTile::UPPER, "{dead}");
+        late.arrive();
+        late.frame();
+        assert_eq!([11, 12, 13].map(|id| late.at(id).z), [LateTile::UPPER, LateTile::LOWER, LateTile::UPPER].map(|z| z + ON_FLOOR));
+        assert!(late.app.world.entities[&12].dest.is_some(), "still on the way");
+    }
+
+    /// The same with the tile east of Giran's, and the game's own physics on it.
+    #[test]
+    #[ignore = "needs the game client: loads the tile 23_22"]
+    fn on_the_real_map_they_stand_and_walk_on_once_the_tile_is_there() {
+        let root = std::path::PathBuf::from(std::env::var_os("KILLER_CLIENT_DIR").expect("KILLER_CLIENT_DIR"));
+        let mut late = LateTile::new("real");
+        late.app.walk = crate::walk_world::WalkPhysics::new(root.clone());
+        let mut loaded = load_neighbour(&root, TileId { x: 23, y: 22 }, &ClientOptions::default(), [None, None, None]).unwrap();
+        let floor = |x: f32, y: f32| loaded.tile.ground.ground_at(x, y, 10000.0, -10000.0);
+        let places: Vec<(Vec3, Vec3)> = (-6..6).flat_map(|i| (-6..6).map(move |j| (i as f32 * 2000.0, j as f32 * 2000.0))).filter_map(|(x, y)| {
+            let from = Vec3::new(x, y, floor(late.east.x + x, late.east.y + y)?);
+            let to = Vec3::new(x + 400.0, y, floor(late.east.x + x + 400.0, late.east.y + y)?);
+            // Not up a cliff.
+            ((from.z - to.z).abs() < 150.0 && from.z > -4500.0).then_some((from, to))
+        }).collect();
+        assert!(places.len() > 20, "{}", places.len());
+        for (i, &(from, to)) in places.iter().enumerate() {
+            late.appear(100 + i as i32, from);
+            if i % 2 == 0 { late.walk(100 + i as i32, from, to); }
+        }
+        late.pass(2.0);
+        late.app.walk.absorb(std::mem::take(&mut loaded.collision));
+        let me = late.app.world.me.as_ref().unwrap().position;
+        late.app.world_view.as_mut().unwrap().neighbours.attach(loaded.tile, me);
+        late.pass(3.0);
+        assert!(late.app.world.groundless.is_empty());
+        let fallen: Vec<_> = places.iter().enumerate().filter(|(i, (from, to))| {
+            let at = late.at(100 + *i as i32);
+            at.z < from.z.min(to.z) - 150.0
+        }).map(|(i, place)| (place, late.at(100 + i as i32))).collect();
+        println!("{} people, {} fallen", places.len(), fallen.len());
+        assert!(fallen.is_empty(), "{fallen:?}");
+    }
+
+    #[test]
+    fn whoever_boards_a_ship_meanwhile_stays_on_board() {
+        let mut late = LateTile::new("boarding");
+        late.appear(11, Vec3::new(0.0, 0.0, LateTile::LOWER));
+        late.pass(1.0);
+        late.app.world.entities.get_mut(&11).unwrap().vehicle = Some(500);
+        let deck = late.east + Vec3::new(50.0, 0.0, 120.0);
+        late.app.world.entities.get_mut(&11).unwrap().position = deck;
+        late.pass(1.0);
+        late.arrive();
+        late.pass(1.0);
+        assert_eq!(late.app.world.entities[&11].position, deck);
+        assert!(late.app.world.groundless.is_empty());
+    }
+
+    #[test]
+    fn nobody_is_placed_a_second_time() {
+        let mut late = LateTile::new("once");
+        late.appear(11, Vec3::new(0.0, 0.0, LateTile::LOWER));
+        late.pass(0.5);
+        assert!(late.app.world.groundless.contains(&11));
+        late.arrive();
+        // A packet comes before the next frame does.
+        late.event(WorldEvent::StopMove(l2_net::game::StopMove { object_id: 11, x: late.east.x as i32, y: late.east.y as i32, z: LateTile::UPPER as i32, heading: 0 }));
+        assert_eq!(late.at(11).z, LateTile::UPPER + ON_FLOOR, "the height it names counts");
+        assert!(late.app.world.groundless.is_empty());
+        let LateTile { app, .. } = &mut late;
+        assert_eq!(app.walk.sort_out_groundless(&mut app.world, &mut Vec::new(), |_| true), Vec::<i32>::new());
+    }
+
+    #[test]
+    fn whoever_walks_onto_a_tile_that_is_there_gets_onto_its_ground() {
+        let mut late = LateTile::new("crossing");
+        let edge = late.east.x - 16384.0;
+        let west = Vec3::new(edge + 20.0, late.east.y, 0.0) - late.east;
+        late.app.world_view.as_mut().unwrap().ground = floors(late.east + west, &[-10.0]);
+        late.appear(11, west);
+        late.walk(11, west, west - Vec3::X * 100.0);
+        late.frame();
+        assert!(late.app.world.groundless.contains(&11));
+        while late.app.world.groundless.contains(&11) { late.frame(); }
+        assert_eq!(late.at(11).z, -10.0 + ON_FLOOR);
+    }
+
+    #[test]
+    fn the_players_own_tile_places_those_on_it_once_and_leaves_the_others_waiting() {
+        let mut late = LateTile::new("own");
+        let own = late.app.world.me.as_ref().unwrap().position - late.east;
+        late.appear(11, Vec3::new(0.0, 0.0, LateTile::UPPER));
+        // Everybody waits while the player's own tile is on its way.
+        late.app.world_view.as_mut().unwrap().neighbours = NeighbourSet::new(TileId { x: 10, y: 10 }, Arc::new(Level::default()));
+        late.app.tile = None;
+        late.appear(12, own);
+        late.pass(3.0);
+        assert_eq!([late.at(11).z, late.at(12).z], [LateTile::UPPER, own.z]);
+        let mut view = test_view();
+        view.ground = floors(late.east + own, &[-10.0]);
+        late.app.world_view = Some(view);
+        late.app.tile = Some("22_22".into());
+        late.app.place_everybody();
+        assert_eq!([late.at(11).z, late.at(12).z], [LateTile::UPPER, -10.0 + ON_FLOOR]);
+        assert_eq!(late.app.world.groundless.iter().copied().collect::<Vec<_>>(), [11]);
+        let LateTile { app, .. } = &mut late;
+        let covers = |at: Vec3| app.world_view.as_ref().unwrap().covers(at);
+        assert_eq!(app.walk.sort_out_groundless(&mut app.world, &mut Vec::new(), covers), Vec::<i32>::new());
     }
 
     #[test]
     fn a_swimmer_is_not_settled_onto_the_floor_by_server_echoes() {
         let mut app = app_in_world();
         app.world_view.as_mut().unwrap().ground = floor_grid(0.0);
+        app.world_view.as_mut().unwrap().neighbours = NeighbourSet::new(TileId::of(10.0, 10.0), Arc::new(Level::default()));
         app.world = characters::demo_world(Vec3::new(10.0, 10.0, 0.0), 0, 0);
         let (id, height) = {
             let me = app.world.me.as_ref().unwrap();

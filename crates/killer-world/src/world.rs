@@ -1139,6 +1139,16 @@ pub struct UserExtras {
     pub vitality: i32,
 }
 
+/// What somebody has under their feet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ground {
+    /// Their map tile isn't there.
+    Missing,
+    /// It has come since they were last looked at, or they have come to it.
+    New,
+    Known,
+}
+
 #[derive(Default)]
 pub struct World {
     pub user_extras: Option<UserExtras>,
@@ -1147,6 +1157,9 @@ pub struct World {
     pub teleport_fades: bool,
     /// The ground isn't there yet. Everybody stays where the server last put them, and goes on once this is off.
     pub still: bool,
+    /// Everybody but `me` whose map tile isn't there yet, although mine is. They go along at the heights the server names, and
+    /// don't fall. `ground_under` and `people_with_new_ground` keep this.
+    pub groundless: std::collections::HashSet<i32>,
     /// `me` is somebody else's character: it follows the server like any other pawn, instead of leading it.
     pub spectating: bool,
     /// A packet has said whether `me` sits, stands or plays dead, which a UserInfo doesn't.
@@ -1368,6 +1381,7 @@ impl World {
 
     pub fn apply_world(&mut self, event: &WorldEvent) {
         let opening = std::mem::take(&mut self.opening);
+        self.follow_without_ground(event);
         self.track_attack_intend(event);
         if matches!(event, WorldEvent::TeleportToLocation(t) if self.is_me(t.target_id)) {
             self.duel.clear();
@@ -2571,8 +2585,53 @@ impl World {
         for entity in self.entities.values_mut() {
             entity.assign_turn_rate(&self.rotation_rates);
             entity.assign_walk_anim_frame(&self.walk_anim_frames);
-            movement::step(entity, dt);
+            if entity.vehicle.is_none() && self.groundless.contains(&entity.object_id) {
+                movement::step_without_ground(entity, dt);
+            } else {
+                movement::step(entity, dt);
+            }
             entity.tick_name_blink(dt);
+        }
+    }
+
+    /// `covered`: whether the map tile of a place is there. Whoever gets `New` has to be put onto the ground: they are told of it once.
+    pub fn ground_under(&mut self, object_id: i32, covered: impl Fn(Vec3) -> bool) -> Ground {
+        let Some(entity) = self.entity(object_id) else { return Ground::Known };
+        if entity.vehicle.is_some() {
+            // The deck carries them.
+            self.groundless.remove(&object_id);
+            return Ground::Known;
+        }
+        if !covered(entity.position) {
+            if !self.is_me(object_id) { self.groundless.insert(object_id); }
+            return Ground::Missing;
+        }
+        if self.groundless.remove(&object_id) { Ground::New } else { Ground::Known }
+    }
+
+    /// Looks at everybody but `me`, and gives those who have ground now and had none before.
+    pub fn people_with_new_ground(&mut self, covered: impl Fn(Vec3) -> bool) -> Vec<i32> {
+        self.groundless.retain(|id| self.entities.contains_key(id));
+        let everybody: Vec<i32> = self.entities.keys().copied().collect();
+        everybody.into_iter().filter(|&id| self.ground_under(id, &covered) == Ground::New).collect()
+    }
+
+    /// Whoever has no ground is exactly where the server says. Others may be a little behind, and walk there.
+    fn follow_without_ground(&mut self, event: &WorldEvent) {
+        let (object_id, x, y, z) = match event {
+            WorldEvent::MoveToLocation(m) => (m.object_id, m.x, m.y, m.z),
+            WorldEvent::MoveToPawn(m) => (m.object_id, m.x, m.y, m.z),
+            WorldEvent::StopMove(s) => (s.object_id, s.x, s.y, s.z),
+            WorldEvent::ValidateLocation(v) => (v.object_id, v.x, v.y, v.z),
+            WorldEvent::ChangeWaitType(c) => (c.object_id, c.x, c.y, c.z),
+            WorldEvent::Attack(a) => (a.attacker_id, a.x, a.y, a.z),
+            WorldEvent::MagicSkillUse(m) => (m.caster_id, m.x, m.y, m.z),
+            _ => return,
+        };
+        if self.groundless.contains(&object_id)
+            && let Some(entity) = self.entities.get_mut(&object_id).filter(|entity| entity.vehicle.is_none())
+        {
+            entity.position = Vec3::new(x as f32, y as f32, z as f32);
         }
     }
 
@@ -2936,6 +2995,7 @@ impl World {
             (fresh.name_blink, fresh.name_blink_elapsed) = (known.name_blink, known.name_blink_elapsed);
             // They turn to where the server has them, as at any other correction.
             fresh.heading = known.heading;
+            if self.groundless.contains(&fresh.object_id) { continue; }
             let place = std::mem::replace(&mut fresh.position, known.position);
             if fresh.dest.is_none() { movement::rest_at(fresh, place); }
         }
@@ -4089,6 +4149,30 @@ mod tests {
         world.still = false;
         world.tick(1.0);
         assert!(world.me.as_ref().unwrap().position.x > 100.0);
+    }
+
+    #[test]
+    fn whoever_has_no_ground_is_exactly_where_the_server_says() {
+        for groundless in [true, false] {
+            let mut world = World::default();
+            world.apply(&SessionEvent::UserInfo(Box::new(head())));
+            let mut info = char_info(2);
+            (info.x, info.y, info.z) = (1000, 0, 100);
+            world.apply_world(&WorldEvent::CharInfo(Box::new(info)));
+            let covered = |at: Vec3| !groundless || at.x < 900.0;
+            assert_eq!(world.ground_under(2, covered), if groundless { Ground::Missing } else { Ground::Known });
+            assert_eq!(world.groundless.contains(&2), groundless);
+            world.apply_world(&WorldEvent::StopMove(StopMove { object_id: 2, x: 1090, y: 0, z: 400, heading: 0 }));
+            world.tick(0.1);
+            let at = world.entities[&2].position;
+            assert_eq!(at, if groundless { Vec3::new(1090.0, 0.0, 400.0) } else { Vec3::new(1000.0, 0.0, 100.0) });
+            // The player's own character is not one of them, whatever it stands on.
+            let me = world.me.as_ref().unwrap().object_id;
+            assert_eq!(world.ground_under(me, |_| false), Ground::Missing);
+            assert!(!world.groundless.contains(&me));
+            assert_eq!(world.people_with_new_ground(|_| true), if groundless { vec![2] } else { vec![] });
+            assert!(world.people_with_new_ground(|_| true).is_empty(), "told once");
+        }
     }
 
     #[test]

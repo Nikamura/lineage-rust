@@ -313,6 +313,10 @@ impl WalkPhysics {
         self.state.snapshot(world)
     }
 
+    pub fn sort_out_groundless(&mut self, world: &mut killer_world::World, before: &mut Vec<(i32, Vec3)>, covered: impl Fn(Vec3) -> bool) -> Vec<i32> {
+        self.state.sort_out_groundless(world, before, covered)
+    }
+
     pub fn take_calls(&mut self) -> Vec<(i32, ControllerCall)> {
         std::mem::take(&mut self.state.calls)
     }
@@ -414,6 +418,20 @@ impl WalkState {
     #[cfg(test)]
     pub fn mark_swimming(&mut self, object_id: i32) {
         self.swimming.insert(object_id);
+    }
+
+    /// Between a frame's step and its physics: takes whoever has no ground out of `before`, so that they don't fall. Gives those
+    /// who have some now. They are to be put onto it, and walk from there in the next frame.
+    pub fn sort_out_groundless(&mut self, world: &mut killer_world::World, before: &mut Vec<(i32, Vec3)>, covered: impl Fn(Vec3) -> bool) -> Vec<i32> {
+        let landing = world.people_with_new_ground(covered);
+        for id in world.groundless.iter().chain(&landing) {
+            // A swimmer goes on swimming.
+            self.falling.remove(id);
+            self.grounded.remove(id);
+            self.steep.remove(id);
+        }
+        before.retain(|(id, _)| !world.groundless.contains(id) && !landing.contains(id));
+        landing
     }
 
     /// Everybody who may move or fall in this frame, also whoever a pending correction may start to move. Passengers only when their deck is known.
