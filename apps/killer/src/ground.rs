@@ -185,24 +185,25 @@ impl GroundGrid {
 
     /// The ground below a vehicle is not what its passengers stand on, here and in the two below.
     pub fn place(&self, entity: &mut Entity) -> bool {
+        self.place_with(entity, |_, _| None) != Stood::Nowhere
+    }
+
+    /// `solid` gives the first solid floor from one height down to another, for whoever stands where the grid has nothing:
+    /// it leaves out slopes too steep to walk on. The server puts people there all the same, with their feet at our centre, and whoever stays
+    /// under such a slope falls through the map.
+    pub fn place_with(&self, entity: &mut Entity, solid: impl FnMut(f32, f32) -> Option<SolidFloor>) -> Stood {
         if entity.vehicle.is_some() {
-            return false;
+            return Stood::Nowhere;
         }
-        let feet = entity.position.z - entity.collision_height;
-        match self.placement_floor(entity.position.x, entity.position.y, feet, entity.collision_height) {
-            Some(floor) => {
-                entity.position.z = floor + entity.collision_height + FLOOR_HOVER;
-                true
-            }
-            None => false,
-        }
+        let floor = self.placement_floor(entity.position.x, entity.position.y, feet(entity), entity.collision_height);
+        stand(entity, nearer_solid(entity, floor, 0.0, solid))
     }
 
     /// `placement_floor` for a pawn already in the world: downward only, from its head (the server puts a swimmer on the
     /// bed; a floor above is the deck over the pool). `carried`, how far the server moved it in the plane, keeps the
     /// reported height, so up a ramp the pawn ends under the floor and the search starts that much higher.
     pub fn settling_floor(&self, x: f32, y: f32, feet: f32, collision_height: f32, carried: f32) -> Option<f32> {
-        let top = feet + (2.0 * collision_height).max(ENGINE_PLACE_ABOVE) + carried.max(0.0);
+        let top = head(feet, collision_height, carried);
         (0..ENGINE_PLACE_RETRIES).find_map(|retry| {
             let widen = ENGINE_PLACE_STEP * retry as f32;
             self.ground_at(x, y, top, feet - ENGINE_PLACE_BELOW - collision_height - widen)
@@ -210,21 +211,81 @@ impl GroundGrid {
     }
 
     pub fn settle(&self, entity: &mut Entity, carried: f32) -> bool {
+        self.settle_with(entity, carried, |_, _| None) != Stood::Nowhere
+    }
+
+    pub fn settle_with(&self, entity: &mut Entity, carried: f32, solid: impl FnMut(f32, f32) -> Option<SolidFloor>) -> Stood {
         if entity.vehicle.is_some() {
-            return false;
+            return Stood::Nowhere;
         }
-        let feet = entity.position.z - entity.collision_height;
-        stand_on(entity, self.settling_floor(entity.position.x, entity.position.y, feet, entity.collision_height, carried))
+        let floor = self.settling_floor(entity.position.x, entity.position.y, feet(entity), entity.collision_height, carried);
+        stand(entity, nearer_solid(entity, floor, carried, solid))
     }
 
     pub fn unbury(&self, entity: &mut Entity, carried: f32) -> bool {
-        if entity.vehicle.is_some() {
-            return false;
-        }
-        let feet = entity.position.z - entity.collision_height;
-        let top = feet + 2.0 * entity.collision_height + carried.max(0.0);
-        stand_on(entity, self.ground_at(entity.position.x, entity.position.y, top, feet))
+        self.unbury_with(entity, carried, |_, _| None) != Stood::Nowhere
     }
+
+    pub fn unbury_with(&self, entity: &mut Entity, carried: f32, mut solid: impl FnMut(f32, f32) -> Option<SolidFloor>) -> Stood {
+        if entity.vehicle.is_some() {
+            return Stood::Nowhere;
+        }
+        let feet = feet(entity);
+        let top = feet + 2.0 * entity.collision_height + carried.max(0.0);
+        let floor = self.ground_at(entity.position.x, entity.position.y, top, feet).or_else(|| solid(top, feet).map(|floor| floor.z));
+        if stand_on(entity, floor) { Stood::Ground } else { Stood::Nowhere }
+    }
+}
+
+/// Whether somebody was put onto a floor, and what kind.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stood {
+    Nowhere,
+    Ground,
+    /// Something too steep to stand on, at the height the server named. It lets them stand there all the same.
+    Steep,
+}
+
+fn stand(entity: &mut Entity, floor: Option<SolidFloor>) -> Stood {
+    let near = feet(entity) - ENGINE_PLACE_BELOW - entity.collision_height;
+    match floor {
+        Some(floor) if stand_on(entity, Some(floor.z)) => if floor.steep && floor.z >= near { Stood::Steep } else { Stood::Ground },
+        _ => Stood::Nowhere,
+    }
+}
+
+/// What `walk_world::solid_floor` found.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SolidFloor {
+    pub z: f32,
+    /// Too steep to walk on.
+    pub steep: bool,
+    pub terrain: bool,
+}
+
+fn feet(entity: &Entity) -> f32 {
+    entity.position.z - entity.collision_height
+}
+
+fn head(feet: f32, collision_height: f32, carried: f32) -> f32 {
+    feet + (2.0 * collision_height).max(ENGINE_PLACE_ABOVE) + carried.max(0.0)
+}
+
+/// The grid's `floor`, unless it is further from the feet than the first search reaches and something solid is nearer. What
+/// is only solid can be level too: the grid leaves out what is seen through, and doesn't follow what moves.
+fn nearer_solid(entity: &Entity, floor: Option<f32>, carried: f32, mut solid: impl FnMut(f32, f32) -> Option<SolidFloor>) -> Option<SolidFloor> {
+    let feet = feet(entity);
+    let top = head(feet, entity.collision_height, carried);
+    let near = feet - ENGINE_PLACE_BELOW - entity.collision_height;
+    let flat = floor.map(|z| SolidFloor { z, steep: false, terrain: false });
+    if floor.is_some_and(|floor| (near..=top).contains(&floor)) {
+        return flat;
+    }
+    let bottom = floor.filter(|&floor| floor < near).unwrap_or(near - ENGINE_PLACE_STEP * (ENGINE_PLACE_RETRIES - 1) as f32);
+    solid(top, bottom).filter(|solid| floor.is_none_or(|floor| (solid.z - feet).abs() < (floor - feet).abs())).or(flat)
+        // Nothing at all below: the steepest ground can be over their head, because the server knows one height for 16 units.
+        // Anything else up there, such as a bridge, is not where they are.
+        .or_else(|| solid(top + ENGINE_PLACE_STEP * 4.0, top).filter(|solid| solid.steep && solid.terrain))
 }
 
 /// Makes the same as `GroundGrid::build` from one draw after the other, so that whoever has them can let them go.
@@ -602,6 +663,77 @@ mod tests {
         let mut e = entity(Vec3::new(10.0, 10.0, 100.0 + 24.0 + 150.0));
         assert!(grid.settle(&mut e, 0.0));
         assert_eq!(e.position.z, 124.0 + FLOOR_HOVER);
+    }
+
+    /// A hill too steep to walk on isn't in the grid. Here it is at 0 and the plane under the whole map at -500.
+    #[test]
+    fn whoever_the_server_puts_on_a_steep_hill_stands_on_it() {
+        let hill = |top: f32, bottom: f32| (bottom..=top).contains(&0.0).then_some(SolidFloor { z: 0.0, steep: true, terrain: true });
+        let on_top = 24.0 + FLOOR_HOVER;
+        // Over the head, with nothing below.
+        let mut e = entity(Vec3::new(10.0, 10.0, -90.0));
+        assert_eq!(GroundGrid::default().settle_with(&mut e, 0.0, hill), Stood::Steep);
+        assert_eq!(e.position.z, on_top);
+        for map in [vec![], vec![plane(-500.0, 1000.0, Pass::Opaque, 0)], vec![plane(-16384.0, 1000.0, Pass::Opaque, 0)]] {
+            let grid = GroundGrid::build(&Scene { draws: map, ..scene() });
+            // The server names the height of the feet, so the body starts inside the hill.
+            let mut e = entity(Vec3::new(10.0, 10.0, 15.0));
+            assert_eq!(grid.place_with(&mut e, hill), Stood::Steep);
+            assert_eq!(e.position.z, on_top);
+            for z in [-10.0, 15.0, on_top] {
+                let mut e = entity(Vec3::new(10.0, 10.0, z));
+                assert_eq!(grid.settle_with(&mut e, 0.0, hill), Stood::Steep);
+                assert_eq!(e.position.z, on_top);
+            }
+            let mut swimmer = entity(Vec3::new(10.0, 10.0, 15.0));
+            assert_eq!(grid.unbury_with(&mut swimmer, 0.0, hill), Stood::Ground);
+            assert_eq!(swimmer.position.z, on_top);
+        }
+    }
+
+    /// Such as one that is seen through, or a platform that has moved since the grid was made. They stand on it like on any
+    /// other floor, and it can take them along.
+    #[test]
+    fn a_level_floor_that_only_the_collision_knows_is_ordinary_ground() {
+        let glass = |top: f32, bottom: f32| (bottom..=top).contains(&0.0).then_some(SolidFloor { z: 0.0, steep: false, terrain: false });
+        for map in [vec![], vec![plane(-500.0, 1000.0, Pass::Opaque, 0)]] {
+            let grid = GroundGrid::build(&Scene { draws: map, ..scene() });
+            for z in [15.0, 24.0 + FLOOR_HOVER] {
+                let (mut placed, mut settled) = (entity(Vec3::new(10.0, 10.0, z)), entity(Vec3::new(10.0, 10.0, z)));
+                assert_eq!([grid.place_with(&mut placed, glass), grid.settle_with(&mut settled, 0.0, glass)], [Stood::Ground; 2]);
+                assert_eq!([placed.position.z, settled.position.z], [24.0 + FLOOR_HOVER; 2]);
+            }
+        }
+    }
+
+    /// A bridge 100 over the head of somebody who falls into a chasm.
+    #[test]
+    fn nobody_is_lifted_onto_a_bridge_over_their_head() {
+        let bridge = |top: f32, bottom: f32| (bottom..=top).contains(&150.0).then_some(SolidFloor { z: 150.0, steep: false, terrain: false });
+        let mut e = entity(Vec3::new(10.0, 10.0, 24.0));
+        assert_eq!(GroundGrid::default().settle_with(&mut e, 0.0, bridge), Stood::Nowhere);
+        assert_eq!(GroundGrid::default().place_with(&mut e, bridge), Stood::Nowhere);
+        assert_eq!(e.position.z, 24.0);
+    }
+
+    #[test]
+    fn the_solid_world_is_only_asked_where_the_grid_has_no_floor_near_the_feet() {
+        let grid = GroundGrid::build(&scene());
+        let asked = |_: f32, _: f32| -> Option<SolidFloor> { panic!("the grid had it") };
+        let mut e = entity(Vec3::new(10.0, 10.0, 100.0));
+        assert_eq!([grid.place_with(&mut e, asked), grid.settle_with(&mut e, 0.0, asked)], [Stood::Ground; 2]);
+        e.position.z = 100.0;
+        assert_eq!(grid.unbury_with(&mut e, 0.0, asked), Stood::Ground);
+        // Nothing solid nearer: the grid's far floor stands, below and above.
+        let mut e = entity(Vec3::new(500.0, 500.0, 24.0 + 60.0));
+        assert_eq!(grid.settle_with(&mut e, 0.0, |top, bottom| { assert_eq!((top, bottom), (108.0, 0.0)); None }), Stood::Ground);
+        assert_eq!(e.position.z, 24.0 + FLOOR_HOVER);
+        let mut e = entity(Vec3::new(10.0, 10.0, 100.0 + 24.0 - 80.0));
+        assert_eq!(grid.place_with(&mut e, |_, _| None), Stood::Ground);
+        let nothing = e.position;
+        let mut e = entity(Vec3::new(10.0, 10.0, 100.0 + 24.0 - 80.0));
+        assert!(grid.place(&mut e));
+        assert_eq!(e.position, nothing);
     }
 
     #[test]

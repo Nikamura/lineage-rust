@@ -217,6 +217,11 @@ fn trim_oldest<T>(list: &mut Vec<T>, limit: usize) {
 }
 
 impl Entity {
+    /// Half the size of the box that collides.
+    pub fn body(&self) -> Vec3 {
+        Vec3::new(self.collision_radius, self.collision_radius, self.collision_height)
+    }
+
     pub fn assign_turn_rate(&mut self, rates: &killer_assets::pawn_rotation::RotationRates) {
         if self.turn_rate.is_some() {
             return;

@@ -2,7 +2,8 @@ use glam::Vec3;
 use std::sync::Arc;
 use killer_assets::client::Client;
 use killer_assets::collision::resources::Resources;
-use killer_assets::collision::world::{Spawned, Target, View, physics_volume_at, trace_spawned};
+use killer_assets::collision::world::{Spawned, Surface, Target, View, physics_volume_at, point_check, trace_spawned};
+use crate::ground::{SolidFloor, Stood, WALKABLE_FLOOR_Z};
 use killer_assets::pickup::TraceQuery;
 use killer_world::walk::{ControllerCall, HitActor, Sweep, SweepHit, WORLD_FLAGS};
 
@@ -77,8 +78,39 @@ pub fn camera_hit(client: &mut Client, resources: &mut Resources, views: &[View]
     let hit = trace_spawned(client, resources, views, query, &[], spawned)?;
     Ok(hit.map(|selection| crate::trace::Hit {
         distance: selection.hit.time * (to - from).length(),
-        terrain: selection.surface == Some(killer_assets::collision::world::Surface::Terrain),
+        terrain: selection.surface == Some(Surface::Terrain),
     }))
+}
+
+/// A face steeper than this is a wall, or the underside of something: nobody stands on it, not even while sliding.
+const FLOOR_NORMAL_Z: f32 = 0.1;
+
+/// The first floor from one height down to another that the body of somebody at `position` comes to stand on, also one too
+/// steep to walk on: `GroundGrid` has only the others.
+pub fn solid_floor(client: &mut Client, resources: &mut Resources, views: &[View], position: Vec3, extent: Vec3, top: f32, bottom: f32) -> Option<SolidFloor> {
+    first_floor(position, extent, top, bottom, |query| {
+        let found = trace_spawned(client, resources, views, query, &[], &[]).ok()??;
+        let inside = point_check(client, resources, views, &[], query.start, query.extent).ok()?;
+        Some(Stop { z: found.hit.position.z, normal_z: found.hit.normal.z, terrain: found.surface == Some(Surface::Terrain), inside })
+    })
+}
+
+/// What stopped a body on its way down, and whether it was already in something where it began.
+struct Stop {
+    z: f32,
+    normal_z: f32,
+    terrain: bool,
+    inside: bool,
+}
+
+/// A body that starts inside something, or that a wall or an overhang stops, says nothing about the floor. Then a line
+/// through its middle has to find it.
+fn first_floor(position: Vec3, extent: Vec3, top: f32, bottom: f32, mut look: impl FnMut(TraceQuery) -> Option<Stop>) -> Option<SolidFloor> {
+    [extent, Vec3::splat(0.1)].into_iter().find_map(|extent| {
+        let stop = look(TraceQuery { start: position.with_z(top + extent.z), end: position.with_z(bottom + extent.z), extent, flags: WORLD_FLAGS })?;
+        let floor = stop.normal_z >= FLOOR_NORMAL_Z && !stop.inside;
+        floor.then_some(SolidFloor { z: stop.z - extent.z, steep: stop.normal_z < WALKABLE_FLOOR_Z, terrain: stop.terrain })
+    })
 }
 
 /// The first solid thing between two places, and whether it is a ship. Fails when nobody can tell, also because the map is not there yet.
@@ -177,6 +209,28 @@ impl WalkPhysics {
         Self { root, client: None, resources: Resources::default(), state: WalkState::default(), disabled: false, warned: Default::default() }
     }
 
+    fn open(&mut self) {
+        if self.client.is_none() && !self.disabled {
+            match Client::open(&self.root) {
+                Ok(client) => self.client = Some(client),
+                Err(error) => {
+                    log::warn!("física de andar desligada: {error}");
+                    self.disabled = true;
+                }
+            }
+        }
+    }
+
+    /// Also before anybody took a step.
+    pub fn solid_floor(&mut self, views: &[View], position: Vec3, extent: Vec3, top: f32, bottom: f32) -> Option<SolidFloor> {
+        self.open();
+        solid_floor(self.client.as_mut()?, &mut self.resources, views, position, extent, top, bottom)
+    }
+
+    pub fn stood(&mut self, object_id: i32, stood: Stood, own: bool) {
+        self.state.stood(object_id, stood, own);
+    }
+
     pub fn absorb(&mut self, resources: Resources) {
         self.resources.absorb(resources);
     }
@@ -269,16 +323,7 @@ impl WalkPhysics {
         if self.disabled || before.is_empty() || views.is_empty() || dt <= 0.0 {
             return handled;
         }
-        if self.client.is_none() {
-            match Client::open(&self.root) {
-                Ok(client) => self.client = Some(client),
-                Err(error) => {
-                    log::warn!("física de andar desligada: {error}");
-                    self.disabled = true;
-                    return handled;
-                }
-            }
-        }
+        self.open();
         let Some(client) = self.client.as_mut() else { return handled };
         let started = killer_platform::time::Instant::now();
         let (handled, error) = walk_entities(client, &mut self.resources, &mut self.state, world, Frame { before, views, spawned, dt, options });
@@ -308,6 +353,8 @@ pub struct WalkState {
     pub foot: std::collections::HashMap<i32, FootVolume>,
     pub swim: std::collections::HashMap<i32, f32>,
     grounded: std::collections::HashSet<i32>,
+    /// Who stands on something steep because the server says so. They stay until they walk.
+    steep: std::collections::HashSet<i32>,
     swimming: std::collections::HashSet<i32>,
     surfaced: std::collections::HashSet<i32>,
     pub calls: Vec<(i32, ControllerCall)>,
@@ -328,6 +375,7 @@ impl WalkState {
     pub fn forget(&mut self, object_id: i32) {
         self.falling.remove(&object_id);
         self.grounded.remove(&object_id);
+        self.steep.remove(&object_id);
         self.swimming.remove(&object_id);
         self.surfaced.remove(&object_id);
     }
@@ -338,8 +386,15 @@ impl WalkState {
         self.foot.retain(|id, _| present(id));
         self.swim.retain(|id, _| present(id));
         self.grounded.retain(|id| present(id));
+        self.steep.retain(|id| present(id));
         self.swimming.retain(|id| present(id));
         self.surfaced.retain(|id| present(id));
+    }
+
+    /// Where the server has just put somebody. The player's own character is left to the physics, as in the game: the server
+    /// follows it, and not the other way round.
+    pub fn stood(&mut self, object_id: i32, stood: Stood, own: bool) {
+        if stood == Stood::Steep && !own { self.steep.insert(object_id); } else { self.steep.remove(&object_id); }
     }
 
     #[cfg(test)]
@@ -486,6 +541,13 @@ pub fn walk_entities(client: &mut Client, resources: &mut Resources, state: &mut
             }
         };
         let Some((body, head, foot)) = around else { continue };
+        if state.steep.contains(&object_id) {
+            if entity.dest.is_none() && entity.rest.is_none() && !body.l2_water && !head.l2_water {
+                entity.position = from;
+                continue;
+            }
+            state.steep.remove(&object_id);
+        }
         walker.volume = volume_of(&body);
         walker.head_in_water = head.l2_water;
         let mut grass = false;
@@ -728,6 +790,124 @@ mod tests {
             crossed += usize::from(world.me.unwrap().position.y > edge);
         }
         assert!(crossed >= 30, "{crossed} of 40 crossed the edge");
+    }
+
+    const BODY: Vec3 = Vec3::new(9.0, 9.0, 23.0);
+
+    /// Boxes, each with its lowest and highest corner. Like the game's trace: a body that starts in one is stopped at once.
+    fn boxes(solids: &[(Vec3, Vec3)]) -> impl Fn(TraceQuery) -> Option<Stop> + '_ {
+        move |query| {
+            let (start, end, size) = (query.start, query.end, query.extent);
+            let beside = |(lo, hi): &&(Vec3, Vec3)| (start + size).truncate().cmpgt(lo.truncate()).all() && (start - size).truncate().cmplt(hi.truncate()).all();
+            solids.iter().filter(beside).filter_map(|(lo, hi)| {
+                let inside = start.z - size.z < hi.z && start.z + size.z > lo.z;
+                let landed = start.z - size.z >= hi.z && end.z - size.z <= hi.z;
+                (inside || landed).then_some(Stop { z: if inside { start.z } else { hi.z + size.z }, normal_z: if inside { 0.0 } else { 1.0 }, terrain: false, inside })
+            }).max_by(|a, b| a.z.total_cmp(&b.z))
+        }
+    }
+
+    #[test]
+    fn a_wall_beside_a_drop_is_no_floor() {
+        let wall = (Vec3::new(5.0, -500.0, -900.0), Vec3::new(50.0, 500.0, 900.0));
+        let ground = (Vec3::new(-500.0, -500.0, -650.0), Vec3::new(500.0, 500.0, -600.0));
+        assert_eq!(first_floor(Vec3::ZERO, BODY, 23.0, -400.0, boxes(&[wall, ground])), None);
+        assert_eq!(first_floor(Vec3::ZERO, BODY, 23.0, -900.0, boxes(&[wall, ground])).map(|floor| floor.z.round()), Some(-600.0));
+        // Also when the wall only comes in the way further down.
+        let slanted = |query: TraceQuery| Some(Stop { z: if query.extent == BODY { -100.0 } else { -599.9 }, normal_z: if query.extent == BODY { 0.02 } else { 1.0 }, terrain: false, inside: false });
+        assert_eq!(first_floor(Vec3::ZERO, BODY, 23.0, -900.0, slanted).map(|floor| floor.z.round()), Some(-600.0));
+    }
+
+    #[test]
+    fn a_swimmer_under_an_overhang_stays_in_the_water() {
+        let overhang = (Vec3::new(-500.0, -500.0, 40.0), Vec3::new(500.0, 500.0, 300.0));
+        let mut swimmer = crate::characters::demo_entity(1, killer_world::EntityKind::Npc { npc_id: 1, rhand: 0, chest: 0, lhand: 0, attackable: false }, Vec3::ZERO, 0, 23.0);
+        let before = swimmer.position;
+        let underside = |_: TraceQuery| Some(Stop { z: 63.0, normal_z: -1.0, terrain: false, inside: false });
+        for look in [&boxes(&[overhang]) as &dyn Fn(TraceQuery) -> Option<Stop>, &underside] {
+            assert_eq!(crate::ground::GroundGrid::default().unbury_with(&mut swimmer, 0.0, |top, bottom| first_floor(before, BODY, top, bottom, look)), Stood::Nowhere);
+            assert_eq!(swimmer.position, before);
+        }
+    }
+
+    #[test]
+    fn a_floor_keeps_its_slope() {
+        let steep = |terrain, normal_z| first_floor(Vec3::ZERO, BODY, 23.0, -90.0, |_| Some(Stop { z: 0.0, normal_z, terrain, inside: false })).map(|floor| (floor.steep, floor.terrain));
+        assert_eq!([steep(true, 0.6), steep(true, 0.8), steep(false, 0.6)], [Some((true, true)), Some((false, true)), Some((true, false))]);
+    }
+
+    /// The hill in the Forest of the Dead (Nikamura/l2c6-cn#199) is too steep to walk on, but the server lets people fight
+    /// there. They were left inside it, fell through and stood on the plane under the map, or under a rock beside it.
+    /// They may slide down the hill, but not into it.
+    #[test]
+    #[ignore = "needs the Interlude client: checks what is in its map of the Forest of the Dead"]
+    fn whoever_the_server_puts_on_a_steep_hill_does_not_fall_through_it() {
+        let root = std::path::PathBuf::from(std::env::var_os("KILLER_INTERLUDE_DIR").expect("KILLER_INTERLUDE_DIR"));
+        let mut client = Client::open(&root).unwrap();
+        let options = killer_assets::options::ClientOptions::load(&mut client).unwrap();
+        let level = client.load_level("21_16").unwrap().level;
+        let ground = crate::ground::GroundGrid::build(&killer_assets::scene::build_scene_with(&mut client, &level, &options, Default::default()));
+        let views = [View { name: "21_16".into(), level: Arc::new(level), poses: Default::default() }];
+        let mut resources = Resources::default();
+        // Floors of the server's geodata: the fight of the issue, other places on the hill, and rocks with ground below them.
+        for (x, y, z) in [(53369.0, -39602.0, -2184.0), (51369.0, -40102.0, -2208.0), (51569.0, -40102.0, -2304.0), (52169.0, -40002.0, -1896.0), (52069.0, -40102.0, -2120.0)] {
+            let feet = Vec3::new(x, y, z);
+            let mut me = crate::characters::demo_entity(1, killer_world::EntityKind::Npc { npc_id: 1, rhand: 0, chest: 0, lhand: 0, attackable: false }, feet, 0, 23.0);
+            me.collision_radius = 9.0;
+            let body = me.body();
+            let stood = ground.place_with(&mut me, |top, bottom| solid_floor(&mut client, &mut resources, &views, feet, body, top, bottom));
+            assert_eq!(stood, Stood::Steep);
+            assert!((me.position.z - 23.0 - z).abs() < 80.0, "put at {} instead of {feet}", me.position);
+            // The player's own character may slide down the hill. Everybody else stays where the server has them.
+            for own in [true, false] {
+                let (placed, mut world, mut state) = (me.position, killer_world::World { me: Some(me.clone()), ..Default::default() }, WalkState::default());
+                state.stood(1, stood, own);
+                for _ in 0..90 {
+                    let before = state.snapshot(&world);
+                    world.tick(1.0 / 30.0);
+                    let (_, error) = walk_entities(&mut client, &mut resources, &mut state, &mut world, Frame { before: &before, views: &views, spawned: &[], dt: 1.0 / 30.0, options: &options });
+                    assert_eq!(error, None);
+                }
+                let at = world.me.unwrap().position;
+                assert!(own || at == placed, "moved from {placed} to {at}");
+                assert!(at.z > -3300.0, "fell from {feet} to {at}");
+                let sky = TraceQuery { start: at.with_z(at.z + 3000.0), end: at + Vec3::Z * 60.0, extent: Vec3::splat(0.1), flags: WORLD_FLAGS };
+                assert!(trace_spawned(&mut client, &mut resources, &views, sky, &[], &[]).unwrap().is_none(), "under the hill at {at}");
+            }
+        }
+    }
+
+    /// A lift in the Tower of Insolence, somewhere on its way: only the collision knows where it is.
+    #[test]
+    #[ignore = "needs the Interlude client: rides a lift of its Tower of Insolence"]
+    fn a_lift_takes_along_whoever_the_server_puts_on_it() {
+        let root = std::path::PathBuf::from(std::env::var_os("KILLER_INTERLUDE_DIR").expect("KILLER_INTERLUDE_DIR"));
+        let mut client = Client::open(&root).unwrap();
+        let options = killer_assets::options::ClientOptions::load(&mut client).unwrap();
+        let level = Arc::new(client.load_level("23_18").unwrap().level);
+        let ground = crate::ground::GroundGrid::build(&killer_assets::scene::build_scene_with(&mut client, &level, &options, Default::default()));
+        let mut resources = Resources::default();
+        let views = |lift: f32| {
+            let mut placement = level.actors.iter().find(|actor| actor.name == "Mover1").unwrap().placement;
+            placement.location[2] += lift;
+            [View { name: "23_18".into(), level: level.clone(), poses: [("Mover1".into(), killer_assets::collision::world::Pose { placement, mesh: None, disabled: false })].into_iter().collect() }]
+        };
+        let feet = Vec3::new(113252.88, 15914.121, 4594.0);
+        assert_eq!(ground.ground_at(feet.x, feet.y, feet.z + 100.0, feet.z - 100.0), None);
+        let mut me = crate::characters::demo_entity(1, killer_world::EntityKind::Npc { npc_id: 1, rhand: 0, chest: 0, lhand: 0, attackable: false }, feet, 0, BODY.z);
+        me.collision_radius = BODY.x;
+        let stood = ground.place_with(&mut me, |top, bottom| solid_floor(&mut client, &mut resources, &views(300.0), feet, BODY, top, bottom));
+        assert_eq!(stood, Stood::Ground);
+        let (mut world, mut state) = (killer_world::World { me: Some(me), ..Default::default() }, WalkState::default());
+        state.stood(1, stood, false);
+        for frame in 1..=60 {
+            let before = state.snapshot(&world);
+            world.tick(1.0 / 30.0);
+            let (_, error) = walk_entities(&mut client, &mut resources, &mut state, &mut world, Frame { before: &before, views: &views(300.0 - 2.0 * frame as f32), spawned: &[], dt: 1.0 / 30.0, options: &options });
+            assert_eq!(error, None);
+        }
+        let left = world.me.unwrap().position.z - BODY.z - (feet.z - 120.0);
+        assert!((0.0..12.0).contains(&left), "{left} over the lift");
     }
 
     /// The server says somebody stands on the far side of a wall in Giran. Lying or standing, they are stopped by the wall

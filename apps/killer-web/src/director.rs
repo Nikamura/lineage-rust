@@ -6,6 +6,9 @@ use std::f32::consts::{FRAC_PI_2, PI};
 const SETTLED: f32 = 3.5;
 const FAR_FOE: f32 = 600.0;
 const JUMP: f32 = 1500.0;
+/// The aim keeps this far from a wall or the ground ahead of it. Terrain only stops what comes from above, so from an aim
+/// just under a hill the camera would go right into it.
+const CLEAR: f32 = 30.0;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Subject {
@@ -149,7 +152,10 @@ impl Director {
             }
         }
         self.shot = Some(shot);
-        self.offset += (Self::offset(&shot, me, foe, &room) - self.offset) * ease;
+        let wanted = Self::offset(&shot, me, foe, &room);
+        self.offset += (wanted - self.offset) * ease;
+        // The way from the old aim to the new one, or the character's own steps, can lead through a hill too.
+        if self.offset.distance(wanted) > 0.5 { self.offset = Self::clear(me.focus, self.offset, &room).0; }
         View { focus: me.focus + self.offset, yaw: shot.yaw, pitch: shot.pitch, distance: shot.distance }
     }
 
@@ -168,7 +174,18 @@ impl Director {
         let Some(foe) = foe.filter(|_| shot.kind == Kind::Duel) else { return Vec3::ZERO };
         let offset = ((foe.focus - me.focus) * 0.5).clamp_length_max(150.0);
         // The point between them can be inside a pillar.
-        if room(me.focus, me.focus + offset) < offset.length() * 0.95 { Vec3::ZERO } else { offset }
+        let (clear, free) = Self::clear(me.focus, offset, room);
+        if free < offset.length() * 0.95 { Vec3::ZERO } else { clear }
+    }
+
+    /// `offset`, or as much of it as stays clear of what is in the way, and how far from the focus that is.
+    fn clear(focus: Vec3, offset: Vec3, room: &impl Fn(Vec3, Vec3) -> f32) -> (Vec3, f32) {
+        let length = offset.length();
+        if length < 1.0 { return (offset, f32::INFINITY); }
+        let ahead = offset / length;
+        let reach = length + CLEAR;
+        let free = room(focus, focus + ahead * reach);
+        if free >= reach - 0.5 { (offset, f32::INFINITY) } else { (ahead * (free - CLEAR).clamp(0.0, length), free) }
     }
 
     fn choose(&mut self, me: &Subject, foe: Option<&Foe>, room: &impl Fn(Vec3, Vec3) -> f32) -> Shot {
@@ -298,6 +315,31 @@ mod tests {
             let away = Subject { focus: Vec3::new(90000.0, 0.0, 0.0), ..me() };
             assert_eq!(run(&mut director, 0.05, &away, None, OPEN)[0].0, 0.0);
         }
+    }
+
+    /// Flat ground and a hill beside them that begins just before the point between the two. Like the game's, it only stops
+    /// what comes from above.
+    #[test]
+    fn a_duel_beside_a_hill_does_not_aim_into_the_ground() {
+        let above = |at: Vec3| at.z + 20.0 - (at.x - 1030.0).max(0.0) * 2.5;
+        let room = |from: Vec3, to: Vec3| {
+            let (start, end) = (above(from), above(to));
+            from.distance(to) * if start >= 0.0 && end < 0.0 { (1038.0 - from.x) / (to.x - from.x) } else { 1.0 }
+        };
+        let mut duels = 0;
+        for x in 60..140 {
+            for seed in 1..12 {
+                let mut director = Director { random: seed * 7919, ..Default::default() };
+                for frame in 0..900 {
+                    // The foe steps to and fro.
+                    let foe = Foe { focus: Vec3::new(1000.0 + x as f32 + 5.0 * (frame as f32 * 0.05).sin(), 1000.0, 0.0), ..foe() };
+                    let view = director.update(FRAME, &me(), Some(&foe), 1000.0, room);
+                    duels += usize::from(director.kind() == Some(Kind::Duel) && view.focus != me().focus);
+                    assert!(above(view.focus) >= 0.0, "foe {x} away: {:?} aims {} under the ground", director.kind(), -above(view.focus));
+                }
+            }
+        }
+        assert!(duels > 0);
     }
 
     #[test]
