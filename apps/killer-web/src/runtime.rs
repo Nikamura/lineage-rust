@@ -20,9 +20,10 @@ use std::task::Poll;
 const CARRY_TRACE_EXTENT: f32 = 0.1;
 
 /// `walk_world::solid_floor` for `entity` where it is now. Nothing is looked up until somebody asks.
-fn solid_under<'a>(client: &'a mut Client,collision: &'a mut killer_assets::collision::resources::Resources,view: &'a crate::items::GeometryView<'a>,renderer: Option<&'a Renderer>,entity: &killer_world::Entity) -> impl FnMut(f32,f32) -> Option<f32> + use<'a> {
+fn solid_under<'a>(client: &'a mut Client,collision: &'a mut killer_assets::collision::resources::Resources,view: &'a crate::items::GeometryView<'a>,renderer: Option<&'a Renderer>,entity: &killer_world::Entity) -> impl FnMut(f32,f32) -> Option<crate::ground::SolidFloor> + use<'a> {
     let (position,extent)=(entity.position,entity.body());
-    move |top,bottom|crate::walk_world::solid_floor(client,collision,&crate::items::views(view,renderer,position),position,extent,top,bottom)
+    let mut views=None;
+    move |top,bottom|crate::walk_world::solid_floor(client,collision,views.get_or_insert_with(||crate::items::views(view,renderer,position)),position,extent,top,bottom)
 }
 
 #[derive(Default)]
@@ -92,6 +93,7 @@ pub struct Runtime {
     shared: Shared,
     walk_warned: std::collections::HashSet<String>,
     walk_state: crate::walk_world::WalkState,
+    unplaced: crate::ground::Unplaced,
     marks: Marks,
     level: Arc<ue2_level::Level>,
     zones: usize,
@@ -260,7 +262,7 @@ impl Runtime {
         slices::breathe().await;
         let abnormal=crate::abnormal_host::AbnormalStates::prepared(&mut client);
         slices::breathe().await;
-        Ok(Self { layout,mobile:Default::default(),joystick:Default::default(),joystick_sent:None,surface_size:size,client,audio,audio_frame:None,audio_time:0.0,world,ui,orbit,ground,trace,tables,cache:{let mut cache=CharacterCache::default();cache.set_sound_config(sound_config);cache},items:Default::default(),fences:Default::default(),ferries:Default::default(),carried_to:None,ship_requests:Vec::new(),sound_bank:Default::default(),interface_sounds:Default::default(),shakes:Default::default(),fade:Default::default(),fade_shown:false,effects:Default::default(),flying_classes:Default::default(),abnormal,shared,walk_warned:Default::default(),walk_state,marks:Default::default(),level,zones,neighbours,held:None,place_owed:false,map_failure:None,picture_gone:false,moving_trace:Default::default(),options,video:None,labels:Vec::new(),lights,display,
+        Ok(Self { layout,mobile:Default::default(),joystick:Default::default(),joystick_sent:None,surface_size:size,client,audio,audio_frame:None,audio_time:0.0,world,ui,orbit,ground,trace,tables,cache:{let mut cache=CharacterCache::default();cache.set_sound_config(sound_config);cache},items:Default::default(),fences:Default::default(),ferries:Default::default(),carried_to:None,ship_requests:Vec::new(),sound_bank:Default::default(),interface_sounds:Default::default(),shakes:Default::default(),fade:Default::default(),fade_shown:false,effects:Default::default(),flying_classes:Default::default(),abnormal,shared,walk_warned:Default::default(),walk_state,unplaced:Default::default(),marks:Default::default(),level,zones,neighbours,held:None,place_owed:false,map_failure:None,picture_gone:false,moving_trace:Default::default(),options,video:None,labels:Vec::new(),lights,display,
             bank:TextureBank::new(),radar_toggle:false,binds,modern,context:egui::Context::default(),painter:egui_wgpu::Renderer::new(&device,format,Default::default()),chat:Vec::new(),crest_request:None,scale,tile:killer_assets::tiles::tile_name(anchor.x,anchor.y),online:spawn.is_some(),spectating:false,show_interface:false,camera_rest:0.0,camera_turn:0.0,camera_check:0.0,director:None,disconnect_accepted:false,leave_requested:false,exit_requested:false,keyboard_moving:false,walk_keys:Default::default(),keyboard_sent:None,turn_keys:0.0,cursor:None,hovered:None,loading_profile:[setup_ms,ui_ms-setup_ms,started.elapsed().as_secs_f64()*1000.0-ui_ms],profile:[0.0;4],profile_frames:0,load_worst:0.0,load_total:0.0,loads:0,inflight:Default::default(),item_queue:Default::default(),texture_queue:Default::default(),grass_queue:Default::default(),tile_work:Default::default(),collision_ahead:Default::default(),banks_age:0.0,zone_music:Default::default(),music_zone:None,music_times,fishing_host:Default::default(),fishing_target:None,appendix:Default::default(),windows_age:0.0,unseen_age:0.0,windows_saved:None,console_mark:Default::default() })
     }
 
@@ -304,7 +306,8 @@ impl Runtime {
             let view=crate::items::GeometryView {neighbours:&self.neighbours,lighting:&self.lights,bsp_tree:&self.level.bsp_tree,zones:self.zones};
             let solid=solid_under(&mut self.client,&mut self.shared.collision,&view,Some(renderer),me);
             let ground=self.neighbours.ground_at(me.position,&self.ground);
-            if self.walk_state.is_swimming(me.object_id) { ground.unbury_with(me,0.0,solid); } else { ground.settle_with(me,0.0,solid); }
+            let stood=if self.walk_state.is_swimming(me.object_id) {ground.unbury_with(me,0.0,solid)} else {ground.settle_with(me,0.0,solid)};
+            self.walk_state.stood(me.object_id,stood,!self.spectating);
         }
         if let killer_world::session::SessionEvent::World(event)=event {
             let carried=match event.placed_object().and_then(|id|self.world.entity(id)).map(|entity|entity.position).zip(placed_from) {
@@ -318,14 +321,17 @@ impl Runtime {
                 }
                 _=>0.0,
             };
+            if let Some((object_id,named))=event.placed_object().and_then(|id|self.world.entities.get(&id)).map(|entity|(entity.object_id,entity.position)) {
+                self.unplaced.note(object_id,named,self.covers(named));
+            }
             if let Some(object_id)=event.placed_object()
                 && let Some(entity)=self.world.entity_mut(object_id) {
                 let view=crate::items::GeometryView {neighbours:&self.neighbours,lighting:&self.lights,bsp_tree:&self.level.bsp_tree,zones:self.zones};
                 let solid=solid_under(&mut self.client,&mut self.shared.collision,&view,Some(renderer),entity);
                 let ground=self.neighbours.ground_at(entity.position,&self.ground);
-                if event.is_about_a_present_object(placed_from.is_some()) {
-                    if self.walk_state.is_swimming(object_id) { ground.unbury_with(entity,carried,solid); } else { ground.settle_with(entity,carried,solid); }
-                } else { ground.place_with(entity,solid); }
+                let stood=if !event.is_about_a_present_object(placed_from.is_some()) {ground.place_with(entity,solid)}
+                    else if self.walk_state.is_swimming(object_id) {ground.unbury_with(entity,carried,solid)} else {ground.settle_with(entity,carried,solid)};
+                self.walk_state.stood(object_id,stood,!self.spectating && self.world.is_me(object_id));
             }
             if self.spectating && let killer_world::WorldEvent::ValidateLocation(at)=event {
                 self.recover_height(at.object_id,Vec3::new(at.x as f32,at.y as f32,at.z as f32),renderer);
@@ -482,10 +488,12 @@ impl Runtime {
     fn place_all(&mut self) {
         self.held=None;
         self.world.still=false;
+        let me=self.world.me.as_ref().map(|me|me.object_id);
         for entity in self.world.me.iter_mut().chain(self.world.entities.values_mut()) {
             let view=crate::items::GeometryView {neighbours:&self.neighbours,lighting:&self.lights,bsp_tree:&self.level.bsp_tree,zones:self.zones};
             let solid=solid_under(&mut self.client,&mut self.shared.collision,&view,None,entity);
-            self.neighbours.ground_at(entity.position,&self.ground).place_with(entity,solid);
+            let stood=self.neighbours.ground_at(entity.position,&self.ground).place_with(entity,solid);
+            self.walk_state.stood(entity.object_id,stood,!self.spectating && me==Some(entity.object_id));
         }
         if std::mem::take(&mut self.place_owed) {self.report_place();}
     }
@@ -1413,6 +1421,16 @@ impl Runtime {
     fn attach(&mut self,loaded: crate::tiles::NeighbourTile,position: Vec3,renderer: &mut Renderer) {
         for name in self.neighbours.attach(loaded,position) {renderer.remove_tile(&name);}
         if self.covers(position) {self.stand();}
+        let mut unplaced=std::mem::take(&mut self.unplaced);
+        for object_id in unplaced.arrive(&mut self.world,|at|self.neighbours.is_loaded(killer_assets::tiles::TileId::of(at.x,at.y))) {
+            let Some(entity)=self.world.entities.get_mut(&object_id) else {continue;};
+            let view=crate::items::GeometryView {neighbours:&self.neighbours,lighting:&self.lights,bsp_tree:&self.level.bsp_tree,zones:self.zones};
+            let solid=solid_under(&mut self.client,&mut self.shared.collision,&view,Some(renderer),entity);
+            let stood=self.neighbours.ground_at(entity.position,&self.ground).place_with(entity,solid);
+            self.walk_state.forget(object_id);
+            self.walk_state.stood(object_id,stood,false);
+        }
+        self.unplaced=unplaced;
     }
 
     /// What the page's worker is to prepare next.

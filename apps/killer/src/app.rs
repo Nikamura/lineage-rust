@@ -257,6 +257,7 @@ pub struct App {
     touches: crate::touch::Touches,
     applied_ui: Option<(u32, u32, u32)>,
     walk: crate::walk_world::WalkPhysics,
+    unplaced: crate::ground::Unplaced,
     music_zone: Option<killer_assets::collision::world::MusicZone>,
     fade_in_after_load: bool,
     splash: Option<crate::splash::Splash>,
@@ -440,6 +441,7 @@ impl App {
         let screen = if tile.is_some() { Screen::World } else { Screen::Login };
         Self {
             walk: crate::walk_world::WalkPhysics::new(client_root.clone()),
+            unplaced: Default::default(),
             music_zone: None,
             fade_in_after_load: false,
             splash: None,
@@ -1403,10 +1405,13 @@ impl App {
     fn place(&mut self, object_id: i32) {
         if let (Some(view), Some(entity)) = (&self.world_view, self.world.entity_mut(object_id)) {
             let (position, body) = (entity.position, entity.body());
-            let (walk, stage) = (&mut self.walk, &self.stage);
-            view.ground_for(position).place_with(entity, |top, bottom| {
-                walk.solid_floor(&crate::items::views(view, stage.as_ref().map(|stage| &stage.renderer), position), position, body, top, bottom)
+            let (walk, stage, mut views) = (&mut self.walk, &self.stage, None);
+            self.unplaced.note(object_id, position, view.neighbours.is_loaded(killer_assets::tiles::TileId::of(position.x, position.y)));
+            let stood = view.ground_for(position).place_with(entity, |top, bottom| {
+                walk.solid_floor(views.get_or_insert_with(|| crate::items::views(view, stage.as_ref().map(|stage| &stage.renderer), position)), position, body, top, bottom)
             });
+            let own = self.world.is_me(object_id);
+            self.walk.stood(object_id, stood, own);
         }
     }
 
@@ -1425,9 +1430,12 @@ impl App {
         if let (Some(view), Some(entity)) = (&self.world_view, self.world.entity_mut(object_id)) {
             let ground = view.ground_for(entity.position);
             let (position, body) = (entity.position, entity.body());
-            let (walk, stage) = (&mut self.walk, &self.stage);
-            let solid = |top, bottom| walk.solid_floor(&crate::items::views(view, stage.as_ref().map(|stage| &stage.renderer), position), position, body, top, bottom);
-            if swimming { ground.unbury_with(entity, carried, solid) } else { ground.settle_with(entity, carried, solid) };
+            let (walk, stage, mut views) = (&mut self.walk, &self.stage, None);
+            self.unplaced.note(object_id, position, view.neighbours.is_loaded(killer_assets::tiles::TileId::of(position.x, position.y)));
+            let solid = |top, bottom| walk.solid_floor(views.get_or_insert_with(|| crate::items::views(view, stage.as_ref().map(|stage| &stage.renderer), position)), position, body, top, bottom);
+            let stood = if swimming { ground.unbury_with(entity, carried, solid) } else { ground.settle_with(entity, carried, solid) };
+            let own = self.world.is_me(object_id);
+            self.walk.stood(object_id, stood, own);
         }
     }
 
@@ -2227,6 +2235,11 @@ impl App {
                         stage.renderer.remove_tile(&name);
                     }
                     log::info!("tile {name} expulso: mais de 4 vizinhos");
+                }
+                let neighbours = &view.neighbours;
+                for object_id in self.unplaced.arrive(&mut self.world, |at| neighbours.is_loaded(killer_assets::tiles::TileId::of(at.x, at.y))) {
+                    self.walk.forget(object_id);
+                    self.place(object_id);
                 }
             }
             Ok(NeighbourResult::Reseamed(mut seamed)) => {
