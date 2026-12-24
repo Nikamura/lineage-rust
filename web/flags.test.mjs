@@ -17,9 +17,8 @@ test('what is no country or no name of the game is left out',()=>{
     for (const text of ['','<html>','null','7','[]','{}','{"countries":null}','{"countries":["LT"]}','{"countries":"LT"}']) assert.equal(read(text),null,text);
 });
 
-test('a list without end is cut or refused',()=>{
+test('a list of too many names is cut',()=>{
     assert.equal(read({countries:{LT:Array.from({length:12000},(_,index)=>`N${index}`)}}).names.length,10000);
-    assert.equal(read({countries:{LT:['A'.repeat(600*1024)]}}),null);
 });
 
 test('the picture holds a flag for each of the codes',()=>{
@@ -40,7 +39,7 @@ function served(answers) {
         asked.push(url);
         const answer=url==='sheet'?answers.sheet ?? {}:answers.list;
         if (answer instanceof Error) throw answer;
-        return {ok:(answer.status ?? 200)===200,status:answer.status ?? 200,text:async()=>answer.text,blob:async()=>'picture'};
+        return {ok:(answer.status ?? 200)===200,status:answer.status ?? 200,body:answer.body ?? new Blob([answer.text ?? '']).stream(),blob:async()=>'picture'};
     };
     const show={sheet:(...picture)=>{shown.push(['sheet',...picture]);return true;},list:(names,cells)=>shown.push([names,[...cells]])};
     return {asked,shown,answers,list:new FlagList('list','sheet',show,async()=>true,{fetcher,decode:async()=>[512,24,'pixels']})};
@@ -69,6 +68,35 @@ test('a server without a list is asked once',async()=>{
     const {asked,shown,list}=served({list:{status:404}});
     for (let at=0;at<10;at++) await list.poll(at*4*minutes,true);
     assert.deepEqual([asked,shown],[['list'],[]]);
+});
+
+test('a list that is gone takes its flags away',async()=>{
+    const {answers,asked,shown,list}=served({list:{text}});
+    await list.poll(0,true);
+    answers.list={status:404};
+    await list.poll(4*minutes,true);
+    assert.deepEqual(shown.at(-1),[[],[]]);
+    await list.poll(8*minutes,true);
+    assert.deepEqual(asked,['list','sheet','list']);
+});
+
+test('reading stops once a list is too long',async()=>{
+    const {answers,shown,list}=served({list:{text}});
+    await list.poll(0,true);
+    const before=shown.length;
+    let sent=0,cancelled=false;
+    const body=new ReadableStream({pull(stream) {if (++sent>100) stream.close();else stream.enqueue(new Uint8Array(64*1024).fill(32));},cancel() {cancelled=true;}},{highWaterMark:0});
+    answers.list={body};
+    await list.poll(4*minutes,true);
+    assert.deepEqual([sent,cancelled,shown.length],[9,true,before]);
+});
+
+test('a letter cut in two on the way is put together',async()=>{
+    const bytes=new TextEncoder().encode(JSON.stringify({countries:{LT:['Žirgas']}})),cut=bytes.indexOf(0xc5)+1;
+    const body=new ReadableStream({start(stream) {stream.enqueue(bytes.subarray(0,cut));stream.enqueue(bytes.subarray(cut));stream.close();}});
+    const {shown,list}=served({list:{body}});
+    await list.poll(0,true);
+    assert.deepEqual(shown.at(-1),[['Žirgas'],[place('LT')]]);
 });
 
 test('a list that fails or makes no sense leaves the last one, and is asked for again',async()=>{

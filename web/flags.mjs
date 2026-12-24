@@ -1,7 +1,7 @@
 import {FLAG_CODES} from './flag-codes.mjs';
 
 const EVERY=3*60*1000;
-const MOST_NAMES=10000,MOST_TEXT=512*1024;
+const MOST_NAMES=10000,MOST_BYTES=512*1024;
 const CELLS=new Map(FLAG_CODES.map((code,cell)=>[code,cell]));
 const NAME=/^[^\s\p{C}]{1,16}$/u;
 
@@ -10,7 +10,6 @@ const NAME=/^[^\s\p{C}]{1,16}$/u;
  * a name of the game or a country with a flag is left out. Null if it isn't such a list at all.
  */
 export function readCountries(text) {
-    if (text.length>MOST_TEXT) return null;
     let countries;
     try {countries=JSON.parse(text)?.countries;} catch {return null;}
     if (!countries || typeof countries!=='object' || Array.isArray(countries)) return null;
@@ -26,6 +25,19 @@ export function readCountries(text) {
     return {names:[...found.keys()],cells:Uint16Array.from(found.values())};
 }
 
+/** The text of an answer, or null as soon as it proves too long: the rest is not fetched then. */
+async function limited(answer) {
+    const reader=answer.body.getReader(),decoder=new TextDecoder();
+    let text='',size=0;
+    for (;;) {
+        const {done,value}=await reader.read();
+        if (done) return text+decoder.decode();
+        size+=value.byteLength;
+        if (size>MOST_BYTES) {await reader.cancel();return null;}
+        text+=decoder.decode(value,{stream:true});
+    }
+}
+
 async function pixels(blob) {
     const image=await createImageBitmap(blob,{premultiplyAlpha:'none',colorSpaceConversion:'none'});
     const {width,height}=image;
@@ -37,7 +49,7 @@ async function pixels(blob) {
 
 /**
  * Keeps the list of countries fresh while somebody sees names. Without a list there are no flags, one that fails to come
- * leaves the last one, and a server that has none is asked once. The picture is fetched with the first name on a list.
+ * leaves the last one, and a server that has none (404) takes the flags away and isn't asked again. The picture is fetched with the first name on a list.
  */
 export class FlagList {
     constructor(url,sheet,show,free=async()=>true,{fetcher=fetch,decode=pixels}={}) {
@@ -55,9 +67,14 @@ export class FlagList {
 
     async refresh() {
         const answer=await this.fetcher(this.url,{credentials:'omit',signal:AbortSignal.timeout(20000)});
-        if (answer.status===404) {this.due=Infinity;return;}
+        if (answer.status===404) {
+            this.due=Infinity;
+            if (this.pictured && await this.free()!==false) this.show.list([],new Uint16Array());
+            return;
+        }
         if (!answer.ok) return;
-        const list=readCountries(await answer.text());
+        const text=await limited(answer);
+        const list=text===null?null:readCountries(text);
         if (!list) return;
         if (!this.pictured && list.names.length) {
             const picture=await this.fetcher(this.sheet,{signal:AbortSignal.timeout(60000)});

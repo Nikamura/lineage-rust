@@ -146,6 +146,12 @@ impl DisplaySettings {
         self.show_names && ((position - viewer).length() as i32) < self.name_dist
     }
 
+    /// Whether anybody can have a flag. Without `show_names` the target and who is pointed at still have a name.
+    #[cfg(any(test, target_arch = "wasm32"))]
+    pub fn wants_flags(&self) -> bool {
+        self.show_flags && !self.hide_names && (self.show_my_name || self.show_other_pc_name)
+    }
+
     pub fn shows_name_of(&self, is_me: bool, npc: bool, attackable: bool) -> bool {
         if is_me {
             return self.show_my_name;
@@ -5436,6 +5442,16 @@ mod tests {
         assert!(!settings.name_in_range(Vec3::ZERO, Vec3::new(0.0, 0.0, 800.0)));
         assert!(settings.shows_name_of(false, true, false) && !settings.shows_name_of(false, true, true));
         assert!(!settings.shows_name_of(true, false, false) && settings.shows_name_of(false, false, false));
+    }
+
+    #[test]
+    fn flags_are_wanted_while_a_player_can_have_a_name() {
+        let wanted = |show_my_name, show_other_pc_name| DisplaySettings { show_my_name, show_other_pc_name, ..display() }.wants_flags();
+        assert!(wanted(true, true) && wanted(true, false) && wanted(false, true));
+        assert!(!wanted(false, false), "names of monsters have no flag");
+        assert!(!DisplaySettings { hide_names: true, ..display() }.wants_flags());
+        assert!(!DisplaySettings { show_flags: false, ..display() }.wants_flags());
+        assert!(DisplaySettings { show_names: false, ..display() }.wants_flags(), "the target has its name");
     }
 
     #[test]

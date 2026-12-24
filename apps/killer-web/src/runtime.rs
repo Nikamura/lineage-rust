@@ -220,8 +220,7 @@ impl Runtime {
         self.flags=flags;
     }
 
-    /// Whether names are shown and with them the countries.
-    pub fn wants_flags(&self) -> bool {self.display.show_names && !self.display.hide_names && self.display.show_flags}
+    pub fn wants_flags(&self) -> bool {self.display.wants_flags()}
 
     pub async fn new(mut client: Client, map: Map, device: wgpu::Device, page: Page, tables: Arc<DatTables>) -> Result<Self, String> {
         let Map {level,lights,zones,ground,trace,collision}=map;

@@ -3293,7 +3293,10 @@ impl GameUi {
         let line_height = self.large.line_height as i32;
         // The modern style cuts names off behind its windows.
         let covers: Vec<_> = self.desktop.windows.iter().filter(|window| self.shortcut.modern.is_some() && window.visible).map(|window| window.rect).collect();
-        crate::flags::paint(list, labels, &self.large, &covers);
+        // It leaves the names out while the interface is hidden, and their flags go with them.
+        if self.shortcut.modern.is_none() || !self.keys.hidden {
+            crate::flags::paint(list, labels, &self.large, &covers);
+        }
         for label in labels {
             let first = list.quads.len();
             let x = label.screen[0].round() as i32;
@@ -9855,7 +9858,11 @@ pub(crate) mod tests {
         (window.rect.w, window.rect.h) = (50, 100);
         assert!(with_texture(&paint(&ui, std::slice::from_ref(&measured)).quads, crate::flags::SHEET).is_empty(), "a window hides the flag with the name");
         ui.desktop.windows[0].rect.x = 387;
-        assert_eq!(with_texture(&paint(&ui, &[measured]).quads, crate::flags::SHEET).len(), 1);
+        assert_eq!(with_texture(&paint(&ui, std::slice::from_ref(&measured)).quads, crate::flags::SHEET).len(), 1);
+        ui.keys.hidden = true;
+        assert!(with_texture(&paint(&ui, std::slice::from_ref(&measured)).quads, crate::flags::SHEET).is_empty(), "the modern style hides names with the interface");
+        ui.shortcut.modern = None;
+        assert_eq!(with_texture(&paint(&ui, &[measured]).quads, crate::flags::SHEET).len(), 1, "the classic one leaves them");
     }
 
     pub(crate) fn label_at(x: f32, y: f32) -> Label {
