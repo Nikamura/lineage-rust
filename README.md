@@ -282,6 +282,13 @@ Use the resulting base URL as `KILLER_CLIENT_URL` / `--client-url` / `clientUrl`
 `web/config.mjs`. No default bucket is configured in this repository: you host your own copy of
 the client, under your own responsibility.
 
+## Country flags beside names
+
+The browser client shows a small flag before the name of everybody on a public list, `/live-api/tv/countries` of the same
+site (or `countries` in `config.mjs`): `{"countries":{"LT":["Name","Another"],"PL":["Third"]}}`, with ISO 3166-1 codes. It is
+read every three minutes while names are shown. A server without the list is asked once, and there are no flags then. The
+player can switch them off with "Flags" on the Game page of the options. `scripts/flags.sh` makes the picture of all flags.
+
 ## Project layout
 
 ```
@@ -344,13 +351,6 @@ reason passes. If one fails, something broke.
 - Work on a branch and open a pull request.
 - No `unsafe`; `unwrap()`/`expect()` only in tests; no clippy warnings.
 - Never commit game files or credentials.
-
-### Country flags beside names
-
-The browser client shows a small flag before the name of everybody on a public list, `/live-api/tv/countries` of the same
-site (or `countries` in `config.mjs`): `{"countries":{"LT":["Name","Another"],"PL":["Third"]}}`, with ISO 3166-1 codes. It is
-read every three minutes while names are shown. A server without the list is asked once, and there are no flags then. The
-player can switch them off with "Flags" on the Game page of the options. `scripts/flags.sh` makes the picture of all flags.
 
 ## Licenses
 

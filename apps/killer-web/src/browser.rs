@@ -872,6 +872,7 @@ impl WebClient {
         if let Some(mut lobby)=self.lobby.take() {lobby.release(&mut self.renderer);self.parked_audio=Some(lobby.audio);}
         if let Some(mut runtime)=self.runtime.take() {
             self.viewer=std::mem::take(&mut runtime.viewer);
+            for (name,count) in std::mem::take(&mut runtime.withheld.0) {*self.network.withheld.0.entry(name).or_default()+=count;}
             if std::mem::take(&mut self.recast) {
                 runtime.audio.stop();
                 self.renderer.clear();
