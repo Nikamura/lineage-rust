@@ -43,6 +43,7 @@ pub const PAINT_ROUTES: &[WindowId] = &[
     WindowId::BROADCAST_PARTY_1,
     WindowId::BROADCAST_MSG,
     WindowId::OBSERVER,
+    killer_ui::duel::WINDOW_ID,
     WindowId::OLYMPIAD_CONTROL,
     WindowId::OLYMPIAD_PLAYER_1,
     WindowId::OLYMPIAD_PLAYER_2,

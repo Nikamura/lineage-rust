@@ -26,6 +26,8 @@ use l2_net::game::{
 pub use l2_net::game::UserSocial;
 pub use l2_net::game::UserStats as Stats;
 
+use l2_net::game::interlude_duel::DuelEvent;
+
 use crate::anim::{AnimEvent, AnimPlayer, Hit, MoveType, PawnView, Tables, Trigger, WaitChange, WaitType};
 use crate::clock::{GameClock, SUN_RISE_MINUTES, SUN_SET_MINUTES};
 use crate::inventory::Inventory;
@@ -960,6 +962,7 @@ pub enum WorldEvent {
     PrivateStoreMsgSell(PrivateStoreMsg),
     ShowMinimap(ShowMinimap),
     BossRecord(l2_net::game::interlude::BossRecord),
+    Duel(DuelEvent),
     CursedWeaponList(Vec<i32>),
     CursedWeaponLocation(Vec<l2_net::game::interlude::CursedWeaponLocation>),
     TutorialShowHtml(TutorialShowHtml),
@@ -1171,6 +1174,7 @@ pub struct World {
     pub requests: Vec<NetCommand>,
     pub party: Party,
     pub dialogs: Dialogs,
+    pub duel: crate::duel::Duel,
     pub pending_client_action: Option<i32>,
     pub time_check: Option<(i32, i32)>,
     pub regen_fill: crate::regen::RegenFill,
@@ -1331,6 +1335,9 @@ impl World {
 
     pub fn apply_world(&mut self, event: &WorldEvent) {
         self.track_attack_intend(event);
+        if matches!(event, WorldEvent::TeleportToLocation(t) if self.is_me(t.target_id)) {
+            self.duel.clear();
+        }
         self.track_walk_ahead(event);
         match event {
             WorldEvent::CharInfo(c) => {
@@ -1701,6 +1708,12 @@ impl World {
                     self.dialogs.push(Dialog::JoinPledge(ask.clone()));
                 } else {
                     self.requests.push(NetCommand::AnswerJoinPledge { accept: false });
+                }
+            }
+            WorldEvent::Duel(event) => {
+                self.duel.apply(event);
+                if let DuelEvent::Ask { name, party } = event {
+                    self.dialogs.push(Dialog::Duel { challenger: name.clone(), party: *party });
                 }
             }
             WorldEvent::AskJoinParty(ask) => {

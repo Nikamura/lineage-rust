@@ -57,6 +57,9 @@ const CHAT_FILTER_INI: &str = "chatfilter.ini";
 const TTFONTINFO_INI: &str = "ttfontinfo.ini";
 pub const PARTY_INVITE_SYSMSG: [u32; 5] = [572, 573, 967, 968, 969];
 pub const PLEDGE_INVITE_SYSMSG: u32 = 67;
+/// `HandleDuelAskStart` of the Interlude interface.
+pub const DUEL_SYSMSG: u32 = 1938;
+pub const PARTY_DUEL_SYSMSG: u32 = 1939;
 /// "Are you sure you wish to delete the macro?" — `pushl $0x33c` em `0x100a9b47`.
 pub const DELETE_MACRO_SYSMSG: u32 = 0x33c;
 pub const ALLIANCE_INVITE_SYSMSG: u32 = 527;
@@ -177,6 +180,7 @@ pub enum DialogAnswer {
     ManorSetting,
     JoinPledge,
     JoinParty,
+    Duel { party: bool },
     JoinAlliance,
     Confirm { message_id: i32, requester: i32 },
     Notice,
@@ -279,6 +283,10 @@ pub fn dialog_request(
                 .map_or_else(String::new, |id| system_text(tables, *id, &[text(&ask.requestor_name)]));
             let view = DialogView::new(DialogKind::YesNo, &message);
             (typed(view, DIALOG_TYPE_PARTY), DialogAnswer::JoinParty, WindowId::DIALOG_BOTTOM)
+        }
+        Dialog::Duel { challenger, party } => {
+            let message = system_text(tables, if *party { PARTY_DUEL_SYSMSG } else { DUEL_SYSMSG }, &[text(challenger)]);
+            (DialogView::new(DialogKind::YesNo, &message), DialogAnswer::Duel { party: *party }, WindowId::DIALOG_BOTTOM)
         }
         Dialog::JoinPledge(ask) => {
             let args = [text(&name_of(ask.requestor_id)), text(&ask.pledge_name)];
@@ -2302,6 +2310,7 @@ impl GameUi {
     }
 
     pub fn sync_windows(&mut self, world: &World, tables: Option<&DatTables>, now: killer_platform::time::Instant) {
+        self.keys.duel.sync(world, &mut self.desktop);
         self.keys.target_skills = match world.targeted().map(|entity| &entity.kind) {
             Some(EntityKind::Npc { npc_id, .. }) if self.target_expanded => npc_skills(tables, *npc_id).into_iter().map(|(id, _)| id).collect(),
             _ => Vec::new(),
@@ -5076,6 +5085,7 @@ pub fn dialog_command(answer: DialogAnswer, accept: bool) -> Option<NetCommand> 
         }
         DialogAnswer::JoinPledge => NetCommand::AnswerJoinPledge { accept },
         DialogAnswer::JoinParty => NetCommand::AnswerJoinParty { accept },
+        DialogAnswer::Duel { party } => NetCommand::Duel(l2_net::game::interlude_duel::DuelRequest::Answer { party, accept }),
         DialogAnswer::JoinAlliance => NetCommand::AnswerJoinAlly { accept },
         DialogAnswer::JoinMpcc => NetCommand::ExAcceptJoinMpcc { accept },
         DialogAnswer::Confirm { message_id, requester } => NetCommand::DlgAnswer { message_id, answer: i32::from(accept), requester },
@@ -6054,16 +6064,16 @@ pub(crate) mod tests {
         use killer_ui::window_owner::{WindowOwner, WindowParent};
         assert_eq!(ui.desktop.window(WindowId::SYSTEM_MSG).unwrap().owner, Some(WindowOwner { parent: WindowParent::Window(WindowId::CHAT), slot: 0x1a0 }));
         assert_eq!(ui.desktop.window(WindowId::OPTION).unwrap().owner, Some(WindowOwner { parent: WindowParent::SecondaryRoot, slot: 0xf4 }));
-        assert_eq!(ui.desktop.windows.iter().filter(|w| w.owner.is_some_and(|owner| owner.parent == WindowParent::PrimaryRoot)).count(), 92);
+        assert_eq!(ui.desktop.windows.iter().filter(|w| w.owner.is_some_and(|owner| owner.parent == WindowParent::PrimaryRoot)).count(), 93);
         let virtual_root = killer_ui::window_owner::VIRTUAL_ROOT_CHILDREN;
         assert!(ui.desktop.windows.iter().all(|w| w.owner.is_some() || virtual_root.contains(&w.id)));
         assert!(ui.desktop.windows.iter().all(|w| w.registration.is_some() || virtual_root.contains(&w.id)));
         let instances: std::collections::HashSet<_> = ui.desktop.windows.iter().map(Window::instance).collect();
-        assert_eq!(instances.len(), 109);
+        assert_eq!(instances.len(), 110);
         for window in &ui.desktop.windows {
             assert_eq!(ui.desktop.instance(&window.instance()).unwrap().id, window.id);
         }
-        assert_eq!(ui.window_registry.manager.count, 99);
+        assert_eq!(ui.window_registry.manager.count, 100);
         assert_eq!(ui.window_registry.manager.roots.len(), 5);
         for window in ui.desktop.windows.iter().filter(|window| !virtual_root.contains(&window.id)) {
             let instance = window.instance();
@@ -6088,7 +6098,7 @@ pub(crate) mod tests {
             calls.push(ui.desktop.instance(instance).unwrap().registration.unwrap().call_address);
             node = primary.children.next(current);
         }
-        assert_eq!(calls.len(), 92);
+        assert_eq!(calls.len(), 93);
         assert!(calls.windows(2).all(|pair| pair[0] < pair[1]));
     }
 

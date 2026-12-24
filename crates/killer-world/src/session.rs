@@ -302,6 +302,9 @@ impl Session {
             Ok(event) => (Some(SessionEvent::World(event)), Vec::new(), None),
             Err(why) => malformed(why),
         };
+        if in_world && let Some(event) = l2_net::game::interlude_duel::read(body) {
+            return Some(world(event.map(WorldEvent::Duel)));
+        }
         Some(match opcode {
             OP_KEY_PACKET if self.state == SessionState::AwaitingKey => {
                 if il::key_packet_is_protocol_refusal(body) {

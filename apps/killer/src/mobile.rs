@@ -292,6 +292,7 @@ impl Layout {
 
         let buff_h = ui.desktop.window(Id::ABNORMAL_STATUS).filter(|w| w.visible).map_or(0, |w| w.rect.h);
         let status_h = ui.desktop.window(Id::STATUS).map_or(0, |w| w.rect.h);
+        let party_h = ui.desktop.window(Id::PARTY_STATUS).filter(|w| w.visible).map_or(0, |w| w.rect.h);
         for window in &mut ui.desktop.windows {
             let id = window.id;
             let r = &mut window.rect;
@@ -328,6 +329,10 @@ impl Layout {
                     r.x = x;
                     r.y = y + status_h + buff_h + 9;
                 }
+                killer_ui::duel::WINDOW_ID => {
+                    r.x = x;
+                    r.y = y + status_h + buff_h + 9 + party_h;
+                }
                 Id::SHORTCUT => window.visible = false,
                 Id::TUTORIAL_VIEWER if self.portrait() && window.visible && drag != Some(id) => {
                     r.x = x + (panel_right - x - r.w).max(0) / 2;
@@ -359,6 +364,7 @@ fn panel(id: Id) -> bool {
             | Id::CHAT
             | Id::SYSTEM_MSG
             | Id::MENU
+            | killer_ui::duel::WINDOW_ID
     )
 }
 

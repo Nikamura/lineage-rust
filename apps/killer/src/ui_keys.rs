@@ -562,6 +562,7 @@ pub struct KeyWindows {
     gm_searches: Vec<(killer_ui::gm_wnd::SearchKind, String)>,
     pending_gm_event: Vec<killer_ui::gm_event::GmEventAction>,
     pub olympiad: crate::ui_olympiad::OlympiadWindows,
+    pub duel: crate::ui_duel::DuelWindow,
     calc_tick: Option<killer_platform::time::Instant>,
     broadcast_tick: Option<killer_platform::time::Instant>,
     messenger_tick: Option<killer_platform::time::Instant>,
@@ -706,6 +707,7 @@ impl KeyWindows {
             gm_searches: Vec::new(),
             pending_gm_event: Vec::new(),
             olympiad: crate::ui_olympiad::OlympiadWindows::new(lookup),
+            duel: Default::default(),
             calc_tick: None,
             broadcast_tick: None,
             messenger_tick: None,
@@ -1170,6 +1172,8 @@ impl KeyWindows {
                 add(olympiad::ABNORMAL_IDS[index], olympiad::abnormal_default_position(index, viewport), olympiad::ABNORMAL_SIZE, Rect::new(0, 0, killer_ui::abnormal::GRIP_SIZE.0, olympiad::ABNORMAL_SIZE.1), olympiad::abnormal_initial_position(index));
             }
             add(olympiad::TARGET_ID, olympiad::target_default_position(viewport), olympiad::TARGET_SIZE, olympiad::target_grip(), olympiad::TARGET_INITIAL_POSITION);
+            use killer_ui::duel;
+            add(duel::WINDOW_ID, duel::default_position(viewport), (duel::WIDTH, duel::height(1)), duel::grip(duel::height(1)), duel::INITIAL_POSITION);
         }
         let (x, y) = windows_info.position(WindowId::GM_EVENT).unwrap_or_else(|| killer_ui::gm_event::default_position(viewport));
         let mut gm_event = Window::new(WindowId::GM_EVENT, Rect::new(x, y, killer_ui::gm_event::SIZE.0, killer_ui::gm_event::SIZE.1), killer_ui::gm_event::grip())
@@ -3339,6 +3343,10 @@ impl KeyWindows {
         };
         let target_name = || name().or_else(|| world.target.and_then(|id| world.entity(id)).map(|e| e.name.clone()));
 
+        if let Some(command) = self.minimap.interlude.then(|| crate::ui_duel::chat_command(&key, target_name)).flatten() {
+            self.send(command);
+            return;
+        }
         if let Some((_, action)) = MACRO_ACTION_COMMANDS.iter().find(|(t, _)| *t == token) {
             self.use_action(world, *action, false, false);
             return;
@@ -3671,6 +3679,7 @@ impl KeyWindows {
             WindowId::OLYMPIAD_PLAYER_2 => self.olympiad.players[1].paint(list, (x, y), font, alpha),
             WindowId::OLYMPIAD_ABNORMAL_1 => abnormal::paint_abnormal(list, x, y, &self.olympiad.abnormal[0], font, alpha),
             WindowId::OLYMPIAD_ABNORMAL_2 => abnormal::paint_abnormal(list, x, y, &self.olympiad.abnormal[1], font, alpha),
+            killer_ui::duel::WINDOW_ID => self.duel.view.paint(list, x, y, font, alpha),
             WindowId::OLYMPIAD_TARGET => self.olympiad.target.paint(list, (x, y), font, alpha),
             WindowId::GM => self.gm.paint(list, (x, y), font, alpha),
             WindowId::GM_EVENT => self.gm_event.paint(list, (x, y), font, alpha, &|id| self.sysstrings.get(&id).cloned()),
@@ -3740,6 +3749,10 @@ impl KeyWindows {
     pub fn mouse_down(&mut self, id: WindowId, x: i32, y: i32, desktop: &mut Desktop) -> bool {
         if matches!(id, WindowId::TOWN_MAP | WindowId::XMAS_SEAL) {
             self.special_maps.mouse_down(id, x, y, desktop);
+            return true;
+        }
+        if id == killer_ui::duel::WINDOW_ID {
+            self.duel.mouse_down(x, y);
             return true;
         }
         if id == WindowId::TRADE {
@@ -4310,6 +4323,9 @@ impl KeyWindows {
         if let Some(action) = self.siege.view.mouse_up(x, y) { self.siege_action(action, desktop); }
         let (x, y) = over.filter(|(id, _, _)| *id == WindowId::SSQ).map(|(_, x, y)| (x, y)).unwrap_or((-10000, -10000));
         if let Some(action) = self.ssq.mouse_up(x, y) { self.ssq_action(action, desktop); }
+        if let Some(object_id) = self.duel.mouse_up(over.filter(|(id, _, _)| *id == killer_ui::duel::WINDOW_ID).map(|(_, x, y)| (x, y))) {
+            self.pending.push(UiCommand::ScriptTarget(object_id));
+        }
         self.trade.mouse_up(over, desktop);
         self.multisell.mouse_up(over, desktop);
         self.train.mouse_up(over, desktop);

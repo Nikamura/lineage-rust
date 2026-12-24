@@ -71,6 +71,7 @@ mod ui_windows_info;
 mod ui_shop;
 mod ui_trade;
 mod ui_hero_tower;
+mod ui_duel;
 mod ui_olympiad;
 mod ui_broadcast;
 mod ui_messenger;

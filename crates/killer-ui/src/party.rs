@@ -184,7 +184,7 @@ pub fn paint_party(list: &mut DrawList, x: i32, y: i32, width: i32, view: &Party
 }
 
 #[allow(clippy::too_many_arguments)]
-fn paint_member(
+pub(crate) fn paint_member(
     list: &mut DrawList,
     x: i32,
     y: i32,

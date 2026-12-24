@@ -102,6 +102,7 @@ pub mod notification_layout;
 pub mod window_restore;
 pub mod interface_initialize;
 pub mod inventory;
+pub mod duel;
 pub mod enchant_wnd;
 pub mod item_grid;
 pub mod interface_sound;
