@@ -603,6 +603,8 @@ function beginFrames(initialPreferences) {
                 postMessage({type:'performance',fps:frames*1000/(now-measuredAt),cpu:cpu/frames,worst,...JSON.parse(client.performance_stats())});
                 measuredAt=now;frames=0;cpu=0;worst=0;
             }
+            const crest=client.crest_request();
+            if (crest) postMessage({type:'crestRequest',kind:crest});
             const audio=client.audio_commands().map(([metadata,bytes])=>[JSON.parse(metadata),bytes]);
             if (audio.length) postMessage({type:'audio',commands:audio},audio.flatMap(([,bytes])=>bytes?[bytes.buffer]:[]));
             try {
@@ -666,6 +668,7 @@ function handle(data) {
         else if (data.type === 'lobbyDemo') client.lobby_demo(data.name);
         else if (data.type === 'pasteKey') client.paste_key(...data.values);
         else if (data.type === 'paste') client.paste(data.text);
+        else if (data.type === 'crestFile') client.crest_file(data.kind,data.bytes);
         else if (data.type === 'focus') client.focus(data.focused);
         else if (data.type === 'interface') client.show_interface(data.value);
         else if (data.type === 'director') client.direct(data.value);

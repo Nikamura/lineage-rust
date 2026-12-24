@@ -16,8 +16,6 @@ mod warm_up;
 mod texture_queue;
 #[cfg(target_arch = "wasm32")]
 mod grass_queue;
-#[cfg(target_arch = "wasm32")]
-mod crest_file;
 pub mod network;
 pub mod protocol;
 #[cfg(any(target_arch = "wasm32", test))]

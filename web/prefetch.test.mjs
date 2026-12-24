@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {prefetch,discardStale,learnPaths,learnedPaths,wantedFiles,LOBBY_KEY} from './prefetch.mjs';
+import {openCache,prefetch,discardStale,learnPaths,learnedPaths,wantedFiles,LOBBY_KEY} from './prefetch.mjs';
 import {remoteEntries,stamp} from './remote.mjs';
 
 function memoryCache() {
@@ -136,4 +136,13 @@ test('the lobby files are learned apart from those of the world',()=>{
     learnPaths(storage,['/client/Maps/lobby.unr'],20000,LOBBY_KEY);
     assert.deepEqual([...wantedFiles([],storage,LOBBY_KEY)],['maps/lobby.unr']);
     assert.deepEqual([...wantedFiles([],storage)],['maps/22_22.unr']);
+});
+
+test('the game does not wait for the answer to the storage question',{timeout:2000},async()=>{
+    const before=Object.getOwnPropertyDescriptor(globalThis,'navigator'),caches=globalThis.caches,cache=memoryCache();
+    let asked=0;
+    Object.defineProperty(globalThis,'navigator',{configurable:true,value:{storage:{persist:()=>{asked++;return new Promise(()=>{});}}}});
+    globalThis.caches={open:async()=>cache};
+    try {assert.equal(await openCache(),cache);assert.equal(asked,1);}
+    finally {globalThis.caches=caches;if (before) Object.defineProperty(globalThis,'navigator',before);}
 });

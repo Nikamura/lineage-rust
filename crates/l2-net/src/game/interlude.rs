@@ -17,6 +17,7 @@ const PAPERDOLL_SLOTS: usize = 17;
 const USER_AUGMENTATION_BLOCK: usize = 68;
 const CHAR_AUGMENTATION_BLOCK: usize = 48;
 const ITEM_SIZE: usize = 36;
+const WAREHOUSE_ITEM_SIZE: usize = 32;
 
 const SHORTCUT_ITEM: i32 = 1;
 const SHORTCUT_SKILL: i32 = 2;
@@ -421,6 +422,56 @@ pub fn dlg_answer(message_id: i32, answer: i32, requester: i32) -> Vec<u8> {
     body
 }
 
+/// The kind of clan unit the invited joins follows the target; 0 is the clan itself.
+pub fn request_join_pledge(object_id: i32) -> Vec<u8> {
+    let mut body = c4::request_join_pledge(object_id);
+    body.extend_from_slice(&0i32.to_le_bytes());
+    body
+}
+
+/// Three ints follow the room where C4 sent one.
+pub fn request_join_party_room(room_id: i32, unknown: i32) -> Vec<u8> {
+    let mut body = c4::request_join_party_room(room_id, unknown);
+    body.extend_from_slice(&[0; 8]);
+    body
+}
+
+/// Every item ends with its augmentation.
+pub fn read_warehouse_list(body: &[u8]) -> Result<c4::WarehouseList> {
+    let mut s = Splice::new(body);
+    s.keep(1 + 2 + 4)?;
+    let count = s.peek_h()?;
+    s.keep(2)?;
+    for _ in 0..count {
+        s.keep(WAREHOUSE_ITEM_SIZE)?;
+        s.skip(8)?;
+    }
+    c4::read_warehouse_deposit_list(&s.out)
+}
+
+/// The clan's id stands between the unit's list (0 is the clan itself) and the unit's kind, and every member ends
+/// with whether they have a sponsor.
+pub fn read_pledge_show_member_list_all(body: &[u8]) -> Result<c4::PledgeShowMemberListAll> {
+    let mut s = Splice::new(body);
+    s.keep(1)?;
+    s.skip(4)?;
+    s.keep(4)?;
+    s.skip(4)?;
+    s.keep_string()?;
+    s.keep_string()?;
+    s.keep(9 * 4)?;
+    s.keep_string()?;
+    s.keep(2 * 4)?;
+    let count = s.peek_d_at(s.at)?;
+    s.keep(4)?;
+    for _ in 0..count {
+        s.keep_string()?;
+        s.keep(5 * 4)?;
+        s.skip(4)?;
+    }
+    c4::read_pledge_show_member_list_all(&s.out)
+}
+
 /// Three ints and three bytes where C4 sent five ints; the heading is gone.
 pub fn read_observer_start(body: &[u8]) -> Result<c4::ObserverStart> {
     let mut r = Reader::new(body);
@@ -709,6 +760,42 @@ pub fn read_multi_sell_list(body: &[u8]) -> Result<c4::MultiSellList> {
     Ok(c4::MultiSellList { list_id, page, finished, page_size, entries })
 }
 
+/// Each member ends with the number of instances they may not enter yet, and that many ints. Mobius always sends 0.
+pub fn read_ex_party_room_member(body: &[u8]) -> Result<c4::PartyRoomMember> {
+    let mut r = Reader::new(body);
+    r.read_c()?;
+    r.read_h()?;
+    let header = [r.read_d()?, r.read_d()?];
+    let count = counted(&r, header[1], 26)?;
+    let mut entries = Vec::with_capacity(count);
+    for _ in 0..count {
+        let id = r.read_d()?;
+        let name = r.read_s()?;
+        let values = [r.read_d()?, r.read_d()?, r.read_d()?, r.read_d()?];
+        let instances = r.read_d()?;
+        for _ in 0..counted(&r, instances, 4)? {
+            r.read_d()?;
+        }
+        entries.push(c4::PartyRoomMemberEntry { id, name, values });
+    }
+    Ok(c4::PartyRoomMember { header, entries })
+}
+
+/// Interlude starts with the owner and their adena; C4 has the owner's MP there.
+pub fn read_recipe_shop_manage_list(body: &[u8]) -> Result<c4::RecipeShopManageList> {
+    let mut list = c4::read_recipe_shop_manage_list(body)?;
+    list.common = list.max_mp != 0;
+    (list.mp, list.max_mp) = (0, 0);
+    Ok(list)
+}
+
+/// C4 repeats the price at the end. Interlude doesn't, and the server takes it from the shop.
+pub fn read_recipe_shop_item_info(body: &[u8]) -> Result<c4::RecipeShopItemInfo> {
+    let mut body = body.to_vec();
+    body.extend([0; 4]);
+    c4::read_recipe_shop_item_info(&body)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -728,6 +815,116 @@ mod tests {
         assert_eq!(read_observer_start(&body).unwrap().values, [-52750, 138120, -2920, 0, 0]);
         assert!(read_observer_start(&body[..15]).is_err());
         assert!(c4::read_observer_start(&body).is_err());
+    }
+
+    #[test]
+    fn a_clan_invitation_and_a_party_room_carry_the_extra_ints() {
+        assert_eq!(request_join_pledge(9), [0x24, 9, 0, 0, 0, 0, 0, 0, 0]);
+        let mut room = vec![0x71, 3, 0, 0, 0];
+        room.extend([0; 12]);
+        assert_eq!(request_join_party_room(3, 0), room);
+    }
+
+    #[test]
+    fn party_room_members_after_the_first_are_read_past_the_instances() {
+        for waits in [&[][..], &[7, 8][..]] {
+            let mut w = Writer::new();
+            w.write_c(0xfe);
+            w.write_h(0x0e);
+            w.write_d(0);
+            w.write_d(2);
+            for (id, name, values) in [(11, "Anna", [2, 60, 5, 1]), (12, "Boris", [14, 60, 5, 0])] {
+                w.write_d(id);
+                w.write_s(name);
+                for value in values {
+                    w.write_d(value);
+                }
+                w.write_d(waits.len() as i32);
+                for wait in waits {
+                    w.write_d(*wait);
+                }
+            }
+            let room = read_ex_party_room_member(&w.into_bytes()).unwrap();
+            let read: Vec<_> = room.entries.iter().map(|e| (e.id, e.name.as_str(), e.values)).collect();
+            assert_eq!(read, [(11, "Anna", [2, 60, 5, 1]), (12, "Boris", [14, 60, 5, 0])]);
+        }
+    }
+
+    #[test]
+    fn a_workshop_says_its_kind_and_shows_a_recipe_to_the_customer() {
+        let ints = |opcode: u8, values: &[i32]| {
+            let mut w = Writer::new();
+            w.write_c(opcode);
+            values.iter().for_each(|value| w.write_d(*value));
+            w.into_bytes()
+        };
+        for kind in [0, 1] {
+            let shop = read_recipe_shop_manage_list(&ints(0xd8, &[268435461, 100000, kind, 1, 1, 1, 1, 1, 0, 500])).unwrap();
+            assert_eq!((shop.common, shop.recipes, shop.items[0].cost), (kind == 1, vec![(1, 1)], 500));
+        }
+        let info = read_recipe_shop_item_info(&ints(0xda, &[268435461, 1, 900, 1018, -1])).unwrap();
+        assert_eq!((info.manufacturer_id, info.recipe_id, info.mp, info.max_mp, info.status), (268435461, 1, 900, 1018, -1));
+        assert!(read_recipe_shop_item_info(&ints(0xda, &[268435461, 1, 900, 1018])).is_err());
+    }
+
+    #[test]
+    fn warehouse_items_after_the_first_are_read_past_the_augmentation() {
+        let mut w = Writer::new();
+        w.write_c(c4::OP_WAREHOUSE_WITHDRAW_LIST);
+        w.write_h(1);
+        w.write_d(500);
+        w.write_h(2);
+        for (object_id, item_id, count) in [(11, 57, 1000), (12, 1835, 7)] {
+            w.write_h(4);
+            for v in [object_id, item_id, count] {
+                w.write_d(v);
+            }
+            w.write_h(3);
+            w.write_h(0);
+            w.write_d(0);
+            for v in [5, 0, 0] {
+                w.write_h(v);
+            }
+            w.write_d(object_id);
+            w.write_d(0x1234);
+            w.write_d(0x5678);
+        }
+        let body = w.into_bytes();
+        let list = read_warehouse_list(&body).unwrap();
+        assert_eq!((list.warehouse_type, list.adena), (1, 500));
+        let read: Vec<_> = list.items.iter().map(|i| (i.warehouse_id, i.item.item_id, i.item.count, i.item.enchant)).collect();
+        assert_eq!(read, [(11, 57, 1000, 5), (12, 1835, 7, 5)]);
+        assert!(read_warehouse_list(&body[..body.len() - 1]).is_err());
+    }
+
+    #[test]
+    fn the_clan_list_has_a_unit_and_every_member_a_sponsor() {
+        let mut w = Writer::new();
+        w.write_c(c4::OP_PLEDGE_SHOW_MEMBER_LIST_ALL);
+        for v in [0, 77, 0] {
+            w.write_d(v);
+        }
+        w.write_s("Wolves");
+        w.write_s("Ana");
+        // Crest, level, castle, hideout, rank, reputation, two zeros, alliance.
+        for v in [6, 5, 0, 9, 2, 300, 0, 0, 0] {
+            w.write_d(v);
+        }
+        w.write_s("");
+        for v in [0, 1, 2] {
+            w.write_d(v);
+        }
+        for (name, online) in [("Ana", 268), ("Bo", 0)] {
+            w.write_s(name);
+            for v in [60, 2, 1, 0, online, 1] {
+                w.write_d(v);
+            }
+        }
+        let clan = read_pledge_show_member_list_all(&w.into_bytes()).unwrap();
+        assert_eq!((clan.pledge_id, clan.name.as_str(), clan.leader_name.as_str()), (77, "Wolves", "Ana"));
+        assert_eq!((clan.crest_id, clan.level, clan.castle_id, clan.hideout_id, clan.at_war), (6, 5, 0, 9, true));
+        let members: Vec<_> = clan.members.iter().map(|m| (m.name.as_str(), m.level, m.class_id, m.online_object_id)).collect();
+        assert_eq!(members, [("Ana", 60, 2, 268), ("Bo", 60, 2, 0)]);
     }
 
     #[test]

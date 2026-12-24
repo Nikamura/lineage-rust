@@ -1559,6 +1559,11 @@ impl GameUi {
         Some(self.finish_dialog(pressed == DialogButton::First))
     }
 
+    fn choose_crest(&mut self, large: bool, path: String) {
+        let kind = if large { killer_assets::crest::CrestKind::Large } else { killer_assets::crest::CrestKind::Clan };
+        self.keys.push_command(crate::ui_keys::UiCommand::CrestFile { kind, path });
+    }
+
     fn finish_dialog(&mut self, accept: bool) -> KeyAction {
         if accept
             && let Some(dialog) = self.dialog.as_mut()
@@ -1618,7 +1623,10 @@ impl GameUi {
             return KeyAction::Consumed;
         }
         if let DialogAnswer::CrestNotice { large } = dialog.answer {
-            if accept {
+            // A browser has no paths to type, so there the page's file chooser follows the notice.
+            if accept && cfg!(target_arch = "wasm32") {
+                self.choose_crest(large, String::new());
+            } else if accept {
                 self.keys.dialogs.push(Dialog::CrestFile { large });
             }
             return KeyAction::Consumed;
@@ -1626,8 +1634,7 @@ impl GameUi {
         if let DialogAnswer::CrestFile { large } = dialog.answer {
             if accept {
                 let path = dialog.view.input.as_ref().map(|input| input.text.clone()).unwrap_or_default();
-                let kind = if large { killer_assets::crest::CrestKind::Large } else { killer_assets::crest::CrestKind::Clan };
-                self.keys.push_command(crate::ui_keys::UiCommand::CrestFile { kind, path });
+                self.choose_crest(large, path);
             }
             return KeyAction::Consumed;
         }

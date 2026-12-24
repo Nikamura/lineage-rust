@@ -292,6 +292,11 @@ pub fn encode_for(chronicle: l2_dat::Chronicle, command: &NetCommand) -> Option<
             NetCommand::BossRecord => return Some(l2_net::game::interlude::request_get_boss_record()),
             NetCommand::CursedWeaponList => return Some(l2_net::game::interlude::request_cursed_weapon_list()),
             NetCommand::CursedWeaponLocation => return Some(l2_net::game::interlude::request_cursed_weapon_location()),
+            NetCommand::JoinPledge { object_id } => return Some(l2_net::game::interlude::request_join_pledge(*object_id)),
+            NetCommand::JoinPartyRoom { room_id } => return Some(l2_net::game::interlude::request_join_party_room(*room_id, 0)),
+            NetCommand::JoinPartyRoomAt { room_id, location } => {
+                return Some(l2_net::game::interlude::request_join_party_room(*room_id, *location));
+            }
             _ => {}
         }
     }
