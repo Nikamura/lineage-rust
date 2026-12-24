@@ -759,6 +759,7 @@ pub enum WorldEvent {
     HeroList(HeroList),
     ServerPrimitive(ServerPrimitive),
     AskJoinMpcc(AskJoinMpcc),
+    Clan(l2_net::game::interlude_clan::ClanEvent),
     /// Who invites to a party room.
     AskJoinPartyRoom(String),
     PartyWaitingList(Vec<l2_net::game::interlude_party::WaitingPlayer>),
@@ -1245,6 +1246,9 @@ impl World {
                 self.inventory_limit = head.inventory_limit;
                 self.builder_level = head.builder_level;
                 self.social = head.social.clone();
+                if self.social.clan_id == 0 {
+                    self.pledge_window.skills.clear();
+                }
                 let social = &head.social;
                 if social.clan_id > 0 {
                     self.register_pledge(social.clan_id, social.clan_crest_id, social.ally_id, social.ally_crest_id, 0);
@@ -1962,6 +1966,7 @@ impl World {
             WorldEvent::ShowProcureCropDetail(detail) => self.windows.manor.procure_crop_detail = Some(detail.clone()),
             WorldEvent::HeroList(list) => self.windows.hero_tower.list = Some(list.clone()),
             WorldEvent::ServerPrimitive(primitive) => self.server_objects.apply_primitive(primitive),
+            WorldEvent::Clan(event) => self.pledge_window.apply(event),
             WorldEvent::AskJoinPartyRoom(name) => self.dialogs.push(Dialog::JoinPartyRoom { name: name.clone() }),
             WorldEvent::AskJoinMpcc(ask) => self.dialogs.push(Dialog::JoinMpcc { name: ask.name.clone() }),
             WorldEvent::PledgeCrestLarge(crest) => {
@@ -2007,6 +2012,7 @@ impl World {
                 if all.pledge_id != 0 && !all.name.is_empty() {
                     self.register_pledge(all.pledge_id, all.crest_id, all.ally_id, all.ally_crest_id, 0);
                     self.pledge_window.members.clear();
+                    self.pledge_window.units.clear();
                     self.pledge_window.listed.clear();
                     self.pledge_window.list_reset = self.pledge_window.list_reset.wrapping_add(1);
                     for member in &all.members {
@@ -2153,6 +2159,7 @@ impl World {
                     info.level = update.level;
                     info.castle_id = update.castle_id;
                     info.hideout_id = update.hideout_id;
+                    info.rank = update.rank;
                     info.my_level = update.leader_level;
                     info.dissolving = update.dissolving;
                 }
@@ -6193,7 +6200,7 @@ mod frente_p_window_tests {
             level: 3,
             castle_id: 0,
             hideout_id: 0,
-            my_level: 52,
+            rank: 0, my_level: 52,
             dissolving: 0,
             ally_id: 0,
             ally_name: String::new(),
@@ -6267,7 +6274,7 @@ mod frente_p_window_tests {
             level: 3,
             castle_id: 2,
             hideout_id: 4,
-            my_level: 52,
+            rank: 0, my_level: 52,
             dissolving: 1,
             ally_id,
             ally_name: "Aliança".into(),
@@ -6301,7 +6308,7 @@ mod frente_p_window_tests {
             level: 4,
             castle_id: 0,
             hideout_id: 9,
-            leader_level: 60,
+            rank: 0, leader_level: 60,
             dissolving: 0,
             ally_id: 7,
             ally_name: String::new(),

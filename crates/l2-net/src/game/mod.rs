@@ -2,6 +2,7 @@ mod crypt;
 pub mod high_five;
 pub mod high_five_world;
 pub mod interlude;
+pub mod interlude_clan;
 pub mod interlude_party;
 pub mod interlude_screen;
 pub mod names;

@@ -75,6 +75,7 @@ mod ui_olympiad;
 mod ui_broadcast;
 mod ui_messenger;
 mod ui_forms;
+mod ui_clan;
 mod ui_party_waiting;
 mod ui_petition;
 mod ui_manor_setting;

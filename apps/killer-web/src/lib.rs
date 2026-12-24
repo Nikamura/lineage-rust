@@ -95,6 +95,9 @@ pub mod ui_messenger;
 #[path = "../../killer/src/ui_forms.rs"]
 pub mod ui_forms;
 #[cfg(target_arch = "wasm32")]
+#[path = "../../killer/src/ui_clan.rs"]
+pub mod ui_clan;
+#[cfg(target_arch = "wasm32")]
 #[path = "../../killer/src/ui_party_waiting.rs"]
 pub mod ui_party_waiting;
 

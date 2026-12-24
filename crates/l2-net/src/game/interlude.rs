@@ -220,10 +220,16 @@ pub fn read_user_info(body: &[u8]) -> Result<UserInfoHead> {
     let cubics = s.peek_h()?;
     s.keep(2 + cubics * 2)?;
     s.keep(1 + 4 + 1)?;
+    let clan_rights = s.peek_d_at(s.at)?;
     s.keep(4)?;
     s.out.extend_from_slice(&[0u8; 28]);
     s.keep_rest();
-    c4::read_user_info_head(&s.out)
+    let mut head = c4::read_user_info_head(&s.out)?;
+    if head.social.clan_id > 0 {
+        head.social.clan_rights = clan_rights;
+        head.social.pledge_rights = super::interlude_clan::pledge_rights(clan_rights);
+    }
+    Ok(head)
 }
 
 pub fn read_char_info(body: &[u8]) -> Result<CharInfo> {
@@ -799,6 +805,36 @@ pub fn read_recipe_shop_item_info(body: &[u8]) -> Result<c4::RecipeShopItemInfo>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// As `UserInfo.java` writes it, with the rights of the player's rank given.
+    fn user_info(clan_id: i32, rights: i32) -> Vec<u8> {
+        let mut body = vec![0x04];
+        let string = |body: &mut Vec<u8>, text: &str| text.encode_utf16().chain([0]).for_each(|c| body.extend(c.to_le_bytes()));
+        let numbers = |body: &mut Vec<u8>, count: usize| body.extend(vec![0; 4 * count]);
+        numbers(&mut body, 5);
+        string(&mut body, "Anna");
+        numbers(&mut body, 4 + 2 + 14 + 17 + 17 + 17 + 10 + 2 + 8 + 4 * 2 + 4);
+        string(&mut body, "Title");
+        body.extend(clan_id.to_le_bytes());
+        numbers(&mut body, 4);
+        body.extend([0; 3 + 2 * 4]);
+        body.extend([1, 0, 7, 0]);
+        body.extend([0; 1 + 4 + 1]);
+        body.extend(rights.to_le_bytes());
+        body.extend([20, 0, 30, 0]);
+        body.extend([0; 4 + 2 + 5 * 4 - 4 + 2 + 4 + 3 + 3 * 4 + 4 + 1 + 4 * 4]);
+        body
+    }
+
+    #[test]
+    fn user_info_has_the_rights_of_the_rank() {
+        let rights = 1 << 1 | 1 << 3 | 1 << 5;
+        let social = read_user_info(&user_info(9, rights)).unwrap().social;
+        assert_eq!((social.clan_id, social.recom_left, social.recom_have), (9, 20, 30));
+        assert_eq!((social.clan_rights, social.pledge_rights), (rights, [true, false, false, true]));
+        let social = read_user_info(&user_info(0, rights)).unwrap().social;
+        assert_eq!((social.clan_rights, social.pledge_rights), (0, [false; 4]));
+    }
 
     #[test]
     fn observer_start_is_three_ints_and_three_bytes() {

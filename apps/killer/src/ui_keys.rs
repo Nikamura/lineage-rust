@@ -2262,7 +2262,7 @@ impl KeyWindows {
             _ => {}
         }
         self.party_room_event(event, desktop, world);
-        self.forms_world_event(event, desktop);
+        self.forms_world_event(event, world, desktop);
         if let WorldEvent::PartyMatchList(list) = event {
             self.party_match.receive(list.flag, &list.rooms.iter().map(|room| RoomData {
                 id: room.id,
@@ -4134,8 +4134,12 @@ impl KeyWindows {
         }
     }
 
-    fn pledge_action(&mut self, button: PledgeButton, world: &World, desktop: &mut Desktop) {
+    pub fn pledge_action(&mut self, button: PledgeButton, world: &World, desktop: &mut Desktop) {
+        if self.clan_button(button, world, desktop) {
+            return;
+        }
         match button {
+            PledgeButton::MemberInfo | PledgeButton::ClanInfo | PledgeButton::WarInfo | PledgeButton::Crest => {}
             PledgeButton::Invite => match player_target(world) {
                 Some(target) => self.send(NetCommand::JoinPledge { object_id: target.object_id }),
                 None => self.pending.push(UiCommand::SystemMessage(INVITE_NEEDS_TARGET_SYSMSG)),
@@ -5811,12 +5815,14 @@ pub fn virtual_key(code: KeyCode) -> Option<u32> {
 fn pledge_rights(world: &World) -> Option<killer_ui::pledge::PledgeRights> {
     let me = world.me.as_ref()?;
     let [invite, title, crest, war] = world.social.pledge_rights;
+    let dismiss = world.social.clan_rights & l2_net::game::interlude_clan::right(l2_net::game::interlude_clan::right::DISMISS) != 0;
     Some(killer_ui::pledge::PledgeRights {
         leader: killer_ui::empower::may_authorize(me.relation),
         invite,
         title,
         crest,
         war,
+        dismiss,
         in_clan: me.clan_id > 0,
         noble: world.social.noble,
     })
@@ -5875,7 +5881,7 @@ pub fn demo_fill(world: &mut World) {
         level: 3,
         castle_id: 0,
         hideout_id: 0,
-        my_level: 40,
+        rank: 0, my_level: 40,
         dissolving: 0,
         ally_id: 0,
         ally_name: String::new(),
@@ -8324,7 +8330,7 @@ mod tests {
             level: 5,
             castle_id: 0,
             hideout_id: 0,
-            my_level: 0,
+            rank: 0, my_level: 0,
             dissolving: 0,
             ally_id: 0,
             ally_name: String::new(),

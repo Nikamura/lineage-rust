@@ -383,6 +383,9 @@ impl Session {
             l2_net::game::OP_EX_PACKET if in_world && l2_net::game::read_ex_subopcode(body).ok() == Some(il::EX_CURSED_WEAPON_LOCATION) => {
                 world(il::read_ex_cursed_weapon_location(body).map(WorldEvent::CursedWeaponLocation))
             }
+            OP_MANAGE_PLEDGE_POWER if in_world => {
+                world(l2_net::game::interlude_clan::read_manage_pledge_power(body).map(|rights| WorldEvent::Clan(l2_net::game::interlude_clan::ClanEvent::RankRights(rights))))
+            }
             l2_net::game::OP_EX_PACKET if in_world => return crate::interlude_ex::read(body).map(world),
             _ => return None,
         })

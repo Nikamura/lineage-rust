@@ -1,4 +1,4 @@
-//! The windows made of [`Form`]s: who waits for a party room. Each is made when it is first opened.
+//! The windows made of [`Form`]s: who waits for a party room, and those of a clan. Each is made when it is first opened.
 
 use crate::ui_keys::KeyWindows;
 use killer_ui::chat::InputKey;
@@ -9,11 +9,18 @@ use killer_ui::window::{Desktop, Rect, Window, WindowId};
 use killer_world::World;
 
 pub const WAITING: WindowId = WindowId(0x30000);
+pub const CLAN_MEMBER: WindowId = WindowId(0x30001);
+pub const CLAN_RIGHTS: WindowId = WindowId(0x30002);
+pub const CLAN_RANKS: WindowId = WindowId(0x30003);
+pub const CLAN_INFO: WindowId = WindowId(0x30004);
+pub const CLAN_WARS: WindowId = WindowId(0x30005);
+pub const CLAN_CREST: WindowId = WindowId(0x30006);
 
 #[derive(Default)]
 pub struct FormWindows {
     forms: Vec<(WindowId, Form)>,
     pub waiting: crate::ui_party_waiting::Waiting,
+    pub clan: crate::ui_clan::Clan,
 }
 
 impl FormWindows {
@@ -111,10 +118,13 @@ impl KeyWindows {
             self.forms.close(id, desktop);
         } else if id == WAITING {
             self.waiting_event(event, world, desktop);
+        } else {
+            self.clan_event(id, event, world, desktop);
         }
     }
 
-    pub fn forms_world_event(&mut self, event: &killer_world::WorldEvent, desktop: &mut Desktop) {
+    pub fn forms_world_event(&mut self, event: &killer_world::WorldEvent, world: &World, desktop: &mut Desktop) {
         self.waiting_world_event(event, desktop);
+        self.clan_world_event(event, world, desktop);
     }
 }

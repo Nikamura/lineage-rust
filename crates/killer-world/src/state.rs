@@ -486,9 +486,29 @@ pub struct Pledge {
     pub power: Option<ManagePledgePower>,
     pub list_reset: u32,
     pub listed: Vec<bool>,
+    /// Ids and levels of the clan's skills. The server sends the members anew after each change, but not these.
+    pub skills: Vec<(i32, i32)>,
+    /// The academy, royal guards and orders of knights.
+    pub units: Vec<l2_net::game::interlude_clan::Unit>,
 }
 
 impl Pledge {
+    pub fn apply(&mut self, event: &l2_net::game::interlude_clan::ClanEvent) {
+        use l2_net::game::interlude_clan::ClanEvent;
+        match event {
+            ClanEvent::Skills(skills) => self.skills = skills.clone(),
+            ClanEvent::Skill(id, level) => match self.skills.iter_mut().find(|(known, _)| known == id) {
+                Some(known) => known.1 = *level,
+                None => self.skills.push((*id, *level)),
+            },
+            ClanEvent::Unit(unit) => {
+                self.units.retain(|known| known.id != unit.id);
+                self.units.push(unit.clone());
+            }
+            _ => {}
+        }
+    }
+
     fn align_listed(&mut self) {
         self.listed.truncate(self.members.len());
         while self.listed.len() < self.members.len() {
@@ -527,6 +547,7 @@ impl Pledge {
         self.list_reset = self.list_reset.wrapping_add(1);
         self.members.clear();
         self.listed.clear();
+        self.units.clear();
         if let Some(info) = self.info.as_mut() {
             info.pledge_id = 0;
             info.name.clear();
