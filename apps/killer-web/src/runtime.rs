@@ -562,11 +562,14 @@ impl Runtime {
 
     /// A small picture has a smaller interface.
     fn fit_viewer(&mut self) {
-        let points=(self.surface_size.0 as f32/self.page_scale,self.surface_size.1 as f32/self.page_scale);
-        let scale=self.page_scale*if self.show_interface {crate::viewer::scale(points.0,points.1)} else {1.0};
-        if scale==self.scale {return;}
+        if !self.show_interface {
+            if self.scale!=self.page_scale {self.resize(self.surface_size,self.page_scale);}
+            return;
+        }
+        let (scale,size)=crate::viewer::fit(self.surface_size,self.page_scale);
+        if scale==self.scale && size==self.ui.desktop.size {return;}
         self.scale=scale;
-        self.ui.resized(((self.surface_size.0 as f32/scale) as i32,(self.surface_size.1 as f32/scale) as i32));
+        self.ui.resized(size);
     }
 
     /// From points of the page to those of the interface.

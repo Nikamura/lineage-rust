@@ -7,6 +7,7 @@ Error.stackTraceLimit=200;
 let client;
 const pacer=new FramePacer();
 let mobileView, keyboardRects;
+let earlySize=null;             // The last size the page had while the engine was being made.
 let preparation;
 let tiles;
 let mountedFiles=[];
@@ -456,6 +457,7 @@ async function start(data) {
     client = guarded(await WebClient.create(canvas, data.scale));
     mobileView=data.mobileView;
     if (mobileView) client.set_mobile_view(...mobileView);
+    if (earlySize) {resize(earlySize);earlySize=null;}
     client.set_progress((name)=>stage('complete',name));
     client.set_frame_limit(data.frameLimit || 0);
     client.restore_viewer_layout(data.viewerLayout || '');
@@ -632,6 +634,13 @@ function beginFrames(initialPreferences) {
     requestAnimationFrame(frame);
 }
 
+function resize(size) {
+    canvas.width = size.width;
+    canvas.height = size.height;
+    client.resize(size.width, size.height, size.scale);
+    if (size.mobileView) client.set_mobile_view(...size.mobileView);
+}
+
 onmessage = ({ data }) => idle(()=>handle(data));
 
 function handle(data) {
@@ -640,7 +649,7 @@ function handle(data) {
     if (data.type === 'start') { channel={name:data.watch,url:data.feed};pacer.active=data.active!==false;start(data).catch(failure); return; }
     if (data.type === 'files') {deliverFiles(data);return;}
     if (data.type === 'active') {pacer.active=data.value;return;}
-    if (!client) return;
+    if (!client) {if (data.type === 'resize') earlySize=data;return;}
     if (data.type === 'stopReturning') {if (returning) disconnected(new Error('Connection closed'));return;}
     if (data.type === 'refresh') {refreshFile(data.name,data.file);return;}
     if (data.type === 'refreshAll') {
@@ -660,12 +669,8 @@ function handle(data) {
         else if (data.type === 'statsRequest') postMessage({type:'remoteStats',stats:JSON.parse(client.remote_stats())});
         else if (data.type === 'upgrade') {client.replace_file(data.name,data.file);replaceMounted(data.name,data.file);}
         else if (data.type === 'openedRequest') postMessage({type:'opened',lobby:Boolean(data.lobby),paths:[...new Set([...JSON.parse(client.opened_paths()),...(preparation?.paths || [])])]});
-        else if (data.type === 'resize') {
-            canvas.width = data.width;
-            canvas.height = data.height;
-            client.resize(data.width, data.height, data.scale);
-            if (data.mobileView) client.set_mobile_view(...data.mobileView);
-        } else if (data.type === 'look') client.look(data.dx, data.dy);
+        else if (data.type === 'resize') resize(data);
+        else if (data.type === 'look') client.look(data.dx, data.dy);
         else if (data.type === 'movement') client.movement(...data.values);
         else if (data.type === 'touch') client.touch(...data.values);
         else if (data.type === 'pointer') client.pointer(...data.values);

@@ -40,6 +40,15 @@ pub fn scale(width: f32, height: f32) -> f32 {
     scale.min((height / INVENTORY_SIZE.1 as f32).max(SMALLEST - 0.1))
 }
 
+/// Pixels for a point of the interface, and how many points it has, in a picture of so many pixels.
+pub fn fit((w, h): (u32, u32), density: f32) -> (f32, (i32, i32)) {
+    let (w, h) = (w as f32, h as f32);
+    let scale = density * scale(w / density, h / density);
+    // Dividing can end up a hair below the whole number that the scale was made for.
+    let points = |pixels: f32| (pixels / scale + 0.01) as i32;
+    (scale, (points(w), points(h)))
+}
+
 /// Where a window was put, measured from the nearer edges, so that it stays there in a picture of another size.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Place {
@@ -879,6 +888,26 @@ mod tests {
                 assert_eq!(ui.desktop.window(Id::SHORTCUT).unwrap().visible, !inventory);
                 assert_eq!(ui.desktop.window(Id::INVENTORY).unwrap().visible, inventory);
                 assert!(!ui.desktop.window(Id::CHAT).unwrap().visible, "no room");
+            }
+        }
+    }
+
+    #[test]
+    fn the_inventory_opens_in_every_small_picture_at_every_density() {
+        assert_eq!(fit((720, 534), 2.).1.1, 401);
+        for density in [1., 1.1, 1.25, 1.5, 1.75, 2., 2.625, 3., 3.5] {
+            for width in (320..=700).step_by(20) {
+                for height in 241..=420 {
+                    let pixels = |points: i32| (points as f32 * density).round() as u32;
+                    let (_, size) = fit((pixels(width), pixels(height)), density);
+                    assert!(size.1 >= INVENTORY_SIZE.1, "{width}x{height} at {density}: {size:?}");
+                    if height % 30 == 0 || (width, height) == (360, 267) {
+                        let mut viewer = Viewer { inventory: true, ..Default::default() };
+                        let mut ui = game::game_ui(size);
+                        frame(&mut viewer, &mut ui, 8);
+                        rect(&ui, Id::INVENTORY);
+                    }
+                }
             }
         }
     }

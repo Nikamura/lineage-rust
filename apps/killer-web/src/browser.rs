@@ -211,7 +211,8 @@ impl WebClient {
 
     pub fn remote_stats(&self) -> String {
         let (requests, bytes, ms) = killer_platform::fs::remote_stats();
-        let withheld: Vec<&String> = self.network.withheld.0.iter().chain(self.runtime.iter().flat_map(|runtime| &runtime.withheld.0)).collect();
+        let mut withheld = self.network.withheld.0.clone();
+        for (name, count) in self.runtime.iter().flat_map(|runtime| &runtime.withheld.0) {*withheld.entry(name.clone()).or_default() += count;}
         // Points of the page the interface is laid out in, and what `scripts/viewer_check.mjs` asks for.
         serde_json::json!({"requests": requests, "bytes": bytes, "ms": ms, "withheld": withheld, "scale": self.scale, "interface": self.runtime.as_ref().map(|runtime| runtime.ui.desktop.size)}).to_string()
     }

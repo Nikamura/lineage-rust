@@ -37,13 +37,13 @@ pub enum WayBack {
     NotYet,
 }
 
-/// The names of the commands that were held back, each once.
+/// The names of the commands that were held back, and how often.
 #[derive(Default)]
-pub struct Withheld(pub std::collections::BTreeSet<String>);
+pub struct Withheld(pub std::collections::BTreeMap<String,u32>);
 
 impl Withheld {
     pub fn note(&mut self, command: &impl std::fmt::Debug) {
-        self.0.insert(format!("{command:?}").split([' ','{','(']).next().unwrap_or_default().into());
+        *self.0.entry(format!("{command:?}").split([' ','{','(']).next().unwrap_or_default().into()).or_default()+=1;
     }
 }
 
@@ -253,7 +253,7 @@ mod tests {
             network.command(command).unwrap();
         }
         assert!(network.drain().is_empty() && !network.leaving);
-        assert!(network.withheld.0.iter().eq(["Appearing","Logout","RequestItemList","TargetUnselect","Validate"]));
+        assert!(network.withheld.0.keys().eq(["Appearing","Logout","RequestItemList","TargetUnselect","Validate"]));
     }
 
     #[test]

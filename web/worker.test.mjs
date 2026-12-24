@@ -719,3 +719,26 @@ test('a new density of the screen reaches the engine with the size, for a viewer
         assert.deepEqual([...state.size],[1600,900,1.5]);
     }
 });
+
+test('the last size of the page while the engine is made is applied once it is there, for a viewer and for a player',async()=>{
+    for (const watch of ['','Somebody']) {
+        const messages=[],calls=[];
+        let made;
+        const engine={create:(canvas,scale)=>{calls.push(['create',scale]);return new Promise(resolve=>{made=()=>resolve(new Proxy({resize:(...size)=>calls.push(['resize',...size]),compiling:()=>false},{get:(target,key)=>key==='then'?undefined:target[key] ?? (()=>0)}));});}};
+        const context=vm.createContext({clearTimeout(){},setTimeout(){},postMessage:message=>messages.push(message),console:{error(){},warn(){}},WebAssembly,URL,performance:{now:()=>0},FramePacer,TileBuilder,enterWorld,requestAnimationFrame(){},
+            loadEngine:async()=>({default:async()=>{},WebClient:engine,set_chronicle:()=>true,report_refusals(){}})});
+        vm.runInContext(source.replace(/await import\(/,'await loadEngine(')+'\ncompiled=async()=>({});',context);
+        const send=data=>{context.message={data};vm.runInContext('onmessage(message)',context);};
+        const canvas={width:800,height:600};
+        send({type:'start',canvas,scale:1,watch,preferences:'',settings:'{}'});
+        while (!made) await new Promise(resolve=>setImmediate(resolve));
+        send({type:'resize',width:900,height:700,scale:1});
+        send({type:'resize',width:1600,height:1200,scale:2});
+        assert.deepEqual(calls,[['create',1]]);
+        made();
+        for (let i=0;i<20 && !messages.some(message=>message.type==='engineReady');i++) await new Promise(resolve=>setImmediate(resolve));
+        assert.deepEqual(messages.filter(message=>message.type==='error'),[]);
+        assert.deepEqual(calls,[['create',1],['resize',1600,1200,2]]);
+        assert.deepEqual([canvas.width,canvas.height],[1600,1200]);
+    }
+});

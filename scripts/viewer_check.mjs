@@ -22,7 +22,7 @@ const chrome=spawn(process.env.CHROMIUM || 'chromium',['--headless=new','--no-fi
 const HOOK=`{
     const Original=Worker;window.workers=[];window.sent=[];window.answers=[];
     window.Worker=class extends Original {constructor(...args) {super(...args);window.workers.push(this);
-        this.addEventListener('message',({data})=>{if (data?.type==='remoteStats') window.answers.shift()?.(data.stats);if (data?.type==='onAir') window.onAir=data.name;});}};
+        this.addEventListener('message',({data})=>{if (data?.type==='remoteStats') window.answers.shift()?.(data.stats);if (data?.type==='entered') window.entered=data.name;if (data?.type==='viewerLayout') window.arranged=(window.arranged || 0)+1;});}};
     const send=WebSocket.prototype.send;WebSocket.prototype.send=function(data) {window.sent.push(String(data));return send.call(this,data);};
 }`;
 
@@ -92,26 +92,36 @@ try {
     for (let i=0;i<80 && !fs.existsSync(path.join(profile,'DevToolsActivePort'));i++) await sleep(250);
     await sleep(2500);
     const page=await tab(`watch=${encodeURIComponent(first)}`,1300,731);
-    const loaded=async count=>page.log.filter(line=>line.startsWith('Loading {')).length>=count;
-    await page.until(()=>loaded(1),'the first channel');
-    await page.post({type:'interface',value:true});
-    await sleep(3000);
-    await page.picture('channel-1');
-    // The game asks for some things by itself, whether or not anybody touches it.
-    const own=(await page.stats()).withheld;
-    console.log('made without a viewer:',own.join() || 'nothing');
-    await play(page,1300,731);
-    assert.deepEqual((await page.stats()).withheld.filter(name=>!own.includes(name)),[],'commands made on the first channel');
+    /** Plays with everything on a channel once its world is there, and counts what that made. */
+    let before='{}';
+    const check=async name=>{
+        await page.until(async()=>await page.evaluate('window.entered')===name,`entering the world of ${name}`);
+        await page.post({type:'interface',value:true});
+        // By itself the game asks for the cooldowns when the skills and the shortcuts of a world arrive, after it was entered.
+        // From then on it has to stay quiet.
+        let own,last='',quiet=0;
+        await page.until(async()=>{
+            const now=JSON.stringify(own=(await page.stats()).withheld);
+            quiet=now===last && now!==before?quiet+1:0;
+            last=now;
+            await sleep(1500);
+            return quiet===3;
+        },'the requests of a new world and a quiet game after them',30);
+        before=last;
+        await page.picture(name);
+        const arranged=await page.evaluate('window.arranged || 0');
+        await play(page,1300,731);
+        assert.ok(await page.evaluate('window.arranged || 0')>arranged,`the input reached the windows of ${name}`);
+        assert.deepEqual((await page.stats()).withheld,own,`commands made on ${name}`);
+        console.log(`ok: a viewer of ${name} makes no command. By itself the game made ${last}`);
+    };
+    await check(first);
     // As the website does, but straight to the worker: the page listens to its parent only.
     await page.post({type:'watch',name:second,feed:new URL('/live-api/tv/stream',address).href});
-    await page.until(async()=>await page.evaluate('window.onAir')===second,'tuning in to the second channel');
-    await sleep(12000);
-    await page.picture('channel-2');
-    await play(page,1300,731);
-    assert.deepEqual((await page.stats()).withheld.filter(name=>!own.includes(name)),[],'commands made on the second channel');
+    await check(second);
     assert.deepEqual([page.sockets,await page.evaluate('sent')],[[],[]],'no connection to a game server');
     assert.deepEqual(page.requests.filter(request=>!request.startsWith('GET ')),[],'nothing but reading');
-    console.log('ok: a viewer sends nothing, on two channels');
+    console.log('ok: nothing was sent');
 
     for (const scale of [2,1.25]) {
         await page.metrics(1300,731,scale);
