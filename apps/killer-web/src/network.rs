@@ -82,7 +82,9 @@ impl Network {
     }
 
     pub fn spectate(&mut self) {
-        *self=Self {game:Some(Game::replaying(crate::protocol::chronicle())),spectating:true,..Default::default()};
+        // What was held back counts on over all channels.
+        let withheld=std::mem::take(&mut self.withheld);
+        *self=Self {game:Some(Game::replaying(crate::protocol::chronicle())),spectating:true,withheld,..Default::default()};
     }
 
     /// Ends the connection. Why the login was refused stays known until `take_refused`.
@@ -254,6 +256,8 @@ mod tests {
         }
         assert!(network.drain().is_empty() && !network.leaving);
         assert!(network.withheld.0.keys().eq(["Appearing","Logout","RequestItemList","TargetUnselect","Validate"]));
+        network.spectate();
+        assert_eq!(network.withheld.0.len(),5,"another channel goes on counting");
     }
 
     #[test]

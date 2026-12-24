@@ -139,6 +139,8 @@ pub struct Options {
     pub show_pledge_member_name: bool,
     pub show_party_member_name: bool,
     pub show_other_pc_name: bool,
+    /// Countries beside the names, an option of the browser client.
+    pub show_flags: bool,
     pub auto_tracking_pawn: bool,
     pub arrow_mode: bool,
     pub show_zone_title: bool,
@@ -160,6 +162,7 @@ impl Options {
             show_pledge_member_name: ini.bool("Game", "PledgeMemberName").unwrap_or(true),
             show_party_member_name: ini.bool("Game", "PartyMemberName").unwrap_or(true),
             show_other_pc_name: ini.bool("Game", "OtherPCName").unwrap_or(true),
+            show_flags: ini.bool("Game", "CountryFlags").unwrap_or(true),
             auto_tracking_pawn: ini.bool("Game", "AutoTrackingPawn").unwrap_or(true),
             arrow_mode: ini.bool("Game", "ArrowMode").unwrap_or(true),
             show_zone_title: ini.bool("Game", "ShowZoneTitle").unwrap_or(true),

@@ -886,7 +886,9 @@ impl KeyWindows {
         self.petition = crate::ui_petition::PetitionWindows::new(lookup, self.petition.line_height(), categories);
         self.manor_info.bottom_template = crate::ui2d::system_text(Some(tables), killer_ui::manor_info::BOTTOM_MESSAGE, &[]);
         self.train.view = killer_ui::train::TrainView::new(lookup);
+        let flags = self.option.game_page.offers_flags();
         self.option = killer_ui::option::OptionView::new(lookup);
+        if flags { self.option.game_page.offer_flags(); }
         self.henna = crate::ui_henna::HennaWindows::new(lookup);
         self.recipes = crate::ui_recipe::RecipeWindows::new(lookup);
         self.pet = crate::ui_pet::PetWindow::new(lookup);

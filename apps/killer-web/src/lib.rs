@@ -45,6 +45,12 @@ pub mod ui2d;
 #[cfg(target_arch = "wasm32")]
 #[path = "../../killer/src/viewer.rs"]
 pub mod viewer;
+#[cfg(target_arch = "wasm32")]
+#[path = "../../killer/src/flags.rs"]
+pub mod flags;
+#[cfg(target_arch = "wasm32")]
+#[path = "../../killer/src/flag_list.rs"]
+pub mod flag_list;
 #[path = "../../killer/src/ui_status_resize.rs"]
 pub mod ui_status_resize;
 #[cfg(target_arch = "wasm32")]

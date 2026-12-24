@@ -3291,12 +3291,18 @@ impl GameUi {
 
     fn paint_labels(&self, list: &mut DrawList, labels: &[Label]) {
         let line_height = self.large.line_height as i32;
+        // The modern style cuts names off behind its windows.
+        let covers: Vec<_> = self.desktop.windows.iter().filter(|window| self.shortcut.modern.is_some() && window.visible).map(|window| window.rect).collect();
+        // It leaves the names out while the interface is hidden, and their flags go with them.
+        if self.shortcut.modern.is_none() || !self.keys.hidden {
+            crate::flags::paint(list, labels, &self.large, &covers);
+        }
         for label in labels {
             let first = list.quads.len();
             let x = label.screen[0].round() as i32;
             let y = label.screen[1].round() as i32;
             let name_y = y - ENGINE_NAME_RISE;
-            let crests = label.crests_width();
+            let crests = label.front_width();
             let name_w = label.modern_text_size.map_or_else(||self.large.measure(&label.name) as i32,|size|size[0][0].round() as i32);
             let width = name_w + crests;
             if let Some(mark) = label.mark {
@@ -3323,7 +3329,7 @@ impl GameUi {
                 for quad in &mut list.quads[first..] {quad.depth=label.depth;}
                 continue;
             }
-            let mut left = x - width / 2;
+            let mut left = x - width / 2 + label.flag_width();
             if let Some(ally) = &label.ally_crest {
                 let (w, h) = (LABEL_ALLY_CREST_WIDTH, LABEL_CREST_HEIGHT);
                 list.draw_texture(left, name_y, w, h, 0, LABEL_CREST_V, w, h, ally, 1.0);
@@ -7231,6 +7237,7 @@ pub(crate) mod tests {
             mark: None,
             relation_icons: Default::default(),
             broadcast_icon: None,
+            flag: None,
         };
         let list = ui.frame(&world, &[label], &[], None, &views);
         let back = with_texture(&list.quads, killer_ui::gauge::GAUGE_BACK[0]);
@@ -9783,6 +9790,7 @@ pub(crate) mod tests {
             mark: None,
             relation_icons: Default::default(),
             broadcast_icon: None,
+            flag: None,
         };
         let list = ui.frame(&World::default(), &[label], &[], None, &WorldViews::default());
         let text: Vec<&Quad> =
@@ -9819,8 +9827,46 @@ pub(crate) mod tests {
         assert!(!list.quads.iter().any(|q| q.texture == "L2Font-e.LargeFont-e" && q.y < 700.0));
     }
 
-    fn label_at(x: f32, y: f32) -> Label {
-        Label { object_id: 1, name: "!!".into(), title: "!".into(), store_sign: None, speech: None, modern_text_size: None, name_visible: true, name_color: [255; 3], title_color: [255; 3], screen: [x, y], depth: 0.5, clan_crest: None, ally_crest: None, mark: None, relation_icons: Default::default(), broadcast_icon: None }
+    #[test]
+    fn a_flag_stands_before_crests_and_name_and_all_flags_are_one_draw() {
+        let mut ui = game_ui((1558, 933));
+        let plain = Label { clan_crest: Some("crest.crest_5".into()), ..label_at(400.0, 300.0) };
+        let flagged = Label { flag: Some(17), mark: Some(crate::characters::TargetMark::Target), depth: 0.25, ..plain.clone() };
+        let paint = |ui: &GameUi, labels: &[Label]| ui.frame(&World::default(), labels, &[], None, &WorldViews::default());
+        let list = paint(&ui, &[flagged.clone(), plain.clone(), Label { flag: Some(2), ..label_at(600.0, 300.0) }]);
+        let flags = with_texture(&list.quads, crate::flags::SHEET);
+        assert_eq!(flags.len(), 2);
+        assert_eq!((flags[0].w, flags[0].h, flags[0].u, flags[0].v, flags[0].uw, flags[0].vh, flags[0].depth), (16.0, 12.0, 32.0, 24.0, 32.0, 24.0, 0.25));
+        let at = list.quads.iter().position(|q| q.texture == crate::flags::SHEET).unwrap();
+        assert_eq!(list.quads[at + 1].texture, crate::flags::SHEET);
+        let crests = with_texture(&list.quads, "crest.crest_5");
+        assert_eq!(crests[0].x, flags[0].x + crate::flags::WIDTH as f32);
+        assert_eq!(crests[1].x, crests[0].x - (crate::flags::WIDTH / 2) as f32, "flag, crest and name are centred together");
+        assert_eq!(crate::characters::label_rects(&flagged, &ui.large)[0].0 as f32, flags[0].x);
+        let marks = with_texture(&list.quads, "L2ui.NWindow.target");
+        assert!(marks[0].x + marks[0].w <= flags[0].x);
+        assert!(with_texture(&paint(&ui, &[Label { name_visible: false, ..flagged.clone() }]).quads, crate::flags::SHEET).is_empty());
+        ui.shortcut.modern = Some(Default::default());
+        let measured = Label { modern_text_size: Some([[41.0, 18.0], [0.0, 0.0]]), clan_crest: None, ..flagged };
+        for window in &mut ui.desktop.windows { window.visible = false; }
+        let list = paint(&ui, std::slice::from_ref(&measured));
+        let flag = with_texture(&list.quads, crate::flags::SHEET)[0];
+        assert_eq!((flag.x, flag.y), (400.0 - 29.0, 285.0 + 3.0));
+        let window = &mut ui.desktop.windows[0];
+        window.visible = true;
+        (window.rect.x, window.rect.y) = (386, 200);
+        (window.rect.w, window.rect.h) = (50, 100);
+        assert!(with_texture(&paint(&ui, std::slice::from_ref(&measured)).quads, crate::flags::SHEET).is_empty(), "a window hides the flag with the name");
+        ui.desktop.windows[0].rect.x = 387;
+        assert_eq!(with_texture(&paint(&ui, std::slice::from_ref(&measured)).quads, crate::flags::SHEET).len(), 1);
+        ui.keys.hidden = true;
+        assert!(with_texture(&paint(&ui, std::slice::from_ref(&measured)).quads, crate::flags::SHEET).is_empty(), "the modern style hides names with the interface");
+        ui.shortcut.modern = None;
+        assert_eq!(with_texture(&paint(&ui, &[measured]).quads, crate::flags::SHEET).len(), 1, "the classic one leaves them");
+    }
+
+    pub(crate) fn label_at(x: f32, y: f32) -> Label {
+        Label { object_id: 1, name: "!!".into(), title: "!".into(), store_sign: None, speech: None, modern_text_size: None, name_visible: true, name_color: [255; 3], title_color: [255; 3], screen: [x, y], depth: 0.5, clan_crest: None, ally_crest: None, mark: None, relation_icons: Default::default(), broadcast_icon: None, flag: None }
     }
 
     #[test]
