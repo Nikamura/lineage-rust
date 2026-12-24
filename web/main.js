@@ -74,6 +74,7 @@ const mode=new URLSearchParams(location.search).get('mode');
 // ?watch=Name shows somebody else's game instead of the login screen. The page around it (the website's /tv/) may change the channel.
 let watching=new URLSearchParams(location.search).get('watch') || '';
 const spectator=Boolean(watching);
+const VIEWER_LAYOUT='killer.viewer-layout';
 const FIRST_STAGES=spectator?WATCH_STAGES:LOBBY_STAGES;
 const feed=new URL(config.feed || '/live-api/tv/stream',location.href).href;
 const controls=document.querySelector('#controls');
@@ -142,6 +143,8 @@ function boot() {
     let preferences = '';
     let settings = '{}';
     let login = '';
+    let viewerLayout = '';
+    if (spectator) try { viewerLayout = localStorage.getItem(VIEWER_LAYOUT) || ''; } catch {}
     let frameLimit = 0;
     try { frameLimit = Number(localStorage.getItem('killer.frame-limit')) || 0; } catch {}
     if (!spectator) try { login = localStorage.getItem('killer.login') || ''; } catch {}
@@ -157,7 +160,7 @@ function boot() {
         safe.style.cssText='position:fixed;visibility:hidden;pointer-events:none;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)';
         document.body.append(safe);
     }
-    worker.postMessage({ type: 'start', ...viewSettings(), canvas: surface, mode, watch: watching, feed, crowd, varied, scale: devicePixelRatio, preferences, settings, login, chronicle, frameLimit, active: windowActive() }, [surface]);
+    worker.postMessage({ type: 'start', ...viewSettings(), canvas: surface, mode, watch: watching, feed, crowd, varied, scale: devicePixelRatio, preferences, settings, login, chronicle, frameLimit, viewerLayout, active: windowActive() }, [surface]);
     return true;
 }
 function start(files,trusted=false,streaming=false) {
@@ -285,6 +288,9 @@ worker.addEventListener('message', ({ data }) => {
         for (const [command,encoded] of data.commands) audio.command(command,encoded);
     } else if (spectator && ['preferences','settings','login'].includes(data.type)) {
         // The viewer's own game keeps its settings.
+    } else if (data.type === 'viewerLayout') {
+        // Where a viewer put the windows. The game they play has its own places in killer.settings.
+        try { localStorage.setItem(VIEWER_LAYOUT, data.text); } catch {}
     } else if (data.type === 'onAir' || data.type === 'offAir') {
         const text={offline:`${data.name} is offline. This picks up again when they return.`,full:'Every seat is taken. Trying again shortly.',lost:'Signal lost. Tuning in again…'}[data.reason];
         if (text) {hideLoading(false);showing();}
@@ -496,6 +502,8 @@ for (const kind of ['down','move','up','cancel','leave']) canvas.addEventListene
         if (ready) touchPointers.update(kind,event);
         return;
     }
+    // A finger that lifts leaves the picture as well. What it tapped stays named until the next tap.
+    if (spectator && kind==='leave' && event.pointerType==='touch') return;
     const [dx,dy]=pointerDelta.update(kind,event.offsetX,event.offsetY);
     if (ready) worker.postMessage({type:'pointer',values:[kind,event.offsetX,event.offsetY,dx,dy,event.buttons,event.button]});
 });

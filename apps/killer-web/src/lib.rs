@@ -40,6 +40,9 @@ pub mod input;
 #[cfg(target_arch = "wasm32")]
 #[path = "../../killer/src/ui2d.rs"]
 pub mod ui2d;
+#[cfg(target_arch = "wasm32")]
+#[path = "../../killer/src/viewer.rs"]
+pub mod viewer;
 #[path = "../../killer/src/ui_status_resize.rs"]
 pub mod ui_status_resize;
 #[cfg(target_arch = "wasm32")]

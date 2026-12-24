@@ -458,6 +458,7 @@ async function start(data) {
     if (mobileView) client.set_mobile_view(...mobileView);
     client.set_progress((name)=>stage('complete',name));
     client.set_frame_limit(data.frameLimit || 0);
+    client.restore_viewer_layout(data.viewerLayout || '');
     beginFrames(data.preferences);
     postMessage({type:'engineReady'});
     client.restore_preferences(data.preferences);
@@ -574,6 +575,7 @@ function beginFrames(initialPreferences) {
     let preferences = initialPreferences;
     let settingsRevision = client.settings_revision();
     let login = client.saved_login();
+    let layoutRevision = client.viewer_layout_revision();
     pacer.limit = client.frame_limit();
     let measuredAt=performance.now(),frames=0,cpu=0,worst=0;
     const frame = time => {
@@ -620,6 +622,8 @@ function beginFrames(initialPreferences) {
             if (revision !== settingsRevision) {settingsRevision=revision;postMessage({type:'settings',text:client.settings()});}
             const savedLogin = client.saved_login();
             if (savedLogin !== login) { login = savedLogin; postMessage({type:'login',text:savedLogin}); }
+            const layout = client.viewer_layout_revision();
+            if (layout !== layoutRevision) {layoutRevision=layout;postMessage({type:'viewerLayout',text:client.viewer_layout()});}
             const limit = client.frame_limit();
             if (limit !== pacer.limit) {pacer.limit=limit;postMessage({type:'frameLimit',value:limit});}
             requestAnimationFrame(frame);

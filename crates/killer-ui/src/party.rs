@@ -78,6 +78,8 @@ pub struct PartyView {
     pub columns: Option<Columns>,
     /// Something else stands where the members' buffs would be.
     pub no_buffs: bool,
+    /// The member under the mouse, or tapped last on a phone. Only their row says the name of the class.
+    pub hovered: Option<usize>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -142,16 +144,26 @@ pub const CLASS_GROUPS: [(i32, i32); 89] = [
     (118, 9),
 ];
 
-/// A narrower row has the name alone, without the class.
+/// A narrower row has no room for the name of the class beside the member's.
 const CLASS_WIDTH: i32 = 140;
 
+/// How a row tells the class of its member.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ClassLabel {
+    /// Icon and name, or nothing in a narrow row.
+    Always,
+    Icon,
+    /// Icon and name. In a narrow row the class stands in place of the member's name.
+    Hovered,
+}
+
 impl PartyMemberView {
-    fn class_name(&self, width: i32) -> Option<&'static str> {
-        known_class_name(self.class_id).filter(|_| width >= CLASS_WIDTH)
+    fn class_name(&self, width: i32, label: ClassLabel) -> Option<&'static str> {
+        known_class_name(self.class_id).filter(|_| label != ClassLabel::Always || width >= CLASS_WIDTH)
     }
 
-    fn leader_x(&self, width: i32, font: &BitmapFont) -> i32 {
-        if self.class_name(width).is_some() {
+    fn leader_x(&self, width: i32, label: ClassLabel, font: &BitmapFont) -> i32 {
+        if self.class_name(width, label).is_some() {
             LEADER_ICON_RECT.x
         } else {
             leader_icon_x(width, font.measure(&ellipsize(&self.name, width, font)) as i32)
@@ -164,7 +176,7 @@ impl PartyView {
         let w = self.size(width).0;
         let Some(index) = self.members.iter().position(|member| member.leader && !member.name.is_empty()) else { return false };
         let Some(cell) = self.cell(index.min(MAX_MEMBERS - 1), w) else { return false };
-        let lx = cell.x + self.members[index].leader_x(cell.w, font);
+        let lx = cell.x + self.members[index].leader_x(cell.w, ClassLabel::Icon, font);
         let Rect { y: ly, w: lw, h: lh, .. } = LEADER_ICON_RECT;
         Rect::new(lx, cell.y + ly, lw, lh).contains(x, y)
     }
@@ -199,7 +211,8 @@ pub fn paint_party(list: &mut DrawList, x: i32, y: i32, width: i32, view: &Party
     }
     for (index, member) in view.members.iter().enumerate().take(MAX_MEMBERS) {
         let Some(cell) = view.cell(index, w) else { continue };
-        paint_member(list, x + cell.x, y + cell.y, cell.w, member, show_buffs, font, alpha);
+        let label = if view.hovered == Some(index) { ClassLabel::Hovered } else { ClassLabel::Icon };
+        paint_member(list, x + cell.x, y + cell.y, cell.w, member, label, show_buffs, font, alpha);
     }
 }
 
@@ -210,6 +223,7 @@ pub(crate) fn paint_member(
     y: i32,
     w: i32,
     member: &PartyMemberView,
+    label: ClassLabel,
     show_buffs: bool,
     font: &BitmapFont,
     alpha: f32,
@@ -231,25 +245,36 @@ pub(crate) fn paint_member(
     );
     if member.leader && !member.name.is_empty() {
         let Rect { y: ly, w: lw, h: lh, .. } = LEADER_ICON_RECT;
-        let lx = member.leader_x(w, font);
+        let lx = member.leader_x(w, label, font);
         list.draw_texture(x + lx, y + ly, lw, lh, 0, 0, lw, lh, LEADER_ICON, 1.0);
     }
     if member.name.is_empty() {
         return;
     }
-    if let Some(class) = member.class_name(w)
+    if let Some(class) = member.class_name(w, label)
         && let Some(icon) = crate::class_icon::texture(member.class_id)
     {
-        // Reserve the icon and full class label before fitting the player name.
         let left = if member.leader { LEADER_ICON_RECT.x + LEADER_ICON_RECT.w + 2 } else { BAR_X };
         let right = BAR_X + w - BAR_RIGHT_INSET;
-        let class_x = right - font.measure(class) as i32;
         let size = CLASS_ICON_SIZE;
-        let icon_x = class_x - size - 2;
-        let name = ellipsize(&member.name, icon_x - left - 4, font);
-        list.draw_text(x + left, y + NAME_Y, TEXT, &name, font);
+        let class_width = font.measure(class) as i32;
+        // In the party the icon keeps its place when the name of the class comes and goes.
+        let (icon_x, class_x) = match label {
+            ClassLabel::Always => (right - class_width - 2 - size, right - class_width),
+            ClassLabel::Icon | ClassLabel::Hovered => (right - size, right - size - 2 - class_width),
+        };
+        if label == ClassLabel::Hovered && w < CLASS_WIDTH {
+            let class = ellipsize(class, icon_x - left - 4, font);
+            list.draw_text(x + left, y + NAME_Y, BUTTON_TEXT, &class, font);
+        } else {
+            let end = if label == ClassLabel::Hovered { class_x } else { icon_x };
+            let name = ellipsize(&member.name, end - left - 4, font);
+            list.draw_text(x + left, y + NAME_Y, TEXT, &name, font);
+            if label != ClassLabel::Icon {
+                list.draw_text(x + class_x, y + NAME_Y, BUTTON_TEXT, class, font);
+            }
+        }
         list.draw_texture(x + icon_x, y + NAME_Y, size, size, 0, 0, size, size, icon, 1.0);
-        list.draw_text(x + class_x, y + NAME_Y, BUTTON_TEXT, class, font);
     } else {
         let name = ellipsize(&member.name, w, font);
         list.draw_text(x + w / 2 - font.measure(&name) as i32 / 2, y + NAME_Y, TEXT, &name, font);
@@ -341,6 +366,7 @@ mod tests {
             loot_rule: 0,
             columns: None,
             no_buffs: false,
+            hovered: None,
         }
     }
 
@@ -387,37 +413,61 @@ mod tests {
     }
 
     #[test]
-    fn class_and_leader_fit_beside_long_names_without_moving_the_bars() {
+    fn a_row_shows_the_icon_of_the_class_and_its_name_only_under_the_mouse() {
         let font = font();
         let mut view = party(2);
-        view.members[0].name = "LongPlayerName".into();
+        view.members[0].name = "LongPlayerNameOfTheLeader".into();
         view.members[0].class_id = 28;
         view.members[1].class_id = 17;
         view.show_buffs = true;
         for width in [PARTY_WIDTH, PARTY_MAX_WIDTH] {
+            let paint = |view: &PartyView| {
+                let mut list = DrawList::default();
+                list.capture_text = true;
+                paint_party(&mut list, 0, 0, width, view, &font, 1.0);
+                list
+            };
+            view.hovered = None;
+            let plain = paint(&view);
+            assert_eq!(plain.text_runs.len(), 2, "names alone");
+            view.hovered = Some(0);
+            let hovered = paint(&view);
+            let texts: Vec<&str> = hovered.text_runs.iter().map(|run| run.text.as_str()).collect();
+            assert_eq!((texts.len(), texts[1], texts[2]), (3, "Elemental Summoner", "M1"));
+            assert!(plain.text_runs[0].rect[2] > hovered.text_runs[0].rect[2] || width == PARTY_MAX_WIDTH, "the name gets the room of the class");
+            let right = (BAR_X + width - BAR_RIGHT_INSET) as f32;
+            for list in [&plain, &hovered] {
+                for (row, group) in [6, 5].into_iter().enumerate() {
+                    let icons = with_texture(&list.quads, crate::class_icon::ICON_TEXTURES[group]);
+                    assert_eq!(icons.len(), 1);
+                    assert_eq!((icons[0].x + icons[0].w, icons[0].y, icons[0].w), (right, (row as i32 * CELL_STEP + NAME_Y) as f32, 11.0));
+                }
+            }
+            let icon = with_texture(&plain.quads, crate::class_icon::ICON_TEXTURES[6])[0];
+            assert!(plain.text_runs[0].rect[0] + plain.text_runs[0].rect[2] + 4.0 <= icon.x);
+            let [name, class] = [&hovered.text_runs[0].rect, &hovered.text_runs[1].rect];
+            assert!(name[0] + name[2] + 4.0 <= class[0] && class[0] + class[2] + 2.0 == icon.x);
+            let leader = with_texture(&plain.quads, LEADER_ICON)[0];
+            assert!(leader.x + leader.w <= name[0]);
+            assert!(view.leader_icon_at(leader.x as i32, leader.y as i32, width, &font));
+            assert!(!view.leader_icon_at(name[0] as i32, NAME_Y, width, &font));
+            assert_eq!(with_texture(&plain.quads, CP_BAR)[0].y, CP_BAR_Y as f32);
+            assert_eq!(with_texture(&plain.quads, "Icon.skill1204")[0].x, (width + 1) as f32);
+        }
+    }
+
+    #[test]
+    fn in_a_narrow_row_the_class_takes_the_place_of_the_name() {
+        let mut view = party(8);
+        view.members[2].class_id = 17;
+        view.columns = Some(Columns { rows: 4, width: 100 });
+        for (hovered, text) in [(None, "M2"), (Some(2), "Prophet")] {
+            view.hovered = hovered;
             let mut list = DrawList::default();
             list.capture_text = true;
-            paint_party(&mut list, 0, 0, width, &view, &font, 1.0);
-            let runs = &list.text_runs;
-            assert_eq!(runs.len(), 4);
-            assert_eq!(runs[0].text.ends_with(".."), width == PARTY_WIDTH);
-            assert_eq!(runs[1].text, "Elemental Summoner");
-            assert_eq!(runs[3].text, "Prophet");
-            for (row, group) in runs.chunks_exact(2).zip([6, 5]) {
-                let icons = with_texture(&list.quads, crate::class_icon::ICON_TEXTURES[group]);
-                assert_eq!(icons.len(), 1);
-                let icon = icons[0];
-                assert_eq!((icon.y, icon.w, icon.h), (row[1].rect[1], 11.0, 11.0));
-                assert!(row[0].rect[0] + row[0].rect[2] + 4.0 <= icon.x);
-                assert_eq!(icon.x + icon.w + 2.0, row[1].rect[0]);
-                assert_eq!(row[1].rect[0] + row[1].rect[2], (BAR_X + width - BAR_RIGHT_INSET) as f32);
-            }
-            let leader = with_texture(&list.quads, LEADER_ICON)[0];
-            assert!(leader.x + leader.w <= runs[0].rect[0]);
-            assert!(view.leader_icon_at(leader.x as i32, leader.y as i32, width, &font));
-            assert!(!view.leader_icon_at(runs[0].rect[0] as i32, NAME_Y, width, &font));
-            assert_eq!(with_texture(&list.quads, CP_BAR)[0].y, CP_BAR_Y as f32);
-            assert_eq!(with_texture(&list.quads, "Icon.skill1204")[0].x, (width + 1) as f32);
+            paint_party(&mut list, 0, 0, PARTY_WIDTH, &view, &font(), 1.0);
+            assert_eq!((list.text_runs.len(), list.text_runs[2].text.as_str()), (8, text));
+            assert_eq!(with_texture(&list.quads, crate::class_icon::ICON_TEXTURES[5]).len(), 1);
         }
     }
 

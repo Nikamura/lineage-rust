@@ -219,7 +219,7 @@ test('the time for a refused file starts with the first refusal and stops once t
 test('a map that can never be shown leads back to the login screen with the reason',()=>{
     const {state,messages,run}=worker();
     run(`
-        client.frame=()=>{};client.settings_revision=()=>0;client.game_cursor_request=()=>'0';client.crest_request=()=>undefined;client.audio_commands=()=>[];
+        client.frame=()=>{};client.settings_revision=()=>0;client.viewer_layout_revision=()=>0;client.game_cursor_request=()=>'0';client.crest_request=()=>undefined;client.audio_commands=()=>[];
         client.preferences=()=>'';client.saved_login=()=>'';client.frame_limit=()=>0;client.lobby_actions=()=>'[]';
         client.map_failure=()=>{const reason=state.reason;state.reason=undefined;return reason;};
         beginFrames('');state.nextFrame(1000);
@@ -260,7 +260,7 @@ test('lobby frames keep rendering during background preparation without reenteri
     const {state,run}=worker();
     run(`
         client.frame=()=>{state.frames=(state.frames||0)+1;state.inFrame=false;};
-        client.settings_revision=()=>0;
+        client.settings_revision=()=>0;client.viewer_layout_revision=()=>0;
         client.game_cursor_request=()=>'0';
         client.crest_request=()=>undefined;client.audio_commands=()=>[];
         client.preferences=()=>'';
@@ -283,7 +283,7 @@ test('a chosen frame limit is kept and leaves out frames of the screen',()=>{
         state.frames=0;
         state.limit=0;
         client.frame=()=>{state.frames++;};
-        client.settings_revision=()=>0;
+        client.settings_revision=()=>0;client.viewer_layout_revision=()=>0;
         client.game_cursor_request=()=>'0';
         client.crest_request=()=>undefined;client.audio_commands=()=>[];
         client.preferences=()=>'';
@@ -692,4 +692,28 @@ test('a chosen crest file reaches the client with the kind that was asked for',(
         handle({type:'crestFile',kind:'insignia',bytes:new Uint8Array(12)});
     `);
     assert.deepEqual(Array.from(state.crest),['insignia',12]);
+});
+
+test('where a viewer put the windows leaves the worker apart from the settings of the game they play',()=>{
+    const {messages,state,run}=worker();
+    run(`
+        client.frame=()=>{};client.settings_revision=()=>0;client.game_cursor_request=()=>'0';client.crest_request=()=>undefined;client.audio_commands=()=>[];
+        client.preferences=()=>'';client.saved_login=()=>'';client.frame_limit=()=>0;client.stats=()=>'{}';client.lobby_stage=()=>'';client.lobby_command=()=>'';client.take_command=()=>'';
+        state.revision=0;client.viewer_layout_revision=()=>state.revision;client.viewer_layout=()=>'small place 12 left 5 top 7';
+        beginFrames('');
+    `);
+    const step=time=>{const frame=state.nextFrame;state.nextFrame=undefined;frame(time);};
+    step(0);step(20);
+    assert.equal(messages.filter(message=>message.type==='viewerLayout').length,0);
+    state.revision=1;
+    step(40);step(60);
+    assert.deepEqual(messages.filter(message=>message.type==='viewerLayout').map(message=>message.text),['small place 12 left 5 top 7']);
+    assert.equal(messages.filter(message=>message.type==='settings').length,0);
+});
+
+test('the page keeps a viewer\'s windows under a key of its own and stores no settings while it watches',()=>{
+    const page=readFileSync(new URL('./main.js',import.meta.url),'utf8');
+    assert.match(page,/VIEWER_LAYOUT='killer\.viewer-layout'/);
+    assert.match(page,/spectator && \['preferences','settings','login'\]\.includes\(data\.type\)/);
+    assert.match(page,/if \(spectator\) try \{ viewerLayout = localStorage\.getItem\(VIEWER_LAYOUT\)/);
 });

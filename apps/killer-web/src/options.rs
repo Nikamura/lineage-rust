@@ -260,7 +260,7 @@ impl Runtime {
     }
 
     pub fn save_windows_info(&mut self) {
-        if self.layout.is_some() {return;}
+        if self.layout.is_some() || self.spectating {return;}
         // The game goes on while the file arrives. Without it nothing is saved: its other sections would be lost.
         let Ok(read)=self.client.attempt(|client|client.read_system_text("WindowsInfo.ini")) else {
             killer_platform::deferred_io::dispatch();

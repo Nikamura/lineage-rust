@@ -330,6 +330,8 @@ pub struct ShortcutView {
     pub can_expand: bool,
     pub extra_rows: usize,
     pub row_pages: [i32; MAX_EXTRA_ROWS],
+    /// Somebody only watches: of the buttons only those that turn the pages.
+    pub read_only: bool,
 }
 
 impl ShortcutView {
@@ -356,6 +358,7 @@ impl ShortcutView {
             can_expand: false,
             extra_rows: 0,
             row_pages: [1, 2],
+            read_only: false,
         }
     }
 
@@ -377,7 +380,7 @@ impl ShortcutView {
     }
 
     pub fn expand_button(&self) -> Option<Rect> {
-        if !self.can_expand || self.modern.is_some() || self.pad_mode {
+        if self.read_only || !self.can_expand || self.modern.is_some() || self.pad_mode {
             return None;
         }
         let (x, y) = if self.vertical { EXPAND_BUTTON_V } else { EXPAND_BUTTON_H };
@@ -902,8 +905,8 @@ impl ShortcutView {
                 if self.layout_updated { (SHORTCUT_NEXT, SHORTCUT_PREV) } else { (SHORTCUT_NEXTV, SHORTCUT_PREVV) };
             button(list, frame_x + next.x, frame_y + next.y, PAGE_BUTTON_SIZE, next_texture);
             button(list, frame_x + prev.x, frame_y + prev.y, PAGE_BUTTON_SIZE, prev_texture);
-            small_button(list, frame_x, frame_y, self.rotate_button(), SHORTCUT_ROTATE);
-            if self.joypad_visible { small_button(list, frame_x, frame_y, self.joypad_button(), SHORTCUT_JOYPAD); }
+            if !self.read_only { small_button(list, frame_x, frame_y, self.rotate_button(), SHORTCUT_ROTATE); }
+            if self.joypad_visible && !self.read_only { small_button(list, frame_x, frame_y, self.joypad_button(), SHORTCUT_JOYPAD); }
             self.paint_page(list, x, y, self.page, 22, 16, 17, 21, font);
             for (i, slot) in slot_offsets().into_iter().enumerate() {
                 self.paint_slot(list, x + SLOT_CROSS, y + slot, self.page as usize * SLOTS + i, font, true);
@@ -936,8 +939,8 @@ impl ShortcutView {
             let (next, prev) = (self.next_button(), self.prev_button());
             button(list, frame_x + next.x, frame_y + next.y, PAGE_BUTTON_SIZE, SHORTCUT_NEXTV);
             button(list, frame_x + prev.x, frame_y + prev.y, PAGE_BUTTON_SIZE, SHORTCUT_PREVV);
-            small_button(list, frame_x, frame_y, self.rotate_button(), SHORTCUT_ROTATE);
-            if self.joypad_visible { small_button(list, frame_x, frame_y, self.joypad_button(), SHORTCUT_JOYPAD); }
+            if !self.read_only { small_button(list, frame_x, frame_y, self.rotate_button(), SHORTCUT_ROTATE); }
+            if self.joypad_visible && !self.read_only { small_button(list, frame_x, frame_y, self.joypad_button(), SHORTCUT_JOYPAD); }
             self.paint_page(list, x, y, self.page, 19, 18, 14, 18, font);
             for (i, slot) in slot_offsets().into_iter().enumerate() {
                 self.paint_slot(list, x + slot, y + SLOT_CROSS, self.page as usize * SLOTS + i, font, true);

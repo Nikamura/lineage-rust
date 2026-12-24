@@ -92,6 +92,22 @@ pub fn paint_menu(list: &mut DrawList, x: i32, y: i32, pressed: Option<MenuButto
     }
 }
 
+/// The bag of the menu bar alone, for somebody who watches a game: the other buttons are of no use to them.
+pub const BAG_SIZE: (i32, i32) = (58, MENU_SIZE.1);
+pub const BAG_RECT: Rect = Rect::new(18, BUTTON_Y, BUTTON_SIZE, BUTTON_SIZE);
+
+pub fn paint_bag(list: &mut DrawList, x: i32, y: i32, open: bool, font: &BitmapFont, alpha: f32) {
+    let (w, h) = BAG_SIZE;
+    FrameCtrl::new(FrameMode::VerticalGrip).paint(list, x, y, w, h, font, alpha);
+    list.draw_texture(x + BODY_X, y, BODY_END_WIDTH, h, 0, 0, BODY_UW, h, MENU_BACK1, alpha);
+    list.draw_texture(x + BODY_X + BODY_END_WIDTH, y, w - BODY_MID_INSET, h, 0, 0, BODY_UW, h, MENU_BACK2, alpha);
+    list.draw_texture(x + w - BODY_END_WIDTH, y, BODY_END_WIDTH, h, 0, 0, BODY_UW, h, MENU_BACK3, alpha);
+    let texture = BUTTON_TEXTURES[MenuButton::Inventory.index()];
+    let state = if open { format!("{texture}{BUTTON_DOWN_SUFFIX}") } else { texture.to_string() };
+    let Rect { x: bx, y: by, w: bw, h: bh } = BAG_RECT;
+    list.draw_texture(x + bx, y + by, bw, bh, 0, 0, bw, bh, &state, 1.0);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
