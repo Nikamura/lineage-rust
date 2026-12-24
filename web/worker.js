@@ -110,11 +110,11 @@ const failure = error => {
 let watching;
 let started=false;
 let channel;   // The last one asked for, which may change while the engine is still starting.
-async function watch(name,url) {
+async function watch(name,url,calm) {
     watching?.abort.abort();
     const mine=watching={abort:new AbortController(),url,name};
     if (!name) return;
-    const current=()=>watching===mine && !failed;
+    const current=()=>watching===mine && !failed,since=performance.now();
     while (current()) {
         let reason='lost';
         try {
@@ -124,7 +124,7 @@ async function watch(name,url) {
                 await settled();
                 if (!current()) return;
                 cancelPreparation();
-                client.spectate();
+                client.spectate(performance.now()-since,Boolean(calm));
                 postMessage({type:'onAir',name});
                 const reader=feed.body.getReader();
                 mine.retune=()=>reader.cancel().catch(()=>{});
@@ -645,7 +645,7 @@ onmessage = ({ data }) => idle(()=>handle(data));
 
 function handle(data) {
     if (failed) return;
-    if (data.type === 'watch') {channel={name:data.name,url:data.feed};if (started) void watch(channel.name,channel.url);return;}
+    if (data.type === 'watch') {channel={name:data.name,url:data.feed};if (started) void watch(channel.name,channel.url,data.calm);return;}
     if (data.type === 'start') { channel={name:data.watch,url:data.feed};pacer.active=data.active!==false;start(data).catch(failure); return; }
     if (data.type === 'files') {deliverFiles(data);return;}
     if (data.type === 'active') {pacer.active=data.value;return;}

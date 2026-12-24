@@ -1910,6 +1910,25 @@ impl KeyWindows {
         }
     }
 
+    /// Forgets what isn't read from the world in every frame, for a viewer who goes on to the next character.
+    pub fn next_character(&mut self) {
+        self.inventory.items.clear();
+        self.inventory.selected = None;
+        self.inventory_seen = None;
+        self.item_order.clear();
+        self.character_name.clear();
+        self.removed_items.clear();
+        self.skills_seen = None;
+        self.cooldowns.clear();
+        self.cooldown_seen.clear();
+        self.quest_dirty = true;
+        self.macro_run = None;
+        self.pending.clear();
+        self.dialogs.clear();
+        self.script_clicks.clear();
+        self.tooltip = None;
+    }
+
     /// Slot `0x3d4` do console (`0x100748d0`): com `reuse_delay / 1000 > 0` (truncado) o
     /// engine manda `(skill_id, level, segundos, 0)` e os atalhos de skill com o mesmo id e
     /// nível começam a contagem de recarga do zero.

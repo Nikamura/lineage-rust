@@ -456,6 +456,17 @@ test('a spectator feeds the client, answers nothing and tunes in again when the 
     assert.equal(state.spectated,2);
 });
 
+test('the engine learns how long the next feed took and who wants no camera flights',async()=>{
+    const {state,run}=worker();
+    run(station+`state.told=[];client.spectate=(waited,calm)=>{state.told.push([waited,calm]);};
+        var performance={now:()=>state.clock ?? 0};const asks=fetch;fetch=async url=>{const answer=await asks(url);state.clock=(state.clock ?? 0)+700;return answer;};
+        void watch("Tilda","/feed",true);`);
+    await turn();
+    run('void watch("Vexis","/feed");');
+    await turn();
+    assert.equal(JSON.stringify(state.told),'[[700,true],[700,false]]');
+});
+
 test('changing the channel drops what the old one still sends',async()=>{
     const {state,run}=worker();
     run(station+'void watch("Tilda","/feed");');
