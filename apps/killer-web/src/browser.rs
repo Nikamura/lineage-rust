@@ -85,8 +85,7 @@ pub struct WebClient {
     recast: bool,
     /// Set by `spectate`: when the viewer asked for this feed, and whether they want no camera flights.
     tuned: (killer_platform::time::Instant,std::time::Duration,bool),
-    /// The next picture, while its people arrive. The last one goes on until everybody can be exchanged in one frame.
-    arriving: Option<Arriving>,
+    arriving: crate::flight::Waiting<killer_world::session::SessionEvent>,
     loading_art: bool,
     progress: Option<js_sys::Function>,
     pending_events: Vec<killer_world::session::SessionEvent>,
@@ -113,12 +112,6 @@ pub struct WebClient {
     validate: crate::pace::ValidatePacer,
     previous_time: Option<f32>,
     demo_crowd: (usize,bool),
-}
-
-struct Arriving {
-    events: Vec<killer_world::session::SessionEvent>,
-    began: killer_platform::time::Instant,
-    last: killer_platform::time::Instant,
 }
 
 static GPU_LOST: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
@@ -259,7 +252,7 @@ impl WebClient {
 
     pub fn disconnect(&mut self) {
         let loading = self.pending_world.take().is_some();
-        self.arriving=None;
+        self.arriving.leave();
         self.loading_world=None;
         self.loading_art=false;
         self.pending_events.clear();
@@ -301,7 +294,7 @@ impl WebClient {
         self.loading_world=None;
         self.pending_events.clear();
         self.entry_events.clear();
-        self.arriving=None;
+        self.arriving.leave();
         self.recast=self.runtime.is_some();
         if let Some(runtime)=&mut self.runtime {runtime.online=false;runtime.audio.stop();}
         self.click.cancel();
@@ -391,7 +384,7 @@ impl WebClient {
     /// Expects the feed of somebody else's game, which arrives through `game_receive`. The viewer asked for it `waited`
     /// milliseconds ago. `calm`: the camera doesn't fly to somebody near.
     pub fn spectate(&mut self,waited: f64,calm: bool) {
-        self.arriving=None;
+        self.arriving.leave();
         self.tuned=(killer_platform::time::Instant::now(),std::time::Duration::from_secs_f64(waited.clamp(0.0,60_000.0)/1000.0),calm);
         self.network.spectate();
         self.entry_events.clear();
@@ -401,6 +394,12 @@ impl WebClient {
         self.validate=Default::default();
         self.recast=self.runtime.is_some();
     }
+
+    /// The feed ended, or another one is wanted. Until that one begins the picture stays as it is.
+    pub fn leave_feed(&mut self) {self.arriving.leave();}
+
+    /// Once after the people of a feed took the place of those before, for which `game_receive` said nothing.
+    pub fn exchanged(&mut self) -> bool {self.arriving.exchanged()}
 
     pub fn show_interface(&mut self,show: bool) {
         self.show_interface=show;
@@ -436,12 +435,11 @@ impl WebClient {
 
     /// Exchanges the people in the picture for those of the next feed, once they are all there, and sends the camera over.
     fn exchange(&mut self) -> Result<(),JsValue> {
-        let now=killer_platform::time::Instant::now();
-        let Some(arriving)=self.arriving.take_if(|next|crate::flight::arrived(next.began,next.last,now)) else {return Ok(());};
+        let Some(arriving)=self.arriving.take(killer_platform::time::Instant::now()) else {return Ok(());};
         let Some(runtime)=&mut self.runtime else {return Ok(());};
         let mut before=runtime.empty_stage().map_err(error)?;
         self.recast=false;
-        self.network.events.splice(0..0,arriving.events);
+        self.network.events.splice(0..0,arriving);
         self.apply_network_events(serde_json::json!({}))?;
         if let Some(runtime)=&mut self.runtime {
             runtime.world.go_on_from(&mut before);
@@ -451,9 +449,8 @@ impl WebClient {
     }
 
     fn apply_network_events(&mut self, mut result: serde_json::Value) -> Result<String,JsValue> {
-        if let Some(arriving)=&mut self.arriving {
-            arriving.events.append(&mut self.network.events);
-            arriving.last=killer_platform::time::Instant::now();
+        if self.arriving.add(&mut self.network.events,killer_platform::time::Instant::now()) {
+            result["entered"]=serde_json::json!(false);
             return Ok(result.to_string());
         }
         let mut events = std::mem::take(&mut self.network.events).into_iter();
@@ -504,8 +501,8 @@ impl WebClient {
                 let (since,waited,calm)=self.tuned;
                 if self.network.spectating && !calm && waited+since.elapsed()<crate::flight::SLOW
                     && runtime.can_fly_to(Vec3::new(info.x as f32,info.y as f32,info.z as f32),&self.renderer) {
-                    let now=killer_platform::time::Instant::now();
-                    self.arriving=Some(Arriving {events:std::iter::once(event).chain(events).collect(),began:now,last:now});
+                    self.arriving.begin(std::iter::once(event).chain(events).collect(),killer_platform::time::Instant::now());
+                    result["entered"]=serde_json::json!(false);
                     break;
                 }
                 runtime.recast(&mut self.renderer).map_err(error)?;
@@ -713,7 +710,7 @@ impl WebClient {
         Ok(Self { renderer, adapter, surface, config, depth, environment: Environment::default(),timeenv:None,
             free_camera: FreeCamera { position: Vec3::new(81000.0,146000.0,-2200.0), yaw: direction.y.atan2(direction.x), pitch: direction.z.asin() },
             movement: Movement::default(),
-            touch_input: Default::default(), runtime: None, lobby:None, lobby_ui, boot_lobby:crate::lobby::Lobby::new(Default::default()), lobby_ui_enabled:true, paste_refused:false, lobby_shift:false, lobby_actions:Vec::new(), table_cache:Default::default(), audio_enabled:false, parked_audio:None, entry_events:Default::default(), loading_stats:String::new(), background_loading:false, pending_world:None,loading_world:None,world_refused:false,tile_worker:false, recast:false, tuned:(killer_platform::time::Instant::now(),Default::default(),false), arriving:None, loading_art:false, progress:None, pending_events:Vec::new(), render_ms:0.0,hud_ms:0.0,render_frames:0,scale: scale.max(0.1), click: Default::default(), ui_drag: false, right_pressed_at: None,
+            touch_input: Default::default(), runtime: None, lobby:None, lobby_ui, boot_lobby:crate::lobby::Lobby::new(Default::default()), lobby_ui_enabled:true, paste_refused:false, lobby_shift:false, lobby_actions:Vec::new(), table_cache:Default::default(), audio_enabled:false, parked_audio:None, entry_events:Default::default(), loading_stats:String::new(), background_loading:false, pending_world:None,loading_world:None,world_refused:false,tile_worker:false, recast:false, tuned:(killer_platform::time::Instant::now(),Default::default(),false), arriving:Default::default(), loading_art:false, progress:None, pending_events:Vec::new(), render_ms:0.0,hud_ms:0.0,render_frames:0,scale: scale.max(0.1), click: Default::default(), ui_drag: false, right_pressed_at: None,
             show_interface:false,direct:false,viewer:Default::default(),network: Default::default(),returning:None,login:None,unjudged:0,in_use:0,
             validate: Default::default(),
             camera: Camera { eye: Vec3::new(81000.0,146000.0,-2200.0), target: Vec3::new(83400.0,148000.0,-3400.0),

@@ -110,8 +110,11 @@ const failure = error => {
 let watching;
 let started=false;
 let channel;   // The last one asked for, which may change while the engine is still starting.
+// Whoever is only on their way into the picture stays out of it: the old one stands until the next feed.
+const leaveFeed=()=>idle(()=>client?.leave_feed?.());
 async function watch(name,url,calm) {
     watching?.abort.abort();
+    leaveFeed();
     const mine=watching={abort:new AbortController(),url,name};
     if (!name) return;
     const current=()=>watching===mine && !failed,since=performance.now();
@@ -143,6 +146,7 @@ async function watch(name,url,calm) {
             if (panicReason || error instanceof WebAssembly.RuntimeError) {failure(error);return;}
             console.warn('Feed:',error.message || error);
         }
+        leaveFeed();
         postMessage({type:'offAir',name,reason});
         await new Promise(resolve=>setTimeout(resolve,5000));
     }
@@ -586,6 +590,7 @@ function beginFrames(initialPreferences) {
         try {
             const frameStarted=performance.now();
             client.frame(time / 1000);
+            if (client.exchanged?.() && watching?.name) postMessage({type:'entered',name:watching.name});
             tiles?.poll();
             if (mobileView) {
                 const rects=client.keyboard_targets();

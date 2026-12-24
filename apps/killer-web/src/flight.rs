@@ -18,8 +18,51 @@ const PIECES: usize = 16;
 const ROOM: f32 = 20.0;
 const TIGHT: f32 = 0.1;
 
-pub fn arrived(began: Instant, last: Instant, now: Instant) -> bool {
+fn arrived(began: Instant, last: Instant, now: Instant) -> bool {
     now.duration_since(last) >= QUIET || now.duration_since(began) >= PATIENCE
+}
+
+/// The next picture, while its people arrive. The last one goes on until everybody can be exchanged in one frame.
+pub struct Waiting<E> {
+    next: Option<(Vec<E>, Instant, Instant)>,
+    exchanged: bool,
+}
+
+impl<E> Default for Waiting<E> {
+    fn default() -> Self {
+        Self { next: None, exchanged: false }
+    }
+}
+
+impl<E> Waiting<E> {
+    pub fn begin(&mut self, events: Vec<E>, now: Instant) {
+        *self = Self { next: Some((events, now, now)), exchanged: false };
+    }
+
+    /// Whether these wait too, because their feed isn't in the picture yet.
+    pub fn add(&mut self, events: &mut Vec<E>, now: Instant) -> bool {
+        let Some((waiting, _, last)) = &mut self.next else { return false };
+        waiting.append(events);
+        *last = now;
+        true
+    }
+
+    /// The feed is over or not wanted any more, so nobody of it may appear.
+    pub fn leave(&mut self) {
+        *self = Self::default();
+    }
+
+    /// Everything that waited, once everybody is there.
+    pub fn take(&mut self, now: Instant) -> Option<Vec<E>> {
+        let (events, ..) = self.next.take_if(|(_, began, last)| arrived(*began, *last, now))?;
+        self.exchanged = true;
+        Some(events)
+    }
+
+    /// Once after the exchange.
+    pub fn exchanged(&mut self) -> bool {
+        std::mem::take(&mut self.exchanged)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -181,6 +224,23 @@ mod tests {
         assert!(near_side(&from, Vec3::new(3000.0, 0.0, 0.0)).abs() > 3.1);
         assert!((near_side(&from, Vec3::new(0.0, 3000.0, 0.0)) + PI / 2.0).abs() < 0.01);
         assert!(near_side(&from, Vec3::new(300.0, 80.0, 0.0)).abs() > 3.1, "beside each other it keeps looking the same way");
+    }
+
+    #[test]
+    fn nobody_appears_from_a_feed_that_was_left_and_the_page_hears_of_an_exchange_only() {
+        let began = Instant::now();
+        let at = |ms| began + Duration::from_millis(ms);
+        let mut waiting = Waiting::default();
+        assert!(!waiting.add(&mut vec!["live"], began));
+        waiting.begin(vec!["B"], began);
+        assert!(waiting.add(&mut vec!["beside B"], at(50)));
+        assert!(waiting.take(at(100)).is_none() && !waiting.exchanged(), "the old picture still stands");
+        waiting.leave();
+        assert!(waiting.take(at(5000)).is_none() && !waiting.exchanged());
+        waiting.begin(vec!["C"], at(5000));
+        waiting.add(&mut vec!["beside C"], at(5050));
+        assert_eq!(waiting.take(at(5150)), Some(vec!["C", "beside C"]));
+        assert!(waiting.exchanged() && !waiting.exchanged());
     }
 
     #[test]

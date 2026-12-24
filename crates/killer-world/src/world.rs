@@ -1142,6 +1142,8 @@ pub struct World {
     pub still: bool,
     /// `me` is somebody else's character: it follows the server like any other pawn, instead of leading it.
     pub spectating: bool,
+    /// A packet has said whether `me` sits, stands or plays dead, which a UserInfo doesn't.
+    pub posture_told: bool,
     pub teleport_announce: bool,
     pub rotation_rates: killer_assets::pawn_rotation::RotationRates,
     pub enter_events: std::collections::HashMap<u32, l2_dat::entereventgrp::EnterEvent>,
@@ -1246,6 +1248,7 @@ impl World {
                         let mut fresh = fresh;
                         fresh.anim.push(Trigger::Spawn);
                         self.me = Some(fresh);
+                        self.posture_told = false;
                     }
                 }
                 if let Some(me) = self.me.as_mut() {
@@ -1355,6 +1358,12 @@ impl World {
             self.duel.clear();
         }
         self.track_walk_ahead(event);
+        self.posture_told |= match event {
+            WorldEvent::MoveToLocation(m) => self.is_me(m.object_id),
+            WorldEvent::ChangeWaitType(c) => self.is_me(c.object_id),
+            WorldEvent::ChairSit(c) => self.is_me(c.object_id),
+            _ => false,
+        };
         match event {
             WorldEvent::CharInfo(c) => {
                 self.see(Entity::from_char_info(c));
@@ -2874,8 +2883,8 @@ impl World {
     /// This world was filled anew by somebody who stands in the same place. Whoever was `before` in the picture goes on with
     /// what they do, from where they were, instead of appearing again.
     pub fn go_on_from(&mut self, before: &mut Everybody) {
-        // A UserInfo says neither whether they sit nor whether they only play dead, and nothing else in a feed does.
-        if let Some(me) = &mut self.me && let Some(known) = before.get(&me.object_id) {
+        // A UserInfo says neither whether they sit nor whether they only play dead.
+        if !self.posture_told && let Some(me) = &mut self.me && let Some(known) = before.get(&me.object_id) {
             (me.sitting, me.fake_dead) = (known.sitting, known.fake_dead);
         }
         for fresh in self.entities.values_mut().chain(&mut self.me) {
@@ -3339,6 +3348,36 @@ mod tests {
         assert!(second.entities[&4].dead);
         assert_eq!((second.entities[&5].position.x, second.entities[&5].anim.current()), (900.0, None));
         assert!(second.entities[&6].spawned > spawned && second.entities[&6].anim.pending == [Trigger::Spawn]);
+    }
+
+    #[test]
+    fn whoever_sat_down_or_got_up_during_the_exchange_stays_so() {
+        use l2_net::game::MoveToLocation;
+        let id = head().object_id;
+        let wait = |kind: i32| WorldEvent::ChangeWaitType(ChangeWaitType { object_id: id, kind, sitting: kind == 0, x: 0, y: 0, z: 0 });
+        let walk = WorldEvent::MoveToLocation(MoveToLocation { object_id: id, to_x: 500, to_y: 0, to_z: 0, x: 0, y: 0, z: 0 });
+        // How they were, what the new feed says about it, and how they are then: sitting, playing dead.
+        for (was, said, are) in [
+            ((true, false), vec![], (true, false)),
+            ((false, true), vec![], (false, true)),
+            ((true, false), vec![walk.clone()], (false, false)),
+            ((true, false), vec![wait(1)], (false, false)),
+            ((true, false), vec![wait(1), walk.clone()], (false, false)),
+            ((false, true), vec![wait(3)], (false, false)),
+            ((false, true), vec![walk], (false, false)),
+            ((false, false), vec![wait(0)], (true, false)),
+            ((false, false), vec![wait(2)], (false, true)),
+        ] {
+            let mut first = World { spectating: true, me: Some(Entity::from_user_info(&head())), ..World::default() };
+            let me = first.me.as_mut().unwrap();
+            (me.sitting, me.fake_dead) = was;
+            let mut second = World { spectating: true, ..World::default() };
+            second.apply(&SessionEvent::UserInfo(Box::new(head())));
+            for event in &said { second.apply_world(event); }
+            second.go_on_from(&mut first.take_everybody());
+            let me = second.me.as_ref().unwrap();
+            assert_eq!((me.sitting, me.fake_dead), are, "{was:?} {said:?}");
+        }
     }
 
     #[test]
