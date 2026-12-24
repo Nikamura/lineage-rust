@@ -411,6 +411,7 @@ impl WebClient {
         if stands {return;}
         if let Some(mut runtime)=self.runtime.take() {
             self.viewer=std::mem::take(&mut runtime.viewer);
+            for (name,count) in std::mem::take(&mut runtime.withheld.0) {*self.network.withheld.0.entry(name).or_default()+=count;}
             runtime.audio.stop();
             self.parked_audio=Some(runtime.audio);
         }
