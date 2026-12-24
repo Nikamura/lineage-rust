@@ -168,6 +168,7 @@ pub enum Dialog {
     DeleteTitle { target: String },
     PledgeWarName { start: bool },
     JoinMpcc { name: String },
+    JoinPartyRoom { name: String },
     DeleteCrest,
     DeleteInsignia,
     CrestNotice { large: bool },

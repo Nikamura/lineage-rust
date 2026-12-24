@@ -63,6 +63,7 @@ use l2_net::game::packets::{request_get_off_vehicle, request_get_on_vehicle, req
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum NetCommand {
+    Interlude(crate::interlude_ex::InterludeCommand),
     Select(i32),
     SelectTransfer { slot: i32, position: [i32; 3] },
     Restart,
@@ -289,6 +290,7 @@ pub fn encode_for(chronicle: l2_dat::Chronicle, command: &NetCommand) -> Option<
     }
     if chronicle == l2_dat::Chronicle::Interlude {
         match command {
+            NetCommand::Interlude(command) => return Some(crate::interlude_ex::encode(command)),
             NetCommand::BossRecord => return Some(l2_net::game::interlude::request_get_boss_record()),
             NetCommand::CursedWeaponList => return Some(l2_net::game::interlude::request_cursed_weapon_list()),
             NetCommand::CursedWeaponLocation => return Some(l2_net::game::interlude::request_cursed_weapon_location()),
@@ -486,7 +488,8 @@ pub fn encode_for(chronicle: l2_dat::Chronicle, command: &NetCommand) -> Option<
         | NetCommand::Shutdown
         | NetCommand::ChooseServer(_)
         | NetCommand::NoticeAnswer(_)
-        | NetCommand::CardAnswer(_) => None,
+        | NetCommand::CardAnswer(_)
+        | NetCommand::Interlude(_) => None,
         other => {
             let debug = format!("{other:?}");
             let name = debug.split([' ', '(', '{']).next().unwrap_or("desconhecido");
@@ -640,6 +643,7 @@ pub fn encode(command: &NetCommand) -> Option<Vec<u8>> {
         NetCommand::PreviewItem { header, list_id, items } => Some(request_preview_item(*header, *list_id, items)),
         NetCommand::SendFriendMsg { message, receiver } => Some(request_send_friend_msg(message, receiver)),
         NetCommand::ShowMinimap => Some(request_show_minimap()),
+        NetCommand::Interlude(_) => None,
         // Cursed weapons came with Interlude; C4 has no such request.
         NetCommand::BossRecord | NetCommand::CursedWeaponList | NetCommand::CursedWeaponLocation => None,
         NetCommand::FriendInvite { name } => Some(request_friend_invite(name)),

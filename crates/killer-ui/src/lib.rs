@@ -188,6 +188,7 @@ pub mod window_owner;
 pub mod window_stuck;
 pub mod positioning_rect;
 pub mod window_rearrange;
+pub mod form;
 pub mod zone_title;
 pub mod screen_message;
 pub mod true_font;

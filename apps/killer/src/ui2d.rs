@@ -37,6 +37,7 @@ use killer_ui::window::{Desktop, Rect, Window, WindowId};
 use killer_ui::window_registry::{RegistryError, WindowRegistry};
 use killer_ui::zone_title::{self, TrueTypeFont, ZoneTitleView, paint_zone_title};
 use killer_world::chat::CHAT_SYSTEM;
+use killer_world::interlude_ex::InterludeCommand;
 use killer_world::{ChatLine, Dialog, Entity, EntityKind, World};
 use l2_net::game::packets::{NpcHtmlMessage, SUMMON_PET};
 use l2_net::game::{SystemMessage, SystemMessageArg};
@@ -116,6 +117,7 @@ pub const DIALOG_TYPE_ALLY_DISMISS: i32 = 0x4d;
 pub const DIALOG_TYPE_JOIN_MPCC: i32 = 0x52;
 pub const DIALOG_TYPE_HTML_LINK: i32 = 0x3c;
 pub const JOIN_MPCC_SYSMSG: u32 = 0x5f9;
+pub const JOIN_PARTY_ROOM_SYSMSG: u32 = 0x6bf;
 pub const DIALOG_TYPE_DELETE_CREST: i32 = 0x49;
 pub const DIALOG_TYPE_DELETE_INSIGNIA: i32 = 0x55;
 pub const DIALOG_TYPE_CREST_NOTICE: i32 = 0x10;
@@ -193,6 +195,7 @@ pub enum DialogAnswer {
     AllyDismissName,
     AllyDismiss { pledge_name: String },
     JoinMpcc,
+    JoinPartyRoom,
     DeleteMacro { id: i32 },
     DeleteRecipe { recipe_id: i32 },
     PetName,
@@ -361,6 +364,10 @@ pub fn dialog_request(
         Dialog::JoinMpcc { name } => {
             let view = DialogView::new(DialogKind::OkCancel, &system_text(tables, JOIN_MPCC_SYSMSG, &[text(name)]));
             (typed(view, DIALOG_TYPE_JOIN_MPCC), DialogAnswer::JoinMpcc, WindowId::DIALOG)
+        }
+        Dialog::JoinPartyRoom { name } => {
+            let view = DialogView::new(DialogKind::YesNo, &system_text(tables, JOIN_PARTY_ROOM_SYSMSG, &[text(name)]));
+            (typed(view, DIALOG_TYPE_CONFIRM), DialogAnswer::JoinPartyRoom, WindowId::DIALOG)
         }
         Dialog::AllyDismissName => {
             let view = DialogView::with_text(DialogKind::OkCancel, &system_text(tables, crate::ui_keys::ALLY_DISMISS_SYSMSG, &[]));
@@ -2519,7 +2526,9 @@ impl GameUi {
             ScriptRequest::OlympiadMatchList => NetCommand::OlympiadMatchList,
             ScriptRequest::OlympiadObserverEnd => NetCommand::OlympiadObserverEnd,
             ScriptRequest::WriteHeroWords { words } => NetCommand::WriteHeroWords { words },
-            ScriptRequest::PartyMatchWaitList { page: _, min_level, max_level: _, room_type } => NetCommand::PartyMatchList { level: min_level, location: 0, mode: room_type },
+            ScriptRequest::PartyMatchWaitList { min_level, max_level, .. } => NetCommand::Interlude(InterludeCommand::PartyWaitingList { min_level, max_level }),
+            ScriptRequest::AskJoinPartyRoom { name } => NetCommand::Interlude(InterludeCommand::AskJoinPartyRoom { name }),
+            ScriptRequest::ExitPartyMatchingWaitingRoom => NetCommand::Interlude(InterludeCommand::LeavePartyWaiting),
             ScriptRequest::JoinPartyRoom { room_number } => NetCommand::JoinPartyRoom { room_id: room_number },
             ScriptRequest::ManagePartyRoom { room_number, max_members, min_level, max_level, title } => NetCommand::ManagePartyRoom { room_id: room_number, max_members, min_level, max_level, loot_type: self.keys.party_looting, title },
             ScriptRequest::DismissPartyRoom { room_number } => NetCommand::DismissPartyRoom { room_id: room_number },
@@ -2601,6 +2610,14 @@ impl GameUi {
             self.keys.option.audio_page.mute.checked = self.audio_mute;
         }
         self.option_synced = open;
+    }
+
+    fn form_event(&mut self, id: WindowId, event: killer_ui::form::FormEvent, world: &World) {
+        self.keys.form_event(id, event, world, &mut self.desktop);
+        if let Some(name) = self.keys.forms.waiting.whisper.take() {
+            self.chat.focused = true;
+            self.chat.input = killer_ui::chat::TextInput::new(&format!("\"{name} "));
+        }
     }
 
     pub fn world_event(&mut self, event: &killer_world::WorldEvent, world: &World) {
@@ -3421,6 +3438,13 @@ impl GameUi {
             }
         }
         if double
+            && let Some((wx, wy)) = self.desktop.window(id).map(|window| (window.rect.x, window.rect.y))
+            && let Some(event) = self.keys.forms.form_mut(id).and_then(|form| form.double_click(x - wx, y - wy))
+        {
+            self.form_event(id, event, world);
+            return true;
+        }
+        if double
             && id == WindowId::MESSENGER
             && let Some((wx, wy)) = self.desktop.window(id).map(|window| (window.rect.x, window.rect.y))
             && self.keys.messenger.double_click(id, x - wx, y - wy, &mut self.desktop)
@@ -3588,6 +3612,15 @@ impl GameUi {
         {
             let drag = self.keys.messenger.mouse_down(id, x - wx, y - wy, &self.small);
             if drag {
+                self.desktop.begin_drag(x, y);
+            }
+            return true;
+        }
+        if let Some((wx, wy)) = self.desktop.window(id).map(|window| (window.rect.x, window.rect.y))
+            && let Some(form) = self.keys.forms.form_mut(id)
+        {
+            self.chat.focused = false;
+            if form.mouse_down(x - wx, y - wy) {
                 self.desktop.begin_drag(x, y);
             }
             return true;
@@ -3987,6 +4020,7 @@ impl GameUi {
                 self.keys.quest.tooltip_hover = false;
             }
         }
+        self.keys.forms.mouse_move(x, y, &self.desktop);
         let chat_ids: Vec<WindowId> = self.keys.messenger.chats.iter().map(|chat| chat.id).collect();
         for id in chat_ids {
             if let Some(window) = self.desktop.window(id).filter(|w| w.visible) {
@@ -4155,6 +4189,9 @@ impl GameUi {
         }
         let local = over.and_then(|(id, ox, oy)| self.desktop.window(id).map(|_| (id, ox, oy)));
         self.keys.messenger.mouse_up(local, &mut self.desktop);
+        if let Some((id, event)) = self.keys.forms.mouse_up(local) {
+            self.form_event(id, event, world);
+        }
         let (lx, ly) = over.filter(|(id, _, _)| *id == WindowId::GM_CLAN).map_or(outside, |(_, x, y)| (x, y));
         match self.keys.gm_clan.mouse_up(lx, ly) {
             killer_ui::gm_clan::GmClanRelease::Close => self.show_window(WindowId::GM_CLAN, false),
@@ -4661,6 +4698,10 @@ impl GameUi {
         if self.keys.petition.key(key, &self.small, &mut self.desktop) { return Some(KeyAction::Consumed); }
         if !self.chat.focused && self.keys.broadcast.key(key, &mut self.desktop) { return Some(KeyAction::Consumed); }
         if self.keys.messenger.key(key, &self.desktop, &self.small) { return Some(KeyAction::Consumed); }
+        if let Some(event) = self.keys.forms.key(key, &self.desktop) {
+            if event.is_some() { self.keys.search_waiting(); }
+            return Some(KeyAction::Consumed);
+        }
         if self.desktop.window(WindowId::GM_FENCE).is_some_and(|window| window.visible) && self.keys.gm_fence.key(key, &self.small) { return Some(KeyAction::Consumed); }
         if self.desktop.window(WindowId::GM_EVENT).is_some_and(|window| window.visible) && self.keys.gm_event.key(key, &self.small) { return Some(KeyAction::Consumed); }
         if self.desktop.window(WindowId::GM).is_some_and(|window| window.visible) && self.keys.gm.key(key, &self.small) { return Some(KeyAction::Consumed); }
@@ -5104,6 +5145,7 @@ pub fn dialog_command(answer: DialogAnswer, accept: bool) -> Option<NetCommand> 
         DialogAnswer::JoinParty => NetCommand::AnswerJoinParty { accept },
         DialogAnswer::JoinAlliance => NetCommand::AnswerJoinAlly { accept },
         DialogAnswer::JoinMpcc => NetCommand::ExAcceptJoinMpcc { accept },
+        DialogAnswer::JoinPartyRoom => NetCommand::Interlude(InterludeCommand::AnswerJoinPartyRoom { accept }),
         DialogAnswer::Confirm { message_id, requester } => NetCommand::DlgAnswer { message_id, answer: i32::from(accept), requester },
         DialogAnswer::Notice | DialogAnswer::HtmlLink { .. } | DialogAnswer::RecipeShop | DialogAnswer::Shop | DialogAnswer::ShopPreview | DialogAnswer::PrivateShop | DialogAnswer::Warehouse | DialogAnswer::GmStore | DialogAnswer::ManorShop | DialogAnswer::Delivery | DialogAnswer::TradeCount | DialogAnswer::MultiSellCount | DialogAnswer::ManorSetting => return None,
         DialogAnswer::Trade => NetCommand::AnswerTrade { accept },

@@ -759,6 +759,9 @@ pub enum WorldEvent {
     HeroList(HeroList),
     ServerPrimitive(ServerPrimitive),
     AskJoinMpcc(AskJoinMpcc),
+    /// Who invites to a party room.
+    AskJoinPartyRoom(String),
+    PartyWaitingList(Vec<l2_net::game::interlude_party::WaitingPlayer>),
     PledgeCrestLarge(PledgeCrestLarge),
     OlympiadUserInfo(OlympiadUserInfo),
     OlympiadSpelledInfo(OlympiadSpelledInfo),
@@ -1959,6 +1962,7 @@ impl World {
             WorldEvent::ShowProcureCropDetail(detail) => self.windows.manor.procure_crop_detail = Some(detail.clone()),
             WorldEvent::HeroList(list) => self.windows.hero_tower.list = Some(list.clone()),
             WorldEvent::ServerPrimitive(primitive) => self.server_objects.apply_primitive(primitive),
+            WorldEvent::AskJoinPartyRoom(name) => self.dialogs.push(Dialog::JoinPartyRoom { name: name.clone() }),
             WorldEvent::AskJoinMpcc(ask) => self.dialogs.push(Dialog::JoinMpcc { name: ask.name.clone() }),
             WorldEvent::PledgeCrestLarge(crest) => {
                 if crest.values[1] > 0 && crest.values[2] > 0 {
@@ -2180,7 +2184,7 @@ impl World {
                 self.stores.buy_messages.insert(msg.object_id, msg.message.clone());
             }
             WorldEvent::ShowMinimap(map) => self.windows.minimap = Some(*map),
-            WorldEvent::BossRecord(_) | WorldEvent::CursedWeaponList(_) | WorldEvent::CursedWeaponLocation(_) | WorldEvent::ScreenMessage(_) => {}
+            WorldEvent::BossRecord(_) | WorldEvent::CursedWeaponList(_) | WorldEvent::CursedWeaponLocation(_) | WorldEvent::ScreenMessage(_) | WorldEvent::PartyWaitingList(_) => {}
             WorldEvent::TutorialShowHtml(html) => self.tutorial.html = Some(html.html.clone()),
             WorldEvent::TutorialShowQuestionMark(mark) => self.tutorial.question_mark = Some(mark.mark_id),
             WorldEvent::TutorialEnableClientEvent(event) => self.tutorial.client_event = Some(event.event_id),
