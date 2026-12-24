@@ -138,6 +138,7 @@ impl KeyWindows {
         let min_level = killer_ui::party_match::create_levels(Some(mine.min(player.level))).0;
         let max_level = killer_ui::party_match::create_levels(Some(mine.max(player.level))).1.max(mine).max(player.level);
         self.open_room_making(min_level, max_level, desktop);
+        self.party_room_making.invites = true;
         self.forms.waiting.invite_after = Some(player.name);
     }
 

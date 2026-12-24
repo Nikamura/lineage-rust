@@ -722,7 +722,7 @@ impl KeyWindows {
             pet: crate::ui_pet::PetWindow::new(lookup),
             special_maps: crate::ui_special_maps::SpecialMaps::new(lookup),
             macros: crate::ui_macros::MacroWindow::new(lookup),
-            party_room_making: MakingView::new([String::new(), String::new(), String::new(), String::new(), String::new()], lookup(140).unwrap_or_default().as_str(), lookup(141).unwrap_or_default().as_str()),
+            party_room_making: MakingView::new(party_room::MakingLabels::from_sysstrings(lookup)),
             party_room: PartyRoomView::new(RoomLabels::from_sysstrings(lookup)),
             command_channel: CommandChannelView::new(ChannelLabels::from_sysstrings(lookup)),
             minimized: Default::default(),
@@ -893,8 +893,7 @@ impl KeyWindows {
         self.special_maps.town.frame.title = lookup(447).unwrap_or_default();
         self.special_maps.seal.frame.title = lookup(2).unwrap_or_default();
         self.macros.set_sysstrings(lookup);
-        self.party_room_making.ok.label = lookup(140).unwrap_or_default();
-        self.party_room_making.cancel.label = lookup(141).unwrap_or_default();
+        self.party_room_making.set_labels(party_room::MakingLabels::from_sysstrings(lookup));
         self.command_channel.set_labels(ChannelLabels::from_sysstrings(lookup));
         self.party_room.set_labels(RoomLabels::from_sysstrings(lookup));
         let (main_tab, inventory_tab, skill_tab) = (self.main.tab, self.inventory.tab, self.skills.tab);
@@ -1088,12 +1087,14 @@ impl KeyWindows {
         party_room_making.visible = false;
         desktop.windows.push(party_room_making);
         let (x, y) = windows_info.position(WindowId::PARTY_ROOM).unwrap_or(party_room::ROOM_POS);
-        let mut party_room = Window::new(WindowId::PARTY_ROOM, Rect::new(x, y, party_room::ROOM_SIZE.0, party_room::ROOM_SIZE.1), party_room::room_grip())
+        let room = party_room::room_layout();
+        let mut party_room = Window::new(WindowId::PARTY_ROOM, Rect::new(x, y, room.size.0, room.size.1), room.grip())
             .with_initial_position(party_room::ROOM_INITIAL_POSITION);
         party_room.visible = false;
         desktop.windows.push(party_room);
         let (x, y) = windows_info.position(WindowId::PARTY_MATCH).unwrap_or((0, 76));
-        let mut party_match = Window::new(WindowId::PARTY_MATCH, Rect::new(x, y, killer_ui::party_match::SIZE.0, killer_ui::party_match::SIZE.1), killer_ui::party_match::grip())
+        let rooms = killer_ui::party_match::layout();
+        let mut party_match = Window::new(WindowId::PARTY_MATCH, Rect::new(x, y, rooms.size.0, rooms.size.1), rooms.grip())
             .with_initial_position(killer_ui::party_match::INITIAL_POSITION);
         party_match.visible = false;
         desktop.windows.push(party_match);
@@ -4841,6 +4842,15 @@ impl KeyWindows {
 
     pub fn minimized_mouse_up(&mut self, desktop: &mut Desktop) -> bool {
         self.minimized.mouse_up(desktop, &mut self.pending)
+    }
+
+    /// Whether an open list of this window is at a place counted from the window's corner, inside the window or not.
+    pub fn open_list_at(&self, id: WindowId, x: i32, y: i32) -> bool {
+        match id {
+            WindowId::PARTY_MATCH => self.party_match.open_list_at(x, y),
+            WindowId::PARTY_ROOM_MAKING => self.party_room_making.open_list_at(x, y),
+            _ => false,
+        }
     }
 
     pub fn native_mouse_move(&mut self, id: WindowId, x: i32, y: i32) -> bool {

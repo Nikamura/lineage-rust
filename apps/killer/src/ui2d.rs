@@ -3162,7 +3162,11 @@ impl GameUi {
         if let Some(window) = self.desktop.window(WindowId::OPTION).filter(|window| window.visible)
             && self.keys.option.open_combo_hit(x - window.rect.x, y - window.rect.y).is_some()
         { return Some((WindowId::OPTION, x - window.rect.x, y - window.rect.y)); }
-        let id = self.desktop.window_at(x, y)?;
+        // The windows in front come first, and an open list belongs to its window even where it hangs out.
+        let at = self.desktop.window_at(x, y);
+        let id = self.desktop.windows.iter().rev().find(|window| {
+            window.visible && (at == Some(window.id) || self.keys.open_list_at(window.id, x - window.rect.x, y - window.rect.y))
+        })?.id;
         let window = self.desktop.window(id)?;
         Some((id, x - window.rect.x, y - window.rect.y))
     }
@@ -3418,6 +3422,12 @@ impl GameUi {
         }
         if self.window_under(x, y).map(|(id, _, _)| id) != Some(WindowId::SELECT_DELIVERY) {
             self.keys.select_delivery.combo.lose_focus();
+        }
+        if self.window_under(x, y).map(|(id, _, _)| id) != Some(WindowId::PARTY_ROOM_MAKING) {
+            self.keys.party_room_making.lose_combo_focus();
+        }
+        if self.window_under(x, y).map(|(id, _, _)| id) != Some(WindowId::PARTY_MATCH) {
+            self.keys.party_match.close_lists();
         }
         if self.window_under(x, y).map(|(id, _, _)| id) != Some(WindowId::OPTION) {
             self.keys.option.lose_combo_focus();
@@ -5771,6 +5781,50 @@ pub(crate) mod tests {
         assert!(ui.desktop.window(channel::WINDOW_ID).unwrap().visible);
         assert_eq!(ui.keys.command_channel.chat.lines().len(), 1);
         assert_eq!(ui.keys.command_channel.chat.lines()[0].text, "Ana: oi");
+    }
+
+    #[test]
+    fn the_list_of_members_can_be_used_where_it_hangs_out_of_the_form() {
+        let mut ui = game_ui((1280, 657));
+        let world = world();
+        ui.desktop.window_mut(WindowId::PARTY_MATCH).unwrap().visible = true;
+        ui.keys.open_room_making(1, 78, &mut ui.desktop);
+        ui.desktop.window_mut(WindowId::PARTY_ROOM_MAKING).unwrap().rect.x = 100;
+        let press = |ui: &mut GameUi, x, y| {
+            ui.mouse_move(x, y);
+            assert!(ui.mouse_down_at(x, y, Instant::now(), &world));
+            ui.mouse_up_in(&world);
+        };
+        for index in [10, 0] {
+            let form = ui.desktop.window(WindowId::PARTY_ROOM_MAKING).unwrap().rect;
+            let field = ui.keys.party_room_making.members.rect.offset(form.x, form.y);
+            press(&mut ui, field.x + 5, field.y + 5);
+            assert!(ui.keys.party_room_making.members.open);
+            let y = field.y + field.h + index * 17 + 8;
+            assert_eq!(y > form.y + form.h, index == 10);
+            press(&mut ui, field.x + 5, y);
+            assert_eq!(ui.keys.party_room_making.data().max_members, index + 2);
+            assert!(!ui.keys.party_room_making.members.open);
+        }
+        // A press elsewhere closes the list, and what is there is reached again.
+        let form = ui.desktop.window(WindowId::PARTY_ROOM_MAKING).unwrap().rect;
+        let field = ui.keys.party_room_making.members.rect.offset(form.x, form.y);
+        press(&mut ui, field.x + 5, field.y + 5);
+        press(&mut ui, 5, 300);
+        assert!(!ui.keys.party_room_making.members.open);
+        assert_ne!(ui.window_under(field.x + 5, form.y + form.h + 30).map(|under| under.0), Some(WindowId::PARTY_ROOM_MAKING));
+    }
+
+    #[test]
+    fn the_shortcut_bar_is_where_it_was_left_after_loading_into_a_low_window() {
+        for at in [(972, 90), (1234, 76), (0, 0), (1234, 153)] {
+            let mut ui = game_ui((1280, 657));
+            let bar = ui.desktop.window_mut(WindowId::SHORTCUT).unwrap();
+            bar.rect = killer_ui::window::Rect::new(at.0, at.1, 46, 504);
+            ui.resized((1280, 657));
+            let bar = ui.desktop.window(WindowId::SHORTCUT).unwrap().rect;
+            assert_eq!((bar.x, bar.y), at);
+        }
     }
 
     #[test]
