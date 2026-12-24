@@ -100,7 +100,13 @@ impl Layout {
         let height = self.safe.height() - 2. * GAP;
         let world = lobby.is_none();
         let mut scale = match lobby {
-            None if self.portrait() => (width / 340.).min(height / 400.).min(1.25),
+            None if self.portrait() => {
+                // Three rows of the party fit above the stick, below the target card and below the status with three rows of
+                // buffs, as long as the text stays readable.
+                let stick = self.stick().y - STICK_REACH;
+                let rows = ((stick - self.target().bottom()) / 142.).min(stick / 337.);
+                (width / 340.).min(height / 400.).min(1.25).min(rows.max(0.9))
+            }
             None => (height / 400.).min(width / 720.).min(1.25),
             Some(LobbyScreen::Characters) => (height / 330.).min(width / 665.).min(1.5),
             Some(LobbyScreen::Create) => (height / 418.).min(width / 680.).min(1.5),
@@ -306,7 +312,7 @@ impl Layout {
         use killer_ui::party::{BUFF_ICON, BUFFS_PER_ROW, CELL_STEP, PARTY_WIDTH};
         use killer_ui::pet_status::PET_STATUS_SIZE;
         // Narrower columns are hard to hit with a finger.
-        const NARROWEST: i32 = 40;
+        const NARROWEST: i32 = 39;
         let shown = |id| ui.desktop.window(id).filter(|w| w.visible).map_or(0, |w| w.rect.h);
         let count = if shown(Id::PARTY_STATUS) > 0 { ui.party_cache.members.len().min(killer_ui::party::MAX_MEMBERS) } else { 0 };
         let opponents = ui.keys.duel.view.opponents.len().min(duel::MAX_ROWS);
@@ -321,6 +327,11 @@ impl Layout {
         let clear = stacked.max(under_target);
         let pet_at = (x, if self.portrait() && stacked + pet > px(target.top()) { clear } else { stacked });
         let mut top = pet_at.1 + pet;
+        // Upright, a pet as low as the own character is narrower and ends beside it.
+        let mut pet_size = PET_STATUS_SIZE;
+        if self.portrait() && top > px(middle.y - 60.) {
+            pet_size.0 = pet_size.0.min(left - x);
+        }
         if self.portrait() {
             top = top.max(clear);
         }
@@ -357,8 +368,8 @@ impl Layout {
             (duel_at, duel) = ((right - columns.size(opponents).0, top), columns);
         }
         let (mut party_at, mut party) = ((x, top), None);
-        if top + single(count) > end {
-            let beside_pet = if pet > 0 { x + PET_STATUS_SIZE.0 + 4 } else { 0 };
+        if count > 0 && top + single(count) > end {
+            let beside_pet = if pet > 0 { x + pet_size.0 + 4 } else { 0 };
             let mut rooms = vec![(x, top.max(under_target), left, stick)];
             if !self.portrait() {
                 rooms.push(((px(self.stick().x + STICK_REACH) + 1).max(beside_pet), clear, left, slots));
@@ -386,11 +397,11 @@ impl Layout {
         let duel_rect = (duel_at, if opponents > 0 { duel_size } else { (0, 0) });
         ui.party_cache.no_buffs = party.is_some_and(|columns| columns.rows < count)
             || !free((party_at.0 + party_size.0, party_at.1), party_size.1, duel_rect);
-        let pet_side = (pet_at.0 + PET_STATUS_SIZE.0, pet_at.1);
+        let pet_side = (pet_at.0 + pet_size.0, pet_at.1);
         ui.pet_no_buffs = [(party_at, party_size), duel_rect].into_iter().any(|rect| !free(pet_side, pet, rect));
         for (id, at, size) in [
-            (Id::PET_STATUS, pet_at, PET_STATUS_SIZE),
-            (Id::SUMMONED_STATUS, pet_at, PET_STATUS_SIZE),
+            (Id::PET_STATUS, pet_at, pet_size),
+            (Id::SUMMONED_STATUS, pet_at, pet_size),
             (Id::PARTY_STATUS, party_at, party_size),
             (duel::WINDOW_ID, duel_at, duel_size),
         ] {
@@ -1603,6 +1614,7 @@ mod tests {
             Layout::browser((740, 360), 1., [0.; 4]),
             Layout::browser((390, 844), 1., [0.; 4]),
             Layout::browser((360, 640), 1., [0.; 4]),
+            Layout::browser((414, 640), 1., [0.; 4]),
         ] {
             let mut ui = fixture_ui((1024, 768));
             for (own, count) in (0..=8).flat_map(|own| [0, 1, 2, 4, 9].map(|count| (own, count))) {
@@ -1634,6 +1646,9 @@ mod tests {
                             let p = pos2((pet_rect.x + dx) as f32, (pet_rect.y + dy) as f32) / units;
                             assert!(!layout.target_card(&ui).contains(p), "{case}: the pet {pet_rect:?} lies in the target card");
                         }
+                        let character = Rect::from_center_size(layout.safe.center(), vec2(40., 110.));
+                        let pet_area = Rect::from_min_size(pos2(pet_rect.x as f32, pet_rect.y as f32) / units, vec2(pet_rect.w as f32, pet_rect.h as f32) / units);
+                        assert!(!pet || !layout.portrait() || !pet_area.intersects(character), "{case}: the pet {pet_area:?} covers the own character");
                         let buffs_end = ui.desktop.window(Id::ABNORMAL_STATUS).filter(|w| w.visible).map_or(0, |w| w.rect.y + w.rect.h);
                         let over_card = layout.portrait() && buffs_end as f32 / units > layout.target_card(&ui).top();
                         // The buffs may lie over the card only where the party or the opponents don't fit under a card that made
@@ -1650,7 +1665,9 @@ mod tests {
                         let mut over_middle = false;
                         let mut found = std::collections::BTreeMap::new();
                         for &(id, rect) in rects.iter().filter(|(id, _)| [Id::PARTY_STATUS, duel].contains(id)) {
-                            for (px, py) in (0..rect.h).step_by(6).flat_map(|py| (0..rect.w).step_by(2).map(move |px| (px, py))) {
+                            // Every unit of one line in each row, for the exact width, and every second one of the others.
+                            let across_row = |py: i32| (0..rect.w).step_by(if py % 46 < 6 { 1 } else { 2 }).map(move |px| (px, py));
+                            for (px, py) in (0..rect.h).step_by(6).flat_map(across_row) {
                                 let hit = if id == duel {
                                     ui.keys.duel.view.row_at(px, py).map(|member| member.object_id)
                                 } else {
