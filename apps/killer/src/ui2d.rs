@@ -3278,7 +3278,9 @@ impl GameUi {
 
     fn paint_labels(&self, list: &mut DrawList, labels: &[Label]) {
         let line_height = self.large.line_height as i32;
-        crate::flags::paint(list, labels, &self.large);
+        // The modern style cuts names off behind its windows.
+        let covers: Vec<_> = self.desktop.windows.iter().filter(|window| self.shortcut.modern.is_some() && window.visible).map(|window| window.rect).collect();
+        crate::flags::paint(list, labels, &self.large, &covers);
         for label in labels {
             let first = list.quads.len();
             let x = label.screen[0].round() as i32;
@@ -9830,9 +9832,17 @@ pub(crate) mod tests {
         assert!(with_texture(&paint(&ui, &[Label { name_visible: false, ..flagged.clone() }]).quads, crate::flags::SHEET).is_empty());
         ui.shortcut.modern = Some(Default::default());
         let measured = Label { modern_text_size: Some([[41.0, 18.0], [0.0, 0.0]]), clan_crest: None, ..flagged };
-        let list = paint(&ui, &[measured]);
+        for window in &mut ui.desktop.windows { window.visible = false; }
+        let list = paint(&ui, std::slice::from_ref(&measured));
         let flag = with_texture(&list.quads, crate::flags::SHEET)[0];
         assert_eq!((flag.x, flag.y), (400.0 - 29.0, 285.0 + 3.0));
+        let window = &mut ui.desktop.windows[0];
+        window.visible = true;
+        (window.rect.x, window.rect.y) = (386, 200);
+        (window.rect.w, window.rect.h) = (50, 100);
+        assert!(with_texture(&paint(&ui, std::slice::from_ref(&measured)).quads, crate::flags::SHEET).is_empty(), "a window hides the flag with the name");
+        ui.desktop.windows[0].rect.x = 387;
+        assert_eq!(with_texture(&paint(&ui, &[measured]).quads, crate::flags::SHEET).len(), 1);
     }
 
     pub(crate) fn label_at(x: f32, y: f32) -> Label {

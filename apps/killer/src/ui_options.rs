@@ -222,6 +222,7 @@ mod tests {
         for (text, shown) in [("", true), ("[Game]\nCountryFlags=False", false), ("[Game]\nCountryFlags=True", true)] {
             let mut ui = crate::ui2d::tests::game_ui((1024, 768));
             ui.keys.option.game_page.offer_flags();
+            ui.set_tab_names(&Default::default());
             ui.option_game_runtime = Some(GameOptionRuntime::new(parse_ini(text), parse_ini(""), &parse_ini(""), false, None));
             synchronize_game_options(&mut ui, parse_ini(text));
             let mut display = crate::characters::DisplaySettings::from_ini(&parse_ini(""), &parse_ini(text));
@@ -231,7 +232,7 @@ mod tests {
             assert_eq!(display.show_flags, shown);
             ui.option_game_runtime.as_mut().unwrap().show(&mut ui.keys.option.game_page, &mut ui.shortcut, |_| None);
             let tick = ui.keys.option.game_page.checks.iter().find(|control| control.id == killer_ui::option_game::FLAGS_ID).unwrap();
-            assert_eq!((tick.check.checked, tick.check.label.as_str()), (shown, "Country flags"));
+            assert_eq!((tick.check.checked, tick.check.label.as_str()), (shown, "Flags"));
         }
     }
 

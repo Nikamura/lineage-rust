@@ -46,9 +46,9 @@ pub enum GameMessageResult {
 }
 
 impl GamePage {
-    /// Adds the tick for the flags beside the names, under those for the names.
+    /// Adds the tick for the flags beside the names, next to those for the names.
     pub fn offer_flags(&mut self) {
-        let mut check = CheckBox::new(Rect::new(84, 183, 100, 12), "Country flags");
+        let mut check = CheckBox::new(Rect::new(186, 85, 50, 12), "Flags");
         check.checked = true;
         self.checks.push(OptionCheck { id: FLAGS_ID, sysstring: 0, check });
     }
@@ -164,6 +164,18 @@ mod tests {
                 assert!(!combo.enabled);
             }
             assert_eq!((page.language.expanded_rect().h, page.looting.expanded_rect().h), heights);
+        }
+    }
+
+    #[test]
+    fn a_click_on_the_tick_for_flags_reaches_no_other() {
+        let mut page = GamePage::new(true, |_| None);
+        page.offer_flags();
+        let (flags, others) = page.checks.split_last().unwrap();
+        assert_eq!(flags.id, FLAGS_ID);
+        let rect = flags.check.rect;
+        for (x, y) in (rect.x..rect.x + rect.w).flat_map(|x| (rect.y..rect.y + rect.h).map(move |y| (x, y))) {
+            assert!(others.iter().all(|other| !other.check.contains(x, y)), "{x},{y}");
         }
     }
 
