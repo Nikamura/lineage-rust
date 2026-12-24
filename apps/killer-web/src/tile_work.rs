@@ -84,7 +84,7 @@ impl TileWork {
 
     pub fn advance(&mut self, renderer: &mut Renderer) -> Poll<Result<Done, String>> {
         let Some(install) = &mut self.install else { return Poll::Pending };
-        let mut result = install.advance(renderer, BUDGET);
+        let mut result = install.advance_behind(renderer, BUDGET);
         // A tile with holes is worse than none.
         if install.lost() { result = Poll::Ready(Err(REFUSED.into())); }
         if result.is_ready() { self.install = None; }

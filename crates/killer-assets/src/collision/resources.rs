@@ -380,15 +380,37 @@ impl Resources {
             cached.used = self.clock;
             return Ok(cached.mesh.clone());
         }
-        let mesh = Arc::new(client.catalog().static_mesh_collision(path).ok_or_else(|| format!("colisão ausente: {path}"))?);
+        let mesh = Self::read_mesh(client,path)?;
+        Ok(self.keep_mesh(path,mesh))
+    }
+
+    pub fn read_mesh(client: &mut Client, path: &str) -> Result<StaticCollision,String> {
+        client.catalog().static_mesh_collision(path).ok_or_else(|| format!("colisão ausente: {path}"))
+    }
+
+    pub fn keep_mesh(&mut self, path: &str, mesh: StaticCollision) -> Arc<StaticCollision> {
+        let mesh = Arc::new(mesh);
         let bytes = mesh.positions.capacity()*size_of::<[f32;3]>() + mesh.triangles.capacity()*size_of::<ue2_assets::CollisionTriangle>()
             + mesh.nodes.capacity()*size_of::<ue2_assets::CollisionNode>();
         self.reserve(bytes);
         if bytes <= CACHE_BYTES {
             self.bytes += bytes;
-            self.meshes.insert(key.into_owned(),CachedMesh { mesh:mesh.clone(),used:self.clock,bytes });
+            self.meshes.insert(lowercase(path).into_owned(),CachedMesh { mesh:mesh.clone(),used:self.clock,bytes });
         }
-        Ok(mesh)
+        mesh
+    }
+
+    pub fn has_mesh(&self, path: &str) -> bool { self.meshes.contains_key(lowercase(path).as_ref()) }
+
+    pub fn has_model(&self, path: &str) -> bool { self.models.contains_key(lowercase(path).as_ref()) }
+
+    /// The bounds if nothing has to be read for them.
+    pub fn known_bounds(&self, path: &str) -> Option<&Bounds> {
+        self.bounds.get(path).or_else(|| self.bounds.get(lowercase(path).as_ref()))
+    }
+
+    pub fn loaded_tile(&self, level: &Arc<Level>) -> Option<&Arc<Tile>> {
+        self.tiles.iter().find(|(key,_)| key.ptr_eq(&Arc::downgrade(level))).map(|(_,tile)| tile)
     }
 
     pub fn model(&mut self, client: &mut Client, path: &str) -> Result<Arc<BspModel>,String> {
@@ -398,6 +420,11 @@ impl Resources {
             cached.used = self.clock;
             return Ok(cached.model.clone());
         }
+        let model = Self::read_model(client,path)?;
+        Ok(self.keep_model(path,model))
+    }
+
+    pub fn read_model(client: &mut Client, path: &str) -> Result<BspModel,String> {
         let mut model = client.catalog().inspect_object(path,"Model",|package,file,export| ue2_level::read_model(package,file,export).ok().flatten())
             .ok_or_else(|| format!("modelo de colisão ausente: {path}"))?;
         model.polygons = Vec::new();
@@ -409,6 +436,10 @@ impl Resources {
             linked: model.render.linked,
             ..Default::default()
         };
+        Ok(model)
+    }
+
+    pub fn keep_model(&mut self, path: &str, model: BspModel) -> Arc<BspModel> {
         let bytes = model.tree.nodes.capacity()*size_of::<ue2_level::BspNode>()
             + model.render.collision_bounds.capacity()*size_of::<([[f32;3];2],u8)>()
             + model.render.leaf_hulls.capacity()*size_of::<i32>();
@@ -416,9 +447,9 @@ impl Resources {
         self.reserve(bytes);
         if bytes <= CACHE_BYTES {
             self.bytes += bytes;
-            self.models.insert(key.into_owned(),CachedModel { model:model.clone(),used:self.clock,bytes });
+            self.models.insert(lowercase(path).into_owned(),CachedModel { model:model.clone(),used:self.clock,bytes });
         }
-        Ok(model)
+        model
     }
 
     fn reserve(&mut self, bytes: usize) {

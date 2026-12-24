@@ -59,7 +59,7 @@ impl Movement {
         let mut input = BufReader::with_capacity(1 << 16, lz4_flex::frame::FrameDecoder::new(file));
         let mut size = [0; 8];
         input.read_exact(&mut size).map_err(|e| e.to_string())?;
-        let ground = GroundGrid::read_cache(&mut input).map_err(|e| e.to_string())?;
+        let ground = GroundGrid::read_in_slices(&mut input).await.map_err(|e| e.to_string())?;
         slices::breathe().await;
         let mut present = [0];
         input.read_exact(&mut present).map_err(|e| e.to_string())?;

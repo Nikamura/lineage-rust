@@ -808,7 +808,7 @@ impl WebClient {
     /// Goes on for about so many milliseconds. Returns what `finish_world` does once the player is there.
     pub fn step_world(&mut self, milliseconds: u32) -> Result<Option<String>,JsValue> {
         let work=self.loading_world.as_mut().ok_or_else(|| error("no pending load"))?;
-        let step=work.advance(&mut self.renderer,killer_platform::time::Duration::from_millis(milliseconds.into()));
+        let step=work.advance_behind(&mut self.renderer,killer_platform::time::Duration::from_millis(milliseconds.into()));
         if work.lost() || (work.refused() && matches!(step,std::task::Poll::Ready(Err(_)))) {return Err(self.refuse_world());}
         let std::task::Poll::Ready(world)=step else {return Ok(None);};
         self.loading_world=None;
