@@ -154,6 +154,10 @@ pub struct Runtime {
     camera_turn: f32,
     camera_check: f32,
     director: Option<crate::director::Director>,
+    /// The way of the camera from the character watched before to this one.
+    flight: Option<crate::flight::Flight>,
+    /// What the viewer sees, before the camera shakes.
+    shown: Option<crate::flight::Look>,
     pub disconnect_accepted: bool,
     pub leave_requested: bool,
     pub exit_requested: bool,
@@ -278,7 +282,7 @@ impl Runtime {
         let abnormal=crate::abnormal_host::AbnormalStates::prepared(&mut client);
         slices::breathe().await;
         Ok(Self { layout,mobile:Default::default(),joystick:Default::default(),joystick_sent:None,surface_size:size,client,audio,audio_frame:None,audio_time:0.0,world,ui,orbit,ground,trace,tables,cache:{let mut cache=CharacterCache::default();cache.set_sound_config(sound_config);cache},items:Default::default(),fences:Default::default(),ferries:Default::default(),carried_to:None,ship_requests:Vec::new(),sound_bank:Default::default(),interface_sounds:Default::default(),shakes:Default::default(),fade:Default::default(),fade_shown:false,effects:Default::default(),flying_classes:Default::default(),abnormal,shared,walk_warned:Default::default(),walk_state,marks:Default::default(),level,zones,neighbours,held:None,place_owed:false,map_failure:None,picture_gone:false,moving_trace:Default::default(),options,video:None,labels:Vec::new(),lights,display,
-            bank:TextureBank::new(),radar_toggle:false,binds,modern,context:egui::Context::default(),painter:egui_wgpu::Renderer::new(&device,format,Default::default()),chat:Vec::new(),crest_request:None,scale,page_scale:scale,withheld:Default::default(),viewer:Default::default(),flags:Default::default(),tile:killer_assets::tiles::tile_name(anchor.x,anchor.y),online:spawn.is_some(),spectating:false,show_interface:false,camera_rest:0.0,camera_turn:0.0,camera_check:0.0,director:None,disconnect_accepted:false,leave_requested:false,exit_requested:false,keyboard_moving:false,walk_keys:Default::default(),keyboard_sent:None,turn_keys:0.0,cursor:None,hovered:None,loading_profile:[setup_ms,ui_ms-setup_ms,started.elapsed().as_secs_f64()*1000.0-ui_ms],profile:[0.0;4],profile_frames:0,load_worst:0.0,load_total:0.0,loads:0,inflight:Default::default(),item_queue:Default::default(),texture_queue:Default::default(),grass_queue:Default::default(),tile_work:Default::default(),collision_ahead:Default::default(),banks_age:0.0,zone_music:Default::default(),music_zone:None,music_times,fishing_host:Default::default(),fishing_target:None,appendix:Default::default(),windows_age:0.0,unseen_age:0.0,windows_saved:None,console_mark:Default::default() })
+            bank:TextureBank::new(),radar_toggle:false,binds,modern,context:egui::Context::default(),painter:egui_wgpu::Renderer::new(&device,format,Default::default()),chat:Vec::new(),crest_request:None,scale,page_scale:scale,withheld:Default::default(),viewer:Default::default(),flags:Default::default(),tile:killer_assets::tiles::tile_name(anchor.x,anchor.y),online:spawn.is_some(),spectating:false,show_interface:false,camera_rest:0.0,camera_turn:0.0,camera_check:0.0,director:None,flight:None,shown:None,disconnect_accepted:false,leave_requested:false,exit_requested:false,keyboard_moving:false,walk_keys:Default::default(),keyboard_sent:None,turn_keys:0.0,cursor:None,hovered:None,loading_profile:[setup_ms,ui_ms-setup_ms,started.elapsed().as_secs_f64()*1000.0-ui_ms],profile:[0.0;4],profile_frames:0,load_worst:0.0,load_total:0.0,loads:0,inflight:Default::default(),item_queue:Default::default(),texture_queue:Default::default(),grass_queue:Default::default(),tile_work:Default::default(),collision_ahead:Default::default(),banks_age:0.0,zone_music:Default::default(),music_zone:None,music_times,fishing_host:Default::default(),fishing_target:None,appendix:Default::default(),windows_age:0.0,unseen_age:0.0,windows_saved:None,console_mark:Default::default() })
     }
 
     pub fn ground_diagnostic(&self) -> Option<serde_json::Value> {
@@ -623,31 +627,41 @@ impl Runtime {
     pub fn direct(&mut self,on: bool) {
         if on==self.director.is_some() {return;}
         self.director=on.then(Default::default);
+        self.flight=None;
         if !on && let Some(me)=&self.world.me {
             self.orbit=crate::camera::OrbitCamera::behind(me.position,me.heading,self.orbit.settings);
         }
     }
 
     pub fn begin_game(&mut self) -> Result<(),String> {
-        if let Some(video)=&mut self.video {video.reset();}
         self.audio.stop();
+        self.new_interface()?;
+        self.new_world();
+        Ok(())
+    }
+
+    /// Reads much of the client again, which takes longer than a frame may.
+    fn new_interface(&mut self) -> Result<(),String> {
+        let mut ui=GameUi::load_with_touch(&mut self.client,self.ui.desktop.size,self.layout.is_some()).map_err(|e|e.to_string())?;
+        ui.set_tab_names(&self.tables);
+        self.modern.sync(&mut ui);
+        self.ui=ui;
+        Ok(())
+    }
+
+    fn new_world(&mut self) {
+        if let Some(video)=&mut self.video {video.reset();}
         self.audio_frame=None;
         self.mobile=Default::default();
         self.joystick.reset();
         self.joystick_sent=None;
         self.keyboard_sent=None;
-        let mut ui=GameUi::load_with_touch(&mut self.client,self.ui.desktop.size,self.layout.is_some()).map_err(|e|e.to_string())?;
-        ui.set_tab_names(&self.tables);
-        self.modern.sync(&mut ui);
-        ui.keys.option.game_page.offer_flags();
-        self.ui=ui;
         self.world=Default::default();
         self.chat.clear();
         self.ui.chat.clear_lists();
         self.ui.system_msg.list.clear();
         self.labels.clear();
         self.online=true;
-        Ok(())
     }
 
     /// Whether the map around this place is loaded, so that a view may move there as a teleport does.
@@ -669,8 +683,82 @@ impl Runtime {
         self.fade=Default::default();
         self.hovered=None;
         self.camera_rest=0.0;
+        self.flight=None;
         if self.director.is_some() {self.director=Some(Default::default());}
         Ok(())
+    }
+
+    /// Whether the camera could fly from here to somebody at this place. The exact end of the way is known only when they
+    /// are there, so this takes the shot that a flight begins with.
+    pub fn can_fly_to(&mut self,position: Vec3,renderer: &Renderer) -> bool {
+        let (Some(from),Some(_))=(self.shown,&self.world.me) else {return false;};
+        let mut orbit=crate::camera::OrbitCamera::behind(position,0,self.orbit.settings);
+        orbit.yaw=crate::flight::near_side(&from,orbit.target);
+        self.way_to(from,orbit,renderer).1.is_some()
+    }
+
+    /// As `recast`, for somebody so near that the picture goes on: those who were in it come back, and what they do, the
+    /// effects and the sounds don't stop.
+    pub fn empty_stage(&mut self) -> Result<killer_world::world::Everybody,String> {
+        let before=self.world.take_everybody();
+        let spawned=self.world.spawn_sequence;
+        // What the viewer did with the windows stays, and a new interface would take longer than a frame.
+        self.ui.next_character();
+        self.new_world();
+        self.world.spawn_sequence=spawned;
+        self.hovered=None;
+        self.camera_rest=0.0;
+        Ok(before)
+    }
+
+    /// The people of the next feed are there.
+    pub fn take_off(&mut self,renderer: &Renderer) {
+        let (Some(from),Some(me))=(self.shown,&self.world.me) else {return;};
+        self.orbit.follow(me.position);
+        let mut orbit=self.orbit.clone();
+        orbit.yaw=crate::flight::near_side(&from,orbit.target);
+        let (orbit,flight)=self.way_to(from,orbit,renderer);
+        self.orbit=orbit;
+        self.camera_turn=0.0;
+        self.camera_check=0.5;
+        self.flight=flight;
+        if let Some(director)=&mut self.director {
+            *director=Default::default();
+            if self.flight.is_some() {director.expect(self.orbit.yaw);}
+        }
+    }
+
+    /// Puts the camera where it has room around its target, and looks for a way there. Close to a wall there may be one only
+    /// to a place a little aside. Without any the first place counts.
+    fn way_to(&mut self,from: crate::flight::Look,orbit: crate::camera::OrbitCamera,renderer: &Renderer) -> (crate::camera::OrbitCamera,Option<crate::flight::Flight>) {
+        let view=crate::items::GeometryView {neighbours:&self.neighbours,lighting:&self.lights,bsp_tree:&self.level.bsp_tree,zones:self.zones};
+        let views=crate::items::views(&view,Some(renderer),orbit.target);
+        let spawned=self.solid_objects();
+        let engine=std::cell::RefCell::new((&mut self.client,&mut self.shared.collision));
+        // What can't be answered is in the way.
+        let hit=|from: Vec3,to: Vec3,extent: f32| {
+            let mut guard=engine.borrow_mut();
+            let (client,resources)=&mut *guard;
+            crate::walk_world::camera_hit(client,resources,&views,&spawned,from,to,extent)
+        };
+        let loaded=|at: Vec3|self.neighbours.is_loaded(killer_assets::tiles::TileId::of(at.x,at.y));
+        let mut first=None;
+        for aside in [0.0,0.9,-0.9] {
+            let mut orbit=orbit.clone();
+            orbit.yaw+=aside;
+            orbit.collide(|from,to|hit(from,to,0.1).ok().flatten());
+            if let Some(turn)=orbit.clearer_turn(|from,to|hit(from,to,0.1).ok().flatten()) {
+                orbit.turn(turn);
+                orbit.collide(|from,to|hit(from,to,0.1).ok().flatten());
+            }
+            let camera=orbit.camera();
+            // Terrain stops only what comes from above, so a way has to be clear in both directions.
+            let flight=crate::flight::Flight::plan(from,crate::flight::Look {eye:camera.eye,target:camera.target},|a,b,room|
+                loaded(b) && matches!(hit(a,b,room),Ok(None)) && matches!(hit(b,a,room),Ok(None)));
+            if flight.is_some() {return (orbit,flight);}
+            first.get_or_insert(orbit);
+        }
+        (first.unwrap_or(orbit),None)
     }
 
     pub fn key_bind(&mut self, vk: u32, pressed: bool) {
@@ -1079,7 +1167,19 @@ impl Runtime {
             self.camera_turn-=step;
             self.orbit.turn(step);
         }
-        let unshaken = self.orbit.camera();
+        let mut unshaken = self.orbit.camera();
+        if self.camera_rest>0.0 || self.turn_keys!=0.0 || !self.spectating {self.flight=None;}
+        if let Some(flight)=&mut self.flight {
+            let before=self.shown.map_or(unshaken.eye,|shown|shown.eye);
+            let next=flight.step(dt,crate::flight::Look {eye:unshaken.eye,target:unshaken.target})
+                .filter(|next|before.distance(next.eye)<1.0 || (trace(before,next.eye).is_none() && trace(next.eye,before).is_none()));
+            match next {
+                Some(next)=>(unshaken.eye,unshaken.target)=(next.eye,next.target),
+                None=>self.flight=None,
+            }
+        }
+        if self.flight.is_none() && let Some(director)=&mut self.director {director.arrived();}
+        self.shown=Some(crate::flight::Look {eye:unshaken.eye,target:unshaken.target});
         self.shakes.measure(dt);
         for quake in self.world.effects.take_earthquakes() {
             let (shake,sound)=killer_world::camera_shake::earthquake([quake.x,quake.y,quake.z],quake.intensity,quake.duration);

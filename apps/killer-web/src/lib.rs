@@ -20,6 +20,8 @@ pub mod network;
 pub mod protocol;
 #[cfg(any(target_arch = "wasm32", test))]
 mod director;
+#[cfg(any(target_arch = "wasm32", test))]
+mod flight;
 pub mod entry_events;
 pub mod table_cache;
 #[cfg(target_arch = "wasm32")]

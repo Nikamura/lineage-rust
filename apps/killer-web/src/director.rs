@@ -66,11 +66,13 @@ pub struct Director {
     foe: Option<(i32, bool)>,
     dead: bool,
     random: u32,
+    /// The camera is still on its way: the first shot waits for it, on this side.
+    arriving: Option<f32>,
 }
 
 impl Default for Director {
     fn default() -> Self {
-        Self { shot: None, age: 0.0, squeezed: 0.0, offset: Vec3::ZERO, seen: (0, Vec3::ZERO), foe: None, dead: false, random: 0x9e37_79b9 }
+        Self { shot: None, age: 0.0, squeezed: 0.0, offset: Vec3::ZERO, seen: (0, Vec3::ZERO), foe: None, dead: false, random: 0x9e37_79b9, arriving: None }
     }
 }
 
@@ -93,6 +95,16 @@ impl Director {
         self.shot = None;
     }
 
+    /// The camera comes from this side. Until `arrived` there is one quiet shot for it to go to.
+    pub fn expect(&mut self, yaw: f32) {
+        self.shot = None;
+        self.arriving = Some(yaw);
+    }
+
+    pub fn arrived(&mut self) {
+        self.arriving = None;
+    }
+
     #[cfg(test)]
     fn kind(&self) -> Option<Kind> {
         self.shot.map(|shot| shot.kind)
@@ -109,7 +121,7 @@ impl Director {
     /// something can move from the first point toward the second before it hits a wall.
     pub fn update(&mut self, dt: f32, me: &Subject, foe: Option<&Foe>, reached: f32, room: impl Fn(Vec3, Vec3) -> f32) -> View {
         let foe = foe.filter(|foe| foe.focus.distance(me.focus) < FAR_FOE);
-        self.age += dt;
+        if self.arriving.is_none() { self.age += dt; }
         let jumped = self.seen.0 != me.id || self.seen.1.distance(me.focus) > JUMP;
         self.seen = (me.id, me.focus);
         let now = foe.map(|foe| (foe.id, foe.dead));
@@ -124,7 +136,7 @@ impl Director {
                     shot.length = shot.length.min(self.age.max(SETTLED));
                 }
             }
-            self.squeezed = if reached < shot.distance * 0.5 { self.squeezed + dt } else { 0.0 };
+            self.squeezed = if self.arriving.is_none() && reached < shot.distance * 0.5 { self.squeezed + dt } else { 0.0 };
         }
         self.foe = now;
         self.dead = me.dead;
@@ -191,7 +203,7 @@ impl Director {
     fn choose(&mut self, me: &Subject, foe: Option<&Foe>, room: &impl Fn(Vec3, Vec3) -> f32) -> Shot {
         let last = self.shot.map(|shot| shot.kind);
         let kinds: &[Kind] = match foe {
-            _ if me.dead => &[Kind::Wide, Kind::Orbit],
+            _ if me.dead || self.arriving.is_some() => &[Kind::Wide, Kind::Orbit],
             Some(_) => &[Kind::Duel, Kind::Duel, Kind::Shoulder, Kind::Orbit, Kind::Wide],
             None if me.moving => &[Kind::Shoulder, Kind::Orbit, Kind::Wide],
             None => &[Kind::Orbit, Kind::Face, Kind::Wide],
@@ -199,6 +211,7 @@ impl Director {
         let first = (self.roll() * kinds.len() as f32) as usize;
         let side = if self.roll() < 0.5 { 1.0 } else { -1.0 };
         let around = self.roll() * 2.0 * PI;
+        let around = self.arriving.unwrap_or(around);
         let length = 6.0 + self.roll() * 5.0;
         let bulk = foe.map_or(0.0, |foe| foe.radius);
         let gap = foe.map_or(0.0, |foe| foe.focus.distance(me.focus));
@@ -216,12 +229,12 @@ impl Director {
                 Kind::Duel => (0.2, (gap * 1.2 + 130.0 + bulk * 2.0).clamp(230.0, 620.0)),
                 Kind::Face => (0.1, 150.0),
             };
-            for step in 0..6 {
+            for step in 0..6u32 {
                 let side = if step % 2 == 0 { side } else { -side };
                 let yaw = match Self::aim(kind, side, me, foe) {
                     Some(yaw) if step < 2 => yaw,
                     Some(_) => break,
-                    None => around + step as f32 * PI / 3.0,
+                    None => around + side * step.div_ceil(2) as f32 * PI / 3.0,
                 };
                 let shot = Shot { kind, side, yaw, pitch, distance, length };
                 let focus = me.focus + Self::offset(&shot, me, foe, room);
@@ -280,6 +293,23 @@ mod tests {
             assert_ne!(pair[0].1, pair[1].1);
         }
         assert!(cuts.iter().any(|cut| cut.1 == Kind::Duel));
+    }
+
+    #[test]
+    fn the_first_shot_waits_for_the_camera_on_the_side_it_comes_from() {
+        for seed in 1..40 {
+            let mut director = Director { random: seed * 7919, ..Default::default() };
+            director.expect(1.0);
+            // The camera is still far away, and a wall nearby does not matter yet.
+            for frame in 0..300 {
+                let view = director.update(FRAME, &me(), Some(&foe()), 10.0, OPEN);
+                assert!(frame > 0 || (view.yaw - 1.0).abs() < 0.01);
+                assert!(matches!(director.kind(), Some(Kind::Orbit | Kind::Wide)) && (view.yaw - 1.0).abs() < 0.8);
+            }
+            director.arrived();
+            let cuts = run(&mut director, 12.0, &me(), Some(&foe()), OPEN);
+            assert!(cuts[0].0 >= 3.0, "the shot is still worth its time: {cuts:?}");
+        }
     }
 
     #[test]

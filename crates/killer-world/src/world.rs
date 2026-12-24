@@ -203,6 +203,7 @@ pub struct Entity {
 }
 
 pub type Player = Entity;
+pub type Everybody = rustc_hash::FxHashMap<i32, Entity>;
 
 pub const SKILL_SPEED_PER_ATK_SPD: f32 = 1.0 / 333.0;
 pub const WHITE_NAME_COLOR: i32 = 0xffffff;
@@ -1141,6 +1142,8 @@ pub struct World {
     pub still: bool,
     /// `me` is somebody else's character: it follows the server like any other pawn, instead of leading it.
     pub spectating: bool,
+    /// A packet has said whether `me` sits, stands or plays dead, which a UserInfo doesn't.
+    pub posture_told: bool,
     pub teleport_announce: bool,
     pub rotation_rates: killer_assets::pawn_rotation::RotationRates,
     pub enter_events: std::collections::HashMap<u32, l2_dat::entereventgrp::EnterEvent>,
@@ -1245,6 +1248,7 @@ impl World {
                         let mut fresh = fresh;
                         fresh.anim.push(Trigger::Spawn);
                         self.me = Some(fresh);
+                        self.posture_told = false;
                     }
                 }
                 if let Some(me) = self.me.as_mut() {
@@ -1354,6 +1358,12 @@ impl World {
             self.duel.clear();
         }
         self.track_walk_ahead(event);
+        self.posture_told |= match event {
+            WorldEvent::MoveToLocation(m) => self.is_me(m.object_id),
+            WorldEvent::ChangeWaitType(c) => self.is_me(c.object_id),
+            WorldEvent::ChairSit(c) => self.is_me(c.object_id),
+            _ => false,
+        };
         match event {
             WorldEvent::CharInfo(c) => {
                 self.see(Entity::from_char_info(c));
@@ -2863,6 +2873,51 @@ impl World {
         }
     }
 
+    /// Everybody in this world, for the one after it.
+    pub fn take_everybody(&mut self) -> Everybody {
+        let mut everybody = std::mem::take(&mut self.entities);
+        everybody.extend(self.me.take().map(|me| (me.object_id, me)));
+        everybody
+    }
+
+    /// This world was filled anew by somebody who stands in the same place. Whoever was `before` in the picture goes on with
+    /// what they do, from where they were, instead of appearing again.
+    pub fn go_on_from(&mut self, before: &mut Everybody) {
+        // A UserInfo says neither whether they sit nor whether they only play dead.
+        if !self.posture_told && let Some(me) = &mut self.me && let Some(known) = before.get(&me.object_id) {
+            (me.sitting, me.fake_dead) = (known.sitting, known.fake_dead);
+        }
+        for fresh in self.entities.values_mut().chain(&mut self.me) {
+            let Some(known) = before.remove(&fresh.object_id) else { continue };
+            if std::mem::discriminant(&known.kind) != std::mem::discriminant(&fresh.kind) || known.vehicle.is_some() || fresh.vehicle.is_some() {
+                continue;
+            }
+            let near = movement::planar_distance(known.position, fresh.position) <= movement::ADJUST_DISTANCE;
+            if matches!(fresh.kind, EntityKind::Item { .. }) {
+                if near { *fresh = known; }
+                continue;
+            }
+            // They can have died just now, and still have to fall.
+            let same = known.sitting == fresh.sitting && known.mount == fresh.mount && known.fake_dead == fresh.fake_dead
+                && (known.dead == fresh.dead || fresh.anim.pending.contains(&Trigger::Die));
+            if !same || !near { continue; }
+            let pending = std::mem::replace(&mut fresh.anim, known.anim).pending;
+            fresh.anim.pending.extend(pending.into_iter().filter(|trigger| *trigger != Trigger::Spawn));
+            fresh.spawned = known.spawned;
+            fresh.casting = fresh.casting.or(known.casting);
+            fresh.hp = fresh.hp.or(known.hp);
+            fresh.mp = fresh.mp.or(known.mp);
+            fresh.cp = fresh.cp.or(known.cp);
+            fresh.swimming = known.swimming;
+            fresh.on_water_floor = known.on_water_floor;
+            (fresh.name_blink, fresh.name_blink_elapsed) = (known.name_blink, known.name_blink_elapsed);
+            // They turn to where the server has them, as at any other correction.
+            fresh.heading = known.heading;
+            let place = std::mem::replace(&mut fresh.position, known.position);
+            if fresh.dest.is_none() { movement::rest_at(fresh, place); }
+        }
+    }
+
     pub fn apply_shop_preview_info(&mut self, info: &ShopPreviewInfo, body_part: impl Fn(i32) -> Option<u32>) {
         use l2_dat::armorgrp::body_part::{ALLDRESS, ONEPIECE};
         use l2_net::game::{EQUIP_BACK, EQUIP_CHEST, EQUIP_FEET, EQUIP_GLOVES, EQUIP_HAIR, EQUIP_HEAD, EQUIP_LEGS, EQUIP_LHAND, EQUIP_LRHAND, EQUIP_RHAND};
@@ -3249,6 +3304,80 @@ mod tests {
         assert_eq!(world.appendix.effects(3), 0);
         world.apply_world(&WorldEvent::DeleteObject(l2_net::game::DeleteObject { object_id: 3 }));
         assert_eq!(world.appendix.ids().collect::<Vec<_>>(), vec![2]);
+    }
+
+    #[test]
+    fn whoever_two_viewers_both_see_goes_on_in_the_second_picture() {
+        use l2_net::game::{Die, MoveToLocation};
+        let info = |id: i32, x: i32| { let mut info = char_info(id); (info.x, info.y, info.sitting) = (x, 0, id == 2); WorldEvent::CharInfo(Box::new(info)) };
+        let mut first = World { spectating: true, me: Some(Entity::from_user_info(&head())), ..World::default() };
+        let old_me = first.me.as_ref().unwrap().object_id;
+        for (id, x) in [(2, 0), (3, 100), (4, 200), (5, 300)] { first.apply_world(&info(id, x)); }
+        for entity in first.entities.values_mut().chain(&mut first.me) {
+            entity.anim.pending.clear();
+            entity.anim.channel.sequence = Some("Dance".into());
+            entity.position.x += 20.0;
+        }
+        let spawned = first.entities[&2].spawned;
+        let old_place = first.me.as_ref().unwrap().position;
+
+        // 2 is watched now, the one watched before is among the others, 3 walks off, 4 has died, 5 is somewhere else, 6 is new.
+        let mut second = World { spectating: true, spawn_sequence: first.spawn_sequence, ..World::default() };
+        let mut user = head();
+        (user.object_id, user.x, user.y) = (2, 0, 0);
+        second.apply(&SessionEvent::UserInfo(Box::new(user)));
+        second.apply_world(&info(old_me, old_place.x as i32));
+        second.entities.get_mut(&old_me).unwrap().position.y = old_place.y;
+        for (id, x) in [(3, 100), (4, 200), (5, 900), (6, 50)] { second.apply_world(&info(id, x)); }
+        second.apply_world(&WorldEvent::MoveToLocation(MoveToLocation { object_id: 3, to_x: 500, to_y: 0, to_z: 0, x: 100, y: 0, z: 0 }));
+        second.apply_world(&WorldEvent::Die(Die { object_id: 4, to_village: false, to_hideout: false, to_castle: false, to_siege_hq: false, sweepable: false, to_fixed_spot: false }));
+        let mut before = first.take_everybody();
+        assert_eq!(before.len(), 5);
+        second.go_on_from(&mut before);
+
+        assert!(before.is_empty() && !second.entities.contains_key(&2), "nobody is there twice");
+        let me = second.me.as_ref().unwrap();
+        assert_eq!((me.anim.current(), me.position.x, me.spawned, me.sitting), (Some("Dance"), 20.0, spawned, true));
+        assert_eq!(second.entities[&old_me].rest.unwrap().place.x, old_place.x);
+        assert!(me.anim.pending.is_empty(), "no new entrance");
+        assert_eq!(second.entities[&old_me].anim.current(), Some("Dance"));
+        assert_eq!(second.entities[&old_me].position.truncate(), old_place.truncate());
+        let walker = &second.entities[&3];
+        assert!(walker.position.x == 120.0 && walker.dest.is_some() && walker.rest.is_none());
+        assert_eq!(second.entities[&4].anim.pending, [Trigger::Die]);
+        assert!(second.entities[&4].dead);
+        assert_eq!((second.entities[&5].position.x, second.entities[&5].anim.current()), (900.0, None));
+        assert!(second.entities[&6].spawned > spawned && second.entities[&6].anim.pending == [Trigger::Spawn]);
+    }
+
+    #[test]
+    fn whoever_sat_down_or_got_up_during_the_exchange_stays_so() {
+        use l2_net::game::MoveToLocation;
+        let id = head().object_id;
+        let wait = |kind: i32| WorldEvent::ChangeWaitType(ChangeWaitType { object_id: id, kind, sitting: kind == 0, x: 0, y: 0, z: 0 });
+        let walk = WorldEvent::MoveToLocation(MoveToLocation { object_id: id, to_x: 500, to_y: 0, to_z: 0, x: 0, y: 0, z: 0 });
+        // How they were, what the new feed says about it, and how they are then: sitting, playing dead.
+        for (was, said, are) in [
+            ((true, false), vec![], (true, false)),
+            ((false, true), vec![], (false, true)),
+            ((true, false), vec![walk.clone()], (false, false)),
+            ((true, false), vec![wait(1)], (false, false)),
+            ((true, false), vec![wait(1), walk.clone()], (false, false)),
+            ((false, true), vec![wait(3)], (false, false)),
+            ((false, true), vec![walk], (false, false)),
+            ((false, false), vec![wait(0)], (true, false)),
+            ((false, false), vec![wait(2)], (false, true)),
+        ] {
+            let mut first = World { spectating: true, me: Some(Entity::from_user_info(&head())), ..World::default() };
+            let me = first.me.as_mut().unwrap();
+            (me.sitting, me.fake_dead) = was;
+            let mut second = World { spectating: true, ..World::default() };
+            second.apply(&SessionEvent::UserInfo(Box::new(head())));
+            for event in &said { second.apply_world(event); }
+            second.go_on_from(&mut first.take_everybody());
+            let me = second.me.as_ref().unwrap();
+            assert_eq!((me.sitting, me.fake_dead), are, "{was:?} {said:?}");
+        }
     }
 
     #[test]

@@ -1092,6 +1092,46 @@ mod tests {
         assert!(!next.desktop.window(Id::INVENTORY).unwrap().visible);
     }
 
+    /// When the camera flies to the next character the interface isn't made anew.
+    #[test]
+    fn the_next_character_finds_every_window_as_it_is_and_nothing_of_the_last_one() {
+        let player = |id: i32, name: &str| {
+            let mut world = World { me: Some(killer_world::world::Entity { name: name.into(), ..game::me() }), ..Default::default() };
+            world.inventory.items = (0..150).map(|item| l2_net::game::packets::InventoryItem { object_id: id + item, item_id: 57 + item, count: 1, ..Default::default() }).collect();
+            world
+        };
+        let (first, second) = (player(1000, "First"), player(5000, "Second"));
+        let mut viewer = Viewer::default();
+        let mut ui = watch(&mut viewer, (1300, 731), 8);
+        ui.sync_windows(&first, None, Instant::now());
+        drag(&mut viewer, &mut ui, (40, 20), (640, 420));
+        viewer.key(0x56);
+        frame(&mut viewer, &mut ui, 8);
+        let bag = rect(&ui, Id::INVENTORY);
+        viewer.wheel(&mut ui, bag.x + GRID_RECT.x + 20, bag.y + GRID_RECT.y + 20, -3.);
+        click_tab(&mut viewer, &mut ui, 2);
+        ui.shortcut.set_page(3);
+        ui.toggle_target_info();
+        frame(&mut viewer, &mut ui, 8);
+        // One of the windows is on its way when the exchange comes.
+        let status = rect(&ui, Id::STATUS);
+        viewer.pointer(&mut ui, "down", status.x + 40, status.y + 20, 0);
+        let state = |ui: &GameUi| (visible(ui), ui.keys.inventory.scroll_row, ui.chat.active_tab, ui.shortcut.page, ui.target_expanded);
+        let before = state(&ui);
+        assert!(before.1 > 0 && before.2 == 2 && before.3 == 3 && before.4);
+        ui.next_character();
+        assert!(ui.chat.is_silent() && ui.keys.inventory.items.is_empty() && ui.take_commands().is_empty());
+        // The new feed brings its own past.
+        ui.chat.ingest(&ChatEntry::new(0, "Somebody", "Hello"));
+        ui.sync_windows(&second, None, Instant::now());
+        frame(&mut viewer, &mut ui, 8);
+        assert_eq!(state(&ui), before);
+        assert!(ui.keys.inventory.items.len() == 150 && ui.keys.inventory.items.iter().all(|item| item.object_id >= 5000));
+        viewer.pointer(&mut ui, "move", status.x + 60, status.y + 30, 0);
+        frame(&mut viewer, &mut ui, 8);
+        assert_eq!((rect(&ui, Id::STATUS).x, rect(&ui, Id::STATUS).y), (status.x + 20, status.y + 10), "still in the hand");
+    }
+
     #[test]
     fn a_moved_window_stays_there_on_every_channel_and_visit() {
         let mut viewer = Viewer::default();
