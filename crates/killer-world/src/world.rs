@@ -1157,7 +1157,7 @@ pub struct World {
     pub teleport_fades: bool,
     /// The ground isn't there yet. Everybody stays where the server last put them, and goes on once this is off.
     pub still: bool,
-    /// Everybody but `me` whose map tile isn't there yet, although mine is. They go along at the heights the server names, and
+    /// Everybody but `me` whose map tile isn't there yet. They go along at the heights the server names, and
     /// don't fall. `ground_under` and `people_with_new_ground` keep this.
     pub groundless: std::collections::HashSet<i32>,
     /// `me` is somebody else's character: it follows the server like any other pawn, instead of leading it.
