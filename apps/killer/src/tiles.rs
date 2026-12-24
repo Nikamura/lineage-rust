@@ -92,6 +92,11 @@ impl NeighbourSet {
         tile == self.window.main || self.tiles.contains_key(&tile.name())
     }
 
+    /// Whether there is ground for whoever stands here.
+    pub fn covers(&self, position: Vec3) -> bool {
+        self.is_loaded(TileId::of(position.x, position.y))
+    }
+
     pub fn level_of(&self, tile: TileId) -> Option<Arc<Level>> {
         if tile == self.window.main {
             return Some(self.main_level.clone());

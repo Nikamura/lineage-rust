@@ -19,6 +19,17 @@ pub fn step(entity: &mut Entity, dt: f32) {
     physics_rotation(entity, dt);
 }
 
+/// As `step`, for somebody whose ground isn't loaded: they go straight from one height the server named to the next.
+/// The server says neither where a walk ends nor where somebody dies on the way, so waiting where it began would be wrong.
+pub fn step_without_ground(entity: &mut Entity, dt: f32) {
+    let (from, dest) = (entity.position, entity.dest);
+    step(entity, dt);
+    entity.blocked = false;
+    let Some(dest) = dest.filter(|_| !entity.swimming) else { return };
+    let (whole, left) = (planar_distance(from, dest), planar_distance(entity.position, dest));
+    entity.position.z = if has_reached(entity, dest) { dest.z } else { dest.z + (from.z - dest.z) * (left / whole).min(1.0) };
+}
+
 pub fn physics_rotation(entity: &mut Entity, dt: f32) {
     if entity.heading == entity.desired_heading {
         return;
@@ -128,6 +139,20 @@ pub fn add_move_to(entity: &mut Entity, origin: Vec3, dest: Vec3) {
         entity.speed_bonus = (actual - path) / entity.speed_bonus_left;
     }
     entity.dest = Some(dest);
+}
+
+/// As `adjust_pawn_location`, or `exact`ly there. The place of a passenger is the ship's to say.
+pub fn put_near(entity: &mut Entity, position: Vec3, exact: bool) {
+    if exact && entity.vehicle.is_none() {
+        entity.position = position;
+    } else {
+        adjust_pawn_location(entity, position);
+    }
+}
+
+/// Whether a walk to `dest` is over here.
+pub fn has_reached(entity: &Entity, dest: Vec3) -> bool {
+    planar_distance(entity.position, dest) <= entity.collision_radius.min(REACHED_RADIUS_CAP)
 }
 
 pub fn adjust_pawn_location(entity: &mut Entity, position: Vec3) -> bool {

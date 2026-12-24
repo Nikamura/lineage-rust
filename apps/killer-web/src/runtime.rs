@@ -1,5 +1,6 @@
 #[path = "options.rs"]
 pub(crate) mod options;
+use killer_world::world::Ground;
 use crate::characters::{self, CharacterCache, DisplaySettings, Frame};
 use crate::loader::{LoadRequest, LoadResult, Shared};
 use crate::ui2d::{self, GameUi};
@@ -320,7 +321,7 @@ impl Runtime {
             self.world.apply_shop_preview_info(info,|id|u32::try_from(id).ok().and_then(|id|self.tables.armorgrp.get(&id)).map(|armor|armor.body_part));
         }
         if matches!(event,killer_world::session::SessionEvent::UserInfo(_))
-            && let Some(me)=&mut self.world.me {
+            && let Some(me)=self.world.me.as_mut().filter(|me|!self.picture_gone && self.neighbours.covers(me.position)) {
             let view=crate::items::GeometryView {neighbours:&self.neighbours,lighting:&self.lights,bsp_tree:&self.level.bsp_tree,zones:self.zones};
             let solid=solid_under(&mut self.client,&mut self.shared.collision,&view,Some(renderer),me);
             let ground=self.neighbours.ground_at(me.position,&self.ground);
@@ -340,12 +341,15 @@ impl Runtime {
                 _=>0.0,
             };
             if let Some(object_id)=event.placed_object()
+                && let ground_under=self.world.ground_under(object_id,|at|!self.picture_gone && self.neighbours.covers(at))
+                && ground_under!=Ground::Missing
                 && let Some(entity)=self.world.entity_mut(object_id) {
                 let view=crate::items::GeometryView {neighbours:&self.neighbours,lighting:&self.lights,bsp_tree:&self.level.bsp_tree,zones:self.zones};
                 let solid=solid_under(&mut self.client,&mut self.shared.collision,&view,Some(renderer),entity);
                 let ground=self.neighbours.ground_at(entity.position,&self.ground);
                 let stood=if !event.is_about_a_present_object(placed_from.is_some()) {ground.place_with(entity,solid)}
-                    else if self.walk_state.is_swimming(object_id) {ground.unbury_with(entity,carried,solid)} else {ground.settle_with(entity,carried,solid)};
+                    else if self.walk_state.is_swimming(object_id) {ground.unbury_with(entity,carried,solid)}
+                    else if ground_under==Ground::New {ground.place_with(entity,solid)} else {ground.settle_with(entity,carried,solid)};
                 self.walk_state.stood(object_id,stood,!self.spectating && self.world.is_me(object_id));
             }
             if self.spectating && let killer_world::WorldEvent::ValidateLocation(at)=event {
@@ -504,13 +508,27 @@ impl Runtime {
         self.held=None;
         self.world.still=false;
         let me=self.world.me.as_ref().map(|me|me.object_id);
-        for entity in self.world.me.iter_mut().chain(self.world.entities.values_mut()) {
+        // Whoever is on another tile waits for that one.
+        self.world.people_with_new_ground(|at|self.neighbours.covers(at));
+        for entity in self.world.me.iter_mut().chain(self.world.entities.values_mut()).filter(|entity|self.neighbours.covers(entity.position)) {
             let view=crate::items::GeometryView {neighbours:&self.neighbours,lighting:&self.lights,bsp_tree:&self.level.bsp_tree,zones:self.zones};
             let solid=solid_under(&mut self.client,&mut self.shared.collision,&view,None,entity);
             let stood=self.neighbours.ground_at(entity.position,&self.ground).place_with(entity,solid);
             self.walk_state.stood(entity.object_id,stood,!self.spectating && me==Some(entity.object_id));
         }
         if std::mem::take(&mut self.place_owed) {self.report_place();}
+    }
+
+    /// Whoever was on another tile before that one came now gets onto its ground.
+    fn put_on_new_ground(&mut self,people: Vec<i32>,renderer: &Renderer) {
+        for object_id in people {
+            let Some(entity)=self.world.entities.get_mut(&object_id) else {continue;};
+            let view=crate::items::GeometryView {neighbours:&self.neighbours,lighting:&self.lights,bsp_tree:&self.level.bsp_tree,zones:self.zones};
+            let solid=solid_under(&mut self.client,&mut self.shared.collision,&view,Some(renderer),entity);
+            let ground=self.neighbours.ground_at(entity.position,&self.ground);
+            let stood=if self.walk_state.is_swimming(object_id) {ground.unbury_with(entity,0.0,solid)} else {ground.place_with(entity,solid)};
+            self.walk_state.stood(object_id,stood,false);
+        }
     }
 
     /// Whoever came here before the ground did now gets onto it.
@@ -551,7 +569,7 @@ impl Runtime {
     /// A watched character has nobody to report its place to the server, so nothing else would bring it back up after
     /// falling through a gap.
     fn recover_height(&mut self,object_id: i32,server: Vec3,renderer: &Renderer) {
-        if self.walk_state.is_swimming(object_id) {return;}
+        if self.walk_state.is_swimming(object_id) || self.world.groundless.contains(&object_id) {return;}
         let Some((position,height))=self.world.entity(object_id).map(|entity|(entity.position,entity.collision_height)) else {return;};
         let view=crate::items::GeometryView {neighbours:&self.neighbours,lighting:&self.lights,bsp_tree:&self.level.bsp_tree,zones:self.zones};
         let views=crate::items::views(&view,Some(renderer),position);
@@ -1078,7 +1096,7 @@ impl Runtime {
         self.ferries.sync(&self.world,renderer);
         renderer.tick_movers(dt);
         self.moving_trace.sync(renderer);
-        let before=self.walk_state.snapshot(&self.world);
+        let mut before=self.walk_state.snapshot(&self.world);
         self.world.pawn_clipping=self.display.pawn_clipping;
         self.world.keep_min_frame_rate=self.options.keep_min_frame_rate;
         // The fade forgets everyone at the end. A feed has already shown who is at the destination by then.
@@ -1093,6 +1111,8 @@ impl Runtime {
         self.stop_at_the_edge();
         // Without the ground everybody would fall.
         if !before.is_empty() && !self.world.still {
+            let landing=self.walk_state.sort_out_groundless(&mut self.world,&mut before,|at|self.neighbours.covers(at));
+            self.put_on_new_ground(landing,renderer);
             let origin=self.world.me.as_ref().map_or(Vec3::ZERO,|me|me.position);
             let view=crate::items::GeometryView {neighbours:&self.neighbours,lighting:&self.lights,bsp_tree:&self.level.bsp_tree,zones:self.zones};
             let views=crate::items::views(&view,Some(renderer),origin);
@@ -1219,7 +1239,7 @@ impl Runtime {
         if let Some(done)=self.fade.update(dt) && done.id==killer_world::observer::TELEPORT_FADE_ID {
             if self.world.observer_fade_done() {
                 let announce=std::mem::take(&mut self.world.teleport_announce);
-                if announce && let Some(me)=self.world.me.as_mut() {
+                if announce && let Some(me)=self.world.me.as_mut().filter(|me|!self.picture_gone && self.neighbours.covers(me.position)) {
                     let view=crate::items::GeometryView {neighbours:&self.neighbours,lighting:&self.lights,bsp_tree:&self.level.bsp_tree,zones:self.zones};
                     let solid=solid_under(&mut self.client,&mut self.shared.collision,&view,Some(renderer),me);
                     self.neighbours.ground_at(me.position,&self.ground).place_with(me,solid);
