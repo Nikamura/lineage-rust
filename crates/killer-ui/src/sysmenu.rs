@@ -77,6 +77,11 @@ impl SysMenuButton {
         Rect::new(BUTTON_X, BUTTON_Y + BUTTON_STEP * self.index() as i32, BUTTON_SIZE, BUTTON_SIZE)
     }
 
+    /// The icon and the text beside it. The original only reacts to the icon, but a finger goes for the word.
+    pub fn row(self) -> Rect {
+        Rect { w: SYSMENU_SIZE.0 - 2 * BUTTON_X, ..self.rect() }
+    }
+
     pub fn label(self, sysstring: &str) -> String {
         match self {
             SysMenuButton::Community => format!("{sysstring} {ALT_B}"),
@@ -106,7 +111,7 @@ pub fn grip() -> Rect {
 }
 
 pub fn button_at(x: i32, y: i32) -> Option<SysMenuButton> {
-    SysMenuButton::ALL.into_iter().find(|b| b.rect().contains(x, y))
+    SysMenuButton::ALL.into_iter().find(|b| b.row().contains(x, y))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -174,12 +179,24 @@ mod tests {
         assert_eq!(button_at(20, 40), Some(SysMenuButton::Community));
         assert_eq!(button_at(48, 286), Some(SysMenuButton::ExitGame));
         assert_eq!(button_at(13, 65), None);
-        assert_eq!(button_at(60, 40), None);
         assert_eq!(
             SysMenuButton::ALL.map(|b| b.control_id()),
             [0xf0f024, 0xf0f022, 0xf0f006, 0xf0f023, 0xf0f007, 0xf0f008, 0xf0f009]
         );
         assert_eq!(SysMenuButton::ALL.map(|b| b.sysstring()), [387, 711, 145, 470, 146, 147, 148]);
+    }
+
+    #[test]
+    fn the_text_of_an_entry_works_like_its_icon() {
+        for button in SysMenuButton::ALL {
+            let y = BUTTON_Y + BUTTON_STEP * button.index() as i32;
+            assert_eq!(button_at(LABEL_X, y + LABEL_Y - BUTTON_Y), Some(button), "the first letter of {button:?}");
+            assert_eq!(button_at(SYSMENU_SIZE.0 - BUTTON_X - 1, y + BUTTON_SIZE - 1), Some(button), "the far end of {button:?}");
+            assert_eq!(button_at(60, y + BUTTON_SIZE), None, "between two entries");
+        }
+        assert_eq!(button_at(60, TITLE_HEIGHT + 2), None);
+        assert_eq!(button_at(BUTTON_X - 1, 40), None);
+        assert_eq!(button_at(SYSMENU_SIZE.0 - BUTTON_X, 40), None);
     }
 
     #[test]
