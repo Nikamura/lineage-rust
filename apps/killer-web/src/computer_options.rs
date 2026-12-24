@@ -6,6 +6,9 @@ use killer_ui::ini::parse_ini;
 /// Says in the player's option file that `for_a_computer` has been through it.
 const MARK: (&str, &str) = ("Video", "SharpOnComputers");
 
+/// Says in the player's option file that `with_shadows` has nothing left to do.
+const SHADOW_MARK: (&str, &str) = ("Video", "ShadowsOnComputers");
+
 /// How far away people are drawn, as "Lower Detail" does in this client. The shipped range, two thirds of it, hides a fifth of
 /// Giran's square from a player in its corner.
 pub const PAWN_CLIPPING: f32 = 1.5;
@@ -16,19 +19,35 @@ pub const PAWN_CLIPPING: f32 = 1.5;
 /// it. So it is switched off once for everybody, and the mark leaves what the player chooses afterwards alone. A player who
 /// switched it off before keeps the rest of their options too.
 ///
-/// "Lower Detail" also hides the shadows under people, and they stay hidden until the player asks for them.
+/// "Lower Detail" also hides the shadows under people, so they appear with it off.
 pub fn for_a_computer(text: &str) -> Option<String> {
     let ini = parse_ini(text);
     if ini.get(MARK.0, MARK.1).is_some() {
         return None;
     }
-    let mut edits = vec![ConfigEdit::boolean(MARK.0, MARK.1, 1)];
+    let mut edits = vec![ConfigEdit::boolean(MARK.0, MARK.1, 1), ConfigEdit::boolean(SHADOW_MARK.0, SHADOW_MARK.1, 1)];
     if ini.bool("Video", "IsKeepMinFrameRate") != Some(false) {
         edits.push(ConfigEdit::boolean("Video", "IsKeepMinFrameRate", 0));
-        edits.push(ConfigEdit::boolean("Video", "PawnShadow", 0));
+        edits.push(ConfigEdit::boolean("Video", "PawnShadow", 1));
         if ini.get("ClippingRange", "Pawn").and_then(|range| range.parse().ok()).unwrap_or(1.0) < PAWN_CLIPPING {
             edits.push(ConfigEdit::new("ClippingRange", "Pawn", format!("{PAWN_CLIPPING:.6}")));
         }
+    }
+    Some(edit_ini(text, &edits))
+}
+
+/// The option file with the shadows under people on, or nothing if that has been done before.
+///
+/// `for_a_computer` used to switch them off, so a file it has been through may say so without the player having chosen it.
+/// One it has not been through holds the player's own choice, and whoever went back to "Lower Detail" keeps that as it is.
+pub fn with_shadows(text: &str) -> Option<String> {
+    let ini = parse_ini(text);
+    if ini.get(SHADOW_MARK.0, SHADOW_MARK.1).is_some() {
+        return None;
+    }
+    let mut edits = vec![ConfigEdit::boolean(SHADOW_MARK.0, SHADOW_MARK.1, 1)];
+    if ini.get(MARK.0, MARK.1).is_some() && ini.bool("Video", "IsKeepMinFrameRate") == Some(false) {
+        edits.push(ConfigEdit::boolean("Video", "PawnShadow", 1));
     }
     Some(edit_ini(text, &edits))
 }
@@ -126,7 +145,7 @@ mod tests {
     #[test]
     fn a_computer_starts_sharp_and_sees_people_as_far_as_before() {
         let ini = parse_ini(&for_a_computer(SHIPPED).unwrap());
-        assert_eq!((ini.bool("Video", "IsKeepMinFrameRate"), ini.bool("Video", "RenderDeco"), ini.bool("Video", "PawnShadow")), (Some(false), Some(true), Some(false)));
+        assert_eq!((ini.bool("Video", "IsKeepMinFrameRate"), ini.bool("Video", "RenderDeco"), ini.bool("Video", "PawnShadow")), (Some(false), Some(true), Some(true)));
         assert_eq!(ini.get("ClippingRange", "Pawn"), Some("1.500000"));
         assert_eq!((ini.get("ClippingRange", "Terrain"), ini.bool("Game", "MyName")), (Some("4.000000"), Some(true)));
     }
@@ -137,6 +156,58 @@ mod tests {
         assert_eq!(for_a_computer(&sharp), None);
         let chosen = edit_ini(&sharp, &[ConfigEdit::boolean("Video", "IsKeepMinFrameRate", 1), ConfigEdit::boolean("Video", "PawnShadow", 1), ConfigEdit::new("ClippingRange", "Pawn", "1.000000")]);
         assert_eq!(for_a_computer(&chosen), None);
+    }
+
+    /// What `for_a_computer` left behind while shadows started off.
+    fn saved_without_shadows() -> String {
+        SHIPPED.replace("PawnShadow=True", "PawnShadow=False\r\nSharpOnComputers=True").replace("IsKeepMinFrameRate=True", "IsKeepMinFrameRate=False")
+    }
+
+    fn shadows(text: &str) -> Option<bool> { parse_ini(text).bool("Video", "PawnShadow") }
+
+    #[test]
+    fn a_saved_file_gets_shadows_once() {
+        let saved = saved_without_shadows();
+        assert_eq!(for_a_computer(&saved), None);
+        let on = with_shadows(&saved).unwrap();
+        assert_eq!(shadows(&on), Some(true));
+        assert_eq!(parse_ini(&on).get("ClippingRange", "Pawn"), Some("1.000000"));
+        let off_again = edit_ini(&on, &[ConfigEdit::boolean("Video", "PawnShadow", 0)]);
+        assert_eq!(with_shadows(&off_again), None, "a later choice stays");
+    }
+
+    #[test]
+    fn a_new_player_who_switches_shadows_off_keeps_that() {
+        let new = for_a_computer(SHIPPED).unwrap();
+        let off = edit_ini(&new, &[ConfigEdit::boolean("Video", "PawnShadow", 0)]);
+        assert_eq!((for_a_computer(&off), with_shadows(&off)), (None, None));
+    }
+
+    #[test]
+    fn shadows_leave_earlier_choices_alone() {
+        let lower = saved_without_shadows().replace("IsKeepMinFrameRate=False", "IsKeepMinFrameRate=True");
+        let ini = parse_ini(&with_shadows(&lower).unwrap());
+        assert_eq!((ini.bool("Video", "IsKeepMinFrameRate"), ini.bool("Video", "PawnShadow")), (Some(true), Some(false)));
+        let on = saved_without_shadows().replace("PawnShadow=False", "PawnShadow=True");
+        assert_eq!(shadows(&with_shadows(&on).unwrap()), Some(true));
+        // Sharp and without shadows before this client ever touched the file: both are the player's own.
+        let own = SHIPPED.replace("IsKeepMinFrameRate=True", "IsKeepMinFrameRate=False").replace("PawnShadow=True", "PawnShadow=False");
+        let once = for_a_computer(&own).unwrap();
+        assert_eq!((shadows(&once), with_shadows(&once)), (Some(false), None));
+        assert_eq!(shadows(&with_shadows(&own).unwrap()), Some(false));
+    }
+
+    #[test]
+    fn the_steps_of_touch_controls_bring_no_shadows() {
+        // Touch controls only go through the sound steps (`startingOptions` in worker.js).
+        for saved in [SHIPPED.to_owned(), saved_without_shadows()] {
+            let after = with_sound(&saved).unwrap();
+            let after = mute_is_heeded(&after).unwrap();
+            let (before, after) = (parse_ini(&saved), parse_ini(&after));
+            for key in ["PawnShadow", "IsKeepMinFrameRate", SHADOW_MARK.1] {
+                assert_eq!(after.get("Video", key), before.get("Video", key), "{key}");
+            }
+        }
     }
 
     #[test]

@@ -691,11 +691,11 @@ impl WebClient {
         Ok(count)
     }
 
-    /// Gives this browser the options a computer starts with, once.
+    /// Gives this browser the options a computer starts with, once, and shadows to one that got them before shadows were among them.
     pub fn start_sharp(&mut self) -> Result<(), JsValue> {
         let mut client = killer_assets::client::Client::open(std::path::Path::new("/client")).map_err(error)?;
         let saved = client.read_system_text("option.ini").map_err(error)?;
-        if let Some(text) = crate::computer_options::for_a_computer(&saved) {
+        if let Some(text) = crate::computer_options::for_a_computer(&saved).or_else(|| crate::computer_options::with_shadows(&saved)) {
             client.write_system_text("option.ini", &text).map_err(error)?;
         }
         Ok(())
