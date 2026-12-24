@@ -404,10 +404,10 @@ impl WebClient {
         self.leave_feed();
         self.pending_events.clear();
         self.entry_events.clear();
-        let begun=self.loading_world.take().is_some();
-        let arrived=behind && self.pending_world.is_none();
-        self.pending_world=None;
-        if !begun && !arrived {return;}   // The old picture still stands.
+        self.loading_world=None;
+        // The old picture stands until the next world is begun. After that it is gone, also between two attempts.
+        let stands=if self.pending_world.take().is_some() {self.runtime.is_some()} else {!behind};
+        if stands {return;}
         if let Some(mut runtime)=self.runtime.take() {
             self.viewer=std::mem::take(&mut runtime.viewer);
             runtime.audio.stop();
