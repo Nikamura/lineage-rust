@@ -1715,7 +1715,9 @@ impl World {
             WorldEvent::Duel(event) => {
                 self.duel.apply(event);
                 if let DuelEvent::Ask { name, party } = event {
-                    self.dialogs.push(Dialog::Duel { challenger: name.clone(), party: *party });
+                    // The server lets one challenge run at a time, so an older one still waiting here has run out.
+                    self.dialogs.pending.retain(|dialog| !matches!(dialog, Dialog::Duel { .. }));
+                    self.dialogs.push(Dialog::Duel { challenger: name.clone(), party: *party, asked: Instant::now() });
                 }
             }
             WorldEvent::AskJoinParty(ask) => {

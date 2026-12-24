@@ -1,6 +1,6 @@
 //! The window with the opponents of a duel, and what it sends.
 
-use killer_ui::duel::{DuelView, WINDOW_ID, grip, height};
+use killer_ui::duel::{DuelView, WINDOW_ID, grip};
 use killer_ui::party::PartyMemberView;
 use killer_ui::window::Desktop;
 use killer_world::NetCommand;
@@ -28,7 +28,7 @@ impl DuelWindow {
         }));
         if let Some(window) = desktop.window_mut(WINDOW_ID) {
             window.visible = !self.view.opponents.is_empty();
-            window.rect.h = height(self.view.opponents.len());
+            (window.rect.w, window.rect.h) = self.view.size();
             window.grip = grip(window.rect.h);
         }
     }

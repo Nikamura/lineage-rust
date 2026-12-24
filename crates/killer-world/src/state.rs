@@ -137,7 +137,7 @@ pub enum Dialog {
     Siege { message_id: u32, dialog_type: i32, parameter: String, decision: SiegeDecision },
     JoinPledge(AskJoinPledge),
     JoinParty(AskJoinParty),
-    Duel { challenger: String, party: bool },
+    Duel { challenger: String, party: bool, asked: Instant },
     JoinAlliance(AskJoinAlliance),
     Confirm(SystemMessage, i32),
     Notice(SystemMessage),

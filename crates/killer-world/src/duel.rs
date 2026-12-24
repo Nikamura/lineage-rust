@@ -70,6 +70,18 @@ mod tests {
     fn the_question_becomes_a_dialog() {
         let mut world = World::default();
         world.apply_world(&WorldEvent::Duel(DuelEvent::Ask { name: "Anna".into(), party: true }));
-        assert_eq!(world.dialogs.take(), Some(Dialog::Duel { challenger: "Anna".into(), party: true }));
+        assert!(matches!(world.dialogs.take(), Some(Dialog::Duel { challenger, party: true, .. }) if challenger == "Anna"));
+    }
+
+    #[test]
+    fn a_newer_challenge_takes_the_place_of_one_still_waiting() {
+        let mut world = World::default();
+        world.dialogs.push(Dialog::TradeRequest { requestor_id: 3 });
+        for name in ["Anna", "Clara"] {
+            world.apply_world(&WorldEvent::Duel(DuelEvent::Ask { name: name.into(), party: false }));
+        }
+        assert_eq!(world.dialogs.take(), Some(Dialog::TradeRequest { requestor_id: 3 }));
+        assert!(matches!(world.dialogs.take(), Some(Dialog::Duel { challenger, .. }) if challenger == "Clara"));
+        assert_eq!(world.dialogs.take(), None);
     }
 }

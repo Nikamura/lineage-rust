@@ -126,6 +126,14 @@ impl RefineWindow {
         self.picked[slot..].fill(None);
         self.step = Step::Pick(slot);
         self.view.grid.clear();
+        self.drop_press();
+    }
+
+    /// A button counts for what it showed when it was pressed, so a change of that takes the press back.
+    fn drop_press(&mut self) {
+        if matches!(self.view.pressed, Some(RefineHit::Go | RefineHit::Slot(_) | RefineHit::Choice(_))) {
+            self.view.pressed = None;
+        }
     }
 
     fn put(&mut self, slot: usize, object_id: i32) {
@@ -200,11 +208,18 @@ impl RefineWindow {
             return None;
         }
         let find = |object_id: i32| inventory.items.iter().find(|item| item.object_id == object_id);
-        // Something picked was sold, dropped or destroyed meanwhile. While the answer is on its way that's the point of it.
+        // Something picked was sold, used or destroyed meanwhile, or too few gemstones are left. While the answer is on its way
+        // that's the point of it.
+        let needed = [1, 1, self.gems.1];
+        let gone = |(picked, needed): (&Option<i32>, i32)| picked.is_some_and(|id| find(id).is_none_or(|item| item.count < needed));
         if !matches!(self.step, Step::Asked(_) | Step::Done)
-            && let Some(slot) = self.picked.iter().position(|picked| picked.is_some_and(|id| find(id).is_none()))
+            && let Some(slot) = self.picked.iter().zip(needed).position(gone)
         {
             self.back_to(slot);
+        }
+        let make = self.view.mode == Mode::Make;
+        if !make && self.price > inventory.adena && matches!(self.step, Step::Working(_)) {
+            self.step = Step::Ready;
         }
         let mut action = None;
         match self.step {
@@ -216,7 +231,6 @@ impl RefineWindow {
             _ => {}
         }
 
-        let make = self.view.mode == Mode::Make;
         self.view.done = self.step == Step::Done;
         for (slot, picked) in self.picked.iter().enumerate() {
             match picked.map(find) {
@@ -234,6 +248,11 @@ impl RefineWindow {
         let choice = self.view.wanted.map_or_else(Vec::new, |slot| {
             inventory.equipped().chain(inventory.listed()).filter(|item| self.fits(slot, item)).map(grid_entry).collect()
         });
+        if let Some(RefineHit::Choice(index)) = self.view.pressed
+            && self.view.choice.get(index).map(|entry| entry.object_id) != choice.get(index).map(|entry| entry.object_id)
+        {
+            self.drop_press();
+        }
         self.view.set_choice(choice);
         self.view.progress = match self.step {
             Step::Working(since) => Some((now.saturating_duration_since(since).as_millis().min(i32::MAX as u128) as i32, WORK.as_millis() as i32)),
@@ -549,6 +568,59 @@ mod tests {
         bench.inventory.items.retain(|item| item.object_id != STONE);
         assert_eq!(bench.wait(WORK), None, "nothing is sent for a stone that isn't there");
         assert_eq!((bench.window.picked, bench.window.step), ([Some(SWORD), None, None], Step::Pick(1)));
+    }
+
+    #[test]
+    fn a_press_counts_only_for_the_weapon_it_was_made_on() {
+        const OTHER: i32 = 6;
+        let mut bench = Bench::new();
+        let other = InventoryItemView { object_id: OTHER, ..bench.inventory.items[3].clone() };
+        bench.inventory.items.push(other);
+        let fits = |object_id| RefineEvent::CancelItemFits { object_id, price: 1000 };
+        bench.event(RefineEvent::ShowCancel);
+        bench.event(fits(OLD_SWORD));
+        bench.window.mouse_down(GO.0, GO.1);
+        bench.event(fits(OTHER));
+        assert_eq!(bench.window.mouse_up(Some(GO), &mut bench.desktop, bench.now), None);
+        assert_eq!(bench.window.step, Step::Ready);
+        assert_eq!(bench.wait(WORK), None);
+        bench.click(GO);
+        assert_eq!(bench.wait(WORK), send(RefineRequest::Cancel { target: OTHER }), "a new press is for the weapon shown now");
+
+        // The same for the other window, and for the list below.
+        let mut bench = Bench::ready();
+        bench.window.mouse_down(GO.0, GO.1);
+        bench.event(RefineEvent::GemsFit { object_id: GEMS, count: 20 });
+        assert_eq!(bench.window.mouse_up(Some(GO), &mut bench.desktop, bench.now), None);
+        let mut bench = Bench::new();
+        bench.event(RefineEvent::ShowMake);
+        bench.window.mouse_down(FIRST.0, FIRST.1);
+        bench.event(RefineEvent::ItemFits { object_id: SWORD });
+        assert_eq!(bench.window.mouse_up(Some(FIRST), &mut bench.desktop, bench.now), None);
+    }
+
+    #[test]
+    fn too_few_gemstones_or_too_little_adena_stop_it() {
+        for working in [false, true] {
+            let mut bench = Bench::ready();
+            if working {
+                bench.click(GO);
+            }
+            bench.inventory.items[2].count = 20;
+            bench.sync();
+            assert_ne!(bench.window.step, Step::Pick(2), "just enough");
+            bench.inventory.items[2].count = 19;
+            assert_eq!(bench.wait(WORK), None);
+            assert_eq!((bench.window.step, bench.window.view.go.enabled), (Step::Pick(2), false));
+            assert_eq!(bench.window.picked, [Some(SWORD), Some(STONE), None]);
+        }
+        let mut bench = Bench::new();
+        bench.event(RefineEvent::ShowCancel);
+        bench.event(RefineEvent::CancelItemFits { object_id: OLD_SWORD, price: 100_000 });
+        bench.click(GO);
+        bench.inventory.adena = 99_999;
+        assert_eq!(bench.wait(WORK), None);
+        assert_eq!((bench.window.step, bench.window.view.go.enabled), (Step::Ready, false));
     }
 
     #[test]

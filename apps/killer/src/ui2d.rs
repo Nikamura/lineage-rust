@@ -237,6 +237,10 @@ impl ActiveDialog {
     }
 }
 
+/// The server forgets a challenge after 15 seconds and keeps one request for each player, whatever it is about. A later answer
+/// would go to the next one who asks something, so there is none from here on.
+const DUEL_ANSWER_LIMIT_MS: i32 = 13_000;
+
 pub const OLYMPIAD_MAX_SKILL_ID: i32 = 1999;
 pub const OLYMPIAD_USE_SYSMSG: u32 = 46;
 pub const OLYMPIAD_AVOIDED_SYSMSG: u32 = 42;
@@ -284,7 +288,7 @@ pub fn dialog_request(
             let view = DialogView::new(DialogKind::YesNo, &message);
             (typed(view, DIALOG_TYPE_PARTY), DialogAnswer::JoinParty, WindowId::DIALOG_BOTTOM)
         }
-        Dialog::Duel { challenger, party } => {
+        Dialog::Duel { challenger, party, .. } => {
             let message = system_text(tables, if *party { PARTY_DUEL_SYSMSG } else { DUEL_SYSMSG }, &[text(challenger)]);
             (DialogView::new(DialogKind::YesNo, &message), DialogAnswer::Duel { party: *party }, WindowId::DIALOG_BOTTOM)
         }
@@ -659,7 +663,7 @@ impl GameUi {
         if let Some(answer) = self.death_answer.take() {
             return Some(answer);
         }
-        if let Some(timed_out) = self.dialog_timed_out(now) {
+        if let Some(timed_out) = self.dialog_timed_out(now, !world.dialogs.pending.is_empty()) {
             return Some(timed_out);
         }
         let replaceable = self.dialog.as_ref().is_some_and(|d| {
@@ -680,7 +684,9 @@ impl GameUi {
                 None
             };
             if let Some(replaced) = replaced {
-                let keeps_silent = matches!(replaced.answer, DialogAnswer::Confirm { message_id: CONFIRM_NOT_CANCELLED_SYSMSG, .. });
+                // A "no" to a challenge could reach whoever asked after it.
+                let keeps_silent =
+                    matches!(replaced.answer, DialogAnswer::Confirm { message_id: CONFIRM_NOT_CANCELLED_SYSMSG, .. } | DialogAnswer::Duel { .. });
                 return (!keeps_silent).then_some(KeyAction::Dialog(replaced.answer, false));
             }
         }
@@ -1474,6 +1480,10 @@ impl GameUi {
         let (mut view, answer, window) = dialog_request(dialog, world, tables);
         view.timer_elapsed_ms = (!matches!(dialog, Dialog::AllianceWar { start: false, .. })).then_some(0);
         self.show_dialog_view(view, answer, window, now);
+        // The time runs from the question, also when it had to wait for another dialog.
+        if let (Dialog::Duel { asked, .. }, Some(active)) = (dialog, self.dialog.as_mut()) {
+            active.opened = *asked;
+        }
     }
 
     fn show_dialog_view(&mut self, mut view: DialogView, answer: DialogAnswer, window: WindowId, now: Instant) {
@@ -1573,6 +1583,11 @@ impl GameUi {
     }
 
     fn finish_dialog(&mut self, accept: bool) -> KeyAction {
+        // A click on a question that ran out, before the next frame takes it away.
+        if self.dialog.as_ref().is_some_and(|d| matches!(d.answer, DialogAnswer::Duel { .. }) && d.elapsed_ms(Instant::now()) >= DUEL_ANSWER_LIMIT_MS) {
+            self.close_dialog();
+            return KeyAction::Consumed;
+        }
         if accept
             && let Some(dialog) = self.dialog.as_mut()
             && dialog.answer == DialogAnswer::PetName
@@ -1734,20 +1749,24 @@ impl GameUi {
         }
     }
 
-    pub fn dialog_timed_out(&mut self, now: Instant) -> Option<KeyAction> {
+    /// `newer`: another question is already waiting.
+    pub fn dialog_timed_out(&mut self, now: Instant, newer: bool) -> Option<KeyAction> {
+        let refusal = |dialog: ActiveDialog| {
+            let silent = matches!(dialog.answer, DialogAnswer::Duel { .. }) && (newer || dialog.elapsed_ms(now) >= DUEL_ANSWER_LIMIT_MS);
+            (!silent).then_some(KeyAction::Dialog(dialog.answer, false))
+        };
         let expired = |dialog: &ActiveDialog| dialog.view.timer_elapsed_ms.is_some() && dialog.elapsed_ms(now) >= dialog::TIMER_TOTAL_MS;
         if self.parked_dialog.as_ref().is_some_and(expired) {
             let dialog = self.parked_dialog.take()?;
             if let Some(w) = self.desktop.window_mut(dialog.window) {
                 w.visible = false;
             }
-            return Some(KeyAction::Dialog(dialog.answer, false));
+            return refusal(dialog);
         }
         if !self.dialog.as_ref().is_some_and(expired) {
             return None;
         }
-        let dialog = self.close_dialog()?;
-        Some(KeyAction::Dialog(dialog.answer, false))
+        refusal(self.close_dialog()?)
     }
 
     fn html_link_message_at(&self, id: WindowId, x: i32, y: i32) -> Option<String> {
@@ -5210,6 +5229,60 @@ pub(crate) fn fixture_ui(size: (i32, i32)) -> GameUi {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    #[test]
+    fn a_challenge_that_ran_out_is_not_answered_to_the_next_challenger() {
+        let mut ui = game_ui((1024, 768));
+        let mut world = World::default();
+        let start = Instant::now();
+        let ask = |name: &str, asked| Dialog::Duel { challenger: name.into(), party: false, asked };
+        let after = |seconds| start + Duration::from_secs(seconds);
+        let no = Some(KeyAction::Dialog(DialogAnswer::Duel { party: false }, false));
+
+        world.dialogs.push(ask("Anna", start));
+        assert_eq!(ui.tick_dialog(&mut world, None, start), None);
+        assert_eq!(ui.tick_dialog(&mut world, None, after(10)), no, "in time");
+        assert!(ui.dialog.is_none());
+
+        // The page slept, and Clara asked meanwhile.
+        world.dialogs.push(ask("Anna", start));
+        ui.tick_dialog(&mut world, None, start);
+        world.dialogs.push(ask("Clara", after(20)));
+        for _ in 0..3 {
+            assert_eq!(ui.tick_dialog(&mut world, None, after(20)), None);
+        }
+        assert_eq!(ui.dialog.as_ref().map(|dialog| dialog.opened), Some(after(20)));
+        assert_eq!(ui.tick_dialog(&mut world, None, after(29)), None);
+        assert_eq!(ui.tick_dialog(&mut world, None, after(30)), no);
+
+        // Too late, with nobody else in sight yet.
+        world.dialogs.push(ask("Anna", start));
+        ui.tick_dialog(&mut world, None, start);
+        assert_eq!(ui.tick_dialog(&mut world, None, after(16)), None);
+        assert!(ui.dialog.is_none());
+
+        // Clara asks while Anna's question still stands.
+        world.dialogs.push(ask("Anna", start));
+        ui.tick_dialog(&mut world, None, start);
+        world.dialogs.push(ask("Clara", after(5)));
+        for _ in 0..3 {
+            assert_eq!(ui.tick_dialog(&mut world, None, after(5)), None);
+        }
+        assert_eq!(ui.dialog.as_ref().map(|dialog| dialog.opened), Some(after(5)));
+    }
+
+    #[test]
+    fn a_click_on_a_challenge_that_ran_out_sends_nothing() {
+        let mut ui = game_ui((1024, 768));
+        let mut world = World::default();
+        for (age, expected) in [(0, KeyAction::Dialog(DialogAnswer::Duel { party: true }, true)), (14, KeyAction::Consumed)] {
+            let Some(asked) = Instant::now().checked_sub(Duration::from_secs(age)) else { return };
+            world.dialogs.push(Dialog::Duel { challenger: "Anna".into(), party: true, asked });
+            ui.tick_dialog(&mut world, None, asked);
+            assert_eq!(ui.finish_dialog(true), expected);
+            assert!(ui.dialog.is_none());
+        }
+    }
+
     #[test]
     fn a_restored_shortcut_bar_keeps_its_saved_corner_and_one_grown_in_place_keeps_its_bottom() {
         let mut shortcut = ShortcutView::new(false);
