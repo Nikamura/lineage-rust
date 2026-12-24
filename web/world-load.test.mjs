@@ -10,7 +10,7 @@ function engine(steps) {
     return {calls,begin_world:(...files)=>{calls.push(files);},step_world(milliseconds) {
         calls.push(milliseconds);
         return --steps?undefined:'entered';
-    },finish_world(...files) {calls.push(['at once',...files]);return 'entered';}};
+    }};
 }
 
 test('a prepared world is loaded a little for each picture',async()=>{
@@ -27,10 +27,10 @@ test('a page that draws nothing loads the world in long steps',async()=>{
     assert.deepEqual(client.calls,[['scene','trace'],24,1000,1000]);
 });
 
-test('a world that nobody has prepared is loaded at once',async()=>{
+test('a world that nobody has prepared is also loaded in steps',async()=>{
     const client=engine(3);
-    assert.equal(await enterWorld(client,undefined,()=>true),'entered');
-    assert.deepEqual(client.calls,[['at once']]);
+    assert.equal(await enterWorld(client,undefined,()=>true,async()=>true),'entered');
+    assert.deepEqual(client.calls,[[undefined,undefined],24,24,24]);
 });
 
 test('nothing more is loaded for a player who has left',async()=>{

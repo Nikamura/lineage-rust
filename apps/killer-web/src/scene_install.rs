@@ -1,13 +1,17 @@
 //! Brings a scene to the graphics card in slices. What a picture needs is read before its turn comes, so that no slice
 //! waits for a file.
 
+use crate::ground::GroundBuilder;
+use crate::preparation::{Movement, read_collision_of};
 use crate::stage::Stage;
+use crate::trace::TraceBuilder;
 use killer_assets::cache::{DrawSummary, SceneReader};
 use killer_assets::client::Client;
 use killer_assets::scene::emitters::EmitterAsset;
 use killer_assets::scene::movers::MovingAsset;
 use killer_assets::scene::sky::flare_material;
-use killer_assets::scene::{MeshDraw, Scene};
+use killer_assets::options::ClientOptions;
+use killer_assets::scene::{MeshDraw, Neighbours, Scene, build_scene_in_slices};
 use killer_assets::textures::{BankSource, TextureBank, TextureData, TextureSource};
 use killer_platform::deferred_io::{self, Ticket};
 use killer_platform::slices;
@@ -18,6 +22,7 @@ use std::collections::{HashSet, VecDeque};
 use std::io::Read;
 use std::rc::Rc;
 use std::sync::Arc;
+use ue2_level::Level;
 
 /// Draws that are read ahead, so that their files are asked for together.
 const AHEAD: usize = 512;
@@ -297,6 +302,33 @@ pub async fn install_tile(stage: &Stage, client: Client, name: &str, mut scene: 
     client.catalog().release_files();
     if !there { return Err(GONE.into()); }
     Ok((client, Rc::into_inner(scene).ok_or("the scene is still in use")?))
+}
+
+/// A tile that was built here and not by a preparation worker.
+pub struct Built {
+    pub client: Client,
+    /// Without its lightmaps and its draws.
+    pub scene: Scene,
+    pub movement: Movement,
+    pub totals: Totals,
+}
+
+/// Builds a tile and puts it on the graphics card, as `install_tile` does. `names` are those of its files and of what is
+/// shown. The draws are let go as soon as the card has them, because a phone has little memory. For the
+/// same reason the collision data comes last.
+pub async fn build_tile(stage: &Stage, mut client: Client, names: (&str, &str), level: &Arc<Level>, options: &ClientOptions, around: Neighbours<'_>) -> Result<Built, String> {
+    let mut scene = build_scene_in_slices(&mut client, level, options, around).await;
+    client.catalog().release_files();
+    slices::breathe().await;
+    let (mut ground, mut trace, mut totals) = (GroundBuilder::new(&scene), TraceBuilder::new(&scene), Totals::default());
+    let draws = Draws::of(&mut scene);
+    let (mut client, scene) = install_tile(stage, client, names.1, scene, draws, |draw| { totals.count(draw); ground.push(draw); trace.push(draw); }).await?;
+    let ground = ground.build();
+    slices::breathe().await;
+    let trace = trace.build_in_slices().await;
+    slices::breathe().await;
+    let collision = client.read_later(|client| read_collision_of(client, names.0, level)).await;
+    Ok(Built { client, scene, movement: Movement { ground, collision, trace }, totals })
 }
 
 /// Prepares new ground for a tile that is there already, for `Renderer::exchange_draws`. Returns its draws.

@@ -51,6 +51,7 @@ const HELD_PAUSE: Duration = Duration::from_secs(10);
 /// The map the player is on, which can't be shown yet.
 struct Held {
     tile: killer_assets::tiles::TileId,
+    /// How often its files were refused. While it is being built there is none.
     tries: u32,
     again: Instant,
 }
@@ -164,6 +165,15 @@ pub struct Runtime {
     collision_ahead: killer_assets::collision::ahead::Ahead,
 }
 
+/// The meshes of the radar with their pictures.
+pub fn radar_meshes(client: &mut Client) -> (Vec<(killer_render::radar::RadarMesh,killer_assets::characters::CharacterMesh)>,TextureBank) {
+    let meshes=killer_render::radar::load_meshes(client);
+    let mut bank=TextureBank::new();
+    for path in meshes.iter().flat_map(|(_,mesh)|&mesh.sections).flat_map(|section|section.material.texture_paths()) {bank.texture(client.catalog(),path);}
+    if meshes.len()<killer_render::radar::RadarMesh::ALL.len() && !killer_platform::deferred_io::blocked() {log::warn!("radar: {} de {} malhas LineageDecos carregadas",meshes.len(),killer_render::radar::RadarMesh::ALL.len());}
+    (meshes,bank)
+}
+
 /// The map the player arrives on.
 pub struct Map {
     pub level: Arc<ue2_level::Level>,
@@ -191,6 +201,7 @@ impl Runtime {
         let Map {level,lights,zones,ground,trace,collision}=map;
         let Page {format,size,scale,spawn,crowd,layout}=page;
         let started = Instant::now();
+        client.fetch_system_files(&["user.ini","option.ini","l2.ini","alaudio.int"]).await;
         let user = killer_ui::ini::parse_ini(&client.read_system_text("user.ini").map_err(|e| e.to_string())?);
         let option = killer_ui::ini::parse_ini(&client.read_system_text("option.ini").map_err(|e| e.to_string())?);
         let system = killer_ui::ini::parse_ini(&client.read_system_text("l2.ini").map_err(|e| e.to_string())?);
@@ -231,12 +242,19 @@ impl Runtime {
             None=>if let Err(error)=shared.collision.tile(&mut client,&killer_assets::tiles::tile_name(anchor.x,anchor.y),&level) {log::warn!("colisão do tile: {error}");}
         }
         slices::breathe().await;
+        // The player's first frame looks at these.
+        let mut walk_state=crate::walk_world::WalkState::default();
+        let field=client.read_later(|client|killer_assets::scene::decoration_points(client,&level,&options)).await;
+        walk_state.know_grass(&level,&options,field);
+        let view=killer_assets::collision::world::View {name:killer_assets::tiles::tile_name(anchor.x,anchor.y),level:level.clone(),poses:Default::default()};
+        killer_assets::collision::ahead::arrive(&mut client,&mut shared.collision,&[view],anchor).await;
+        slices::breathe().await;
         // The first effect must not wait for the scripts, and this reads all it needs of them.
         if let Err(error)=client.trailer_class(crate::landmark::MARK_CLASS) {log::warn!("scripts dos efeitos: {error}");}
         slices::breathe().await;
         let abnormal=crate::abnormal_host::AbnormalStates::prepared(&mut client);
         slices::breathe().await;
-        Ok(Self { layout,mobile:Default::default(),joystick:Default::default(),joystick_sent:None,surface_size:size,client,audio,audio_frame:None,audio_time:0.0,world,ui,orbit,ground,trace,tables,cache:{let mut cache=CharacterCache::default();cache.set_sound_config(sound_config);cache},items:Default::default(),fences:Default::default(),ferries:Default::default(),carried_to:None,ship_requests:Vec::new(),sound_bank:Default::default(),interface_sounds:Default::default(),shakes:Default::default(),fade:Default::default(),fade_shown:false,effects:Default::default(),flying_classes:Default::default(),abnormal,shared,walk_warned:Default::default(),walk_state:Default::default(),marks:Default::default(),level,zones,neighbours,held:None,place_owed:false,map_failure:None,picture_gone:false,moving_trace:Default::default(),options,video:None,labels:Vec::new(),lights,display,
+        Ok(Self { layout,mobile:Default::default(),joystick:Default::default(),joystick_sent:None,surface_size:size,client,audio,audio_frame:None,audio_time:0.0,world,ui,orbit,ground,trace,tables,cache:{let mut cache=CharacterCache::default();cache.set_sound_config(sound_config);cache},items:Default::default(),fences:Default::default(),ferries:Default::default(),carried_to:None,ship_requests:Vec::new(),sound_bank:Default::default(),interface_sounds:Default::default(),shakes:Default::default(),fade:Default::default(),fade_shown:false,effects:Default::default(),flying_classes:Default::default(),abnormal,shared,walk_warned:Default::default(),walk_state,marks:Default::default(),level,zones,neighbours,held:None,place_owed:false,map_failure:None,picture_gone:false,moving_trace:Default::default(),options,video:None,labels:Vec::new(),lights,display,
             bank:TextureBank::new(),radar_toggle:false,binds,modern,context:egui::Context::default(),painter:egui_wgpu::Renderer::new(&device,format,Default::default()),chat:Vec::new(),crest_request:None,scale,tile:killer_assets::tiles::tile_name(anchor.x,anchor.y),online:spawn.is_some(),spectating:false,show_interface:false,camera_rest:0.0,camera_turn:0.0,camera_check:0.0,director:None,disconnect_accepted:false,leave_requested:false,exit_requested:false,keyboard_moving:false,walk_keys:Default::default(),keyboard_sent:None,turn_keys:0.0,cursor:None,hovered:None,loading_profile:[setup_ms,ui_ms-setup_ms,started.elapsed().as_secs_f64()*1000.0-ui_ms],profile:[0.0;4],profile_frames:0,load_worst:0.0,load_total:0.0,loads:0,inflight:Default::default(),item_queue:Default::default(),texture_queue:Default::default(),grass_queue:Default::default(),tile_work:Default::default(),collision_ahead:Default::default(),banks_age:0.0,zone_music:Default::default(),music_zone:None,music_times,fishing_host:Default::default(),fishing_target:None,appendix:Default::default(),windows_age:0.0,unseen_age:0.0,windows_saved:None,console_mark:Default::default() })
     }
 
@@ -388,6 +406,8 @@ impl Runtime {
             let id=killer_assets::tiles::TileId::of(position.x,position.y);
             if self.covers(position) {self.stand();}
             else if !self.waits_for(id) {
+                // The memory may not be enough for a tile that is being built and this one.
+                self.restart_tile(renderer);
                 let (lost,all)=(lost_reads::count(),lost_reads::count_all());
                 let read=self.read_map(&tile);
                 // What is on the screen stays until there is something whole to show.
@@ -407,7 +427,6 @@ impl Runtime {
                 self.lights=LightMap::new(&level,&scene.lights);
                 self.level=level;
                 self.zones=scene.zones.len();
-                self.tile_work.cancel();
                 self.neighbours=crate::tiles::NeighbourSet::new(killer_assets::tiles::TileId::of(position.x,position.y),self.level.clone());
                 self.options=options;
                 self.moving_trace=Default::default();
@@ -479,14 +498,19 @@ impl Runtime {
         if self.neighbours.reaches(tile) {self.neighbours.postpone(crate::tiles::Job::Load(tile));}
     }
 
-    /// Whether the player's map is better left for later. The worker for the tiles brings it without stopping the picture.
+    /// Whether the player's map is better left for later. The work on the tiles brings it without stopping the picture.
     fn waits_for(&mut self,tile: killer_assets::tiles::TileId) -> bool {
         let now=Instant::now();
-        if self.tile_work.enabled && !self.picture_gone && self.neighbours.expects(tile,now) {
-            if self.held.as_ref().is_none_or(|held|held.tile!=tile) {self.hold(tile);}
+        if !self.picture_gone && self.neighbours.expects(tile,now) {
+            if self.held.as_ref().is_none_or(|held|held.tile!=tile || held.tries==0) {self.hold(tile);}
             return true;
         }
-        self.held.as_ref().is_some_and(|held|held.tile==tile && now<held.again)
+        let refused=self.held.as_ref().filter(|held|held.tile==tile && held.tries>0);
+        if let Some(held)=refused {return now<held.again;}
+        if self.picture_gone || !self.neighbours.brings(tile) {return false;}
+        if self.held.as_ref().is_none_or(|held|held.tile!=tile) {self.held=Some(Held {tile,tries:0,again:now+crate::tiles::COMING});}
+        self.world.still=true;
+        self.held.as_ref().is_some_and(|held|now<held.again)
     }
 
     /// A watched character has nobody to report its place to the server, so nothing else would bring it back up after
@@ -806,7 +830,7 @@ impl Runtime {
                 UiCommand::Net(killer_world::NetCommand::AutoSoulShot {item_id,enable}) if !self.online && self.layout.is_some()=>{
                     self.world.apply_world(&killer_world::WorldEvent::AutoSoulShot(l2_net::game::AutoSoulShot {values:[item_id,i32::from(enable)]}));
                 }
-                UiCommand::Net(command) if self.held.is_some() && command.tells_place()=>{},
+                UiCommand::Net(command) if self.world.still && command.tells_place()=>{},
                 UiCommand::Net(command)=>{self.ferries.heed(&command);outgoing.push(command);}
                 UiCommand::ServerTransfer {..}=>outgoing.push(killer_world::NetCommand::Logout),
                 UiCommand::ReplayRecord(_)=>{},
@@ -906,8 +930,9 @@ impl Runtime {
         }
         self.world.still=self.held.is_some();
         self.world.tick(dt);
+        self.stop_at_the_edge();
         // Without the ground everybody would fall.
-        if !before.is_empty() && self.held.is_none() {
+        if !before.is_empty() && !self.world.still {
             let origin=self.world.me.as_ref().map_or(Vec3::ZERO,|me|me.position);
             let view=crate::items::GeometryView {neighbours:&self.neighbours,lighting:&self.lights,bsp_tree:&self.level.bsp_tree,zones:self.zones};
             let views=crate::items::views(&view,Some(renderer),origin);
@@ -926,6 +951,7 @@ impl Runtime {
             self.cache.set_foot_volumes(&self.walk_state.foot);
             self.cache.set_swim_ticks(&self.walk_state.swim);
             if let Some(error)=error && self.walk_warned.insert(error.clone()) {log::warn!("física de andar: {error}");}
+            self.stop_at_the_edge();
         }
         if let Some(action)=self.ui.tick_dialog(&mut self.world,Some(&self.tables),Instant::now()) {self.action(action);}
         self.ui.tick_tutorial(Instant::now());
@@ -1244,9 +1270,7 @@ impl Runtime {
         renderer.set_ui_size(Some((self.ui.desktop.size.0 as u32,self.ui.desktop.size.1 as u32)));
         renderer.set_ui(&list,&mut BankSource {bank:&mut self.bank,catalog:self.client.catalog()});
         if !renderer.radar_meshes_loaded() {
-            let meshes=killer_render::radar::load_meshes(&mut self.client);
-            if meshes.len()<killer_render::radar::RadarMesh::ALL.len() {log::warn!("radar: {} de {} malhas LineageDecos carregadas",meshes.len(),killer_render::radar::RadarMesh::ALL.len());}
-            let mut bank=TextureBank::new();
+            let (meshes,mut bank)=radar_meshes(&mut self.client);
             renderer.set_radar_meshes(&meshes,&mut BankSource {bank:&mut bank,catalog:self.client.catalog()});
         }
         let steps=if self.ui.radar_visible(&self.world) && !self.ui.keys.hidden {killer_render::radar::radar_steps(&views.radar,|mesh|renderer.radar_mesh_ready(mesh),&mut self.radar_toggle)} else {Vec::new()};
@@ -1259,18 +1283,24 @@ impl Runtime {
     }
 
     fn advance_neighbours(&mut self,renderer: &mut Renderer) {
-        if self.held.is_some() && let Err(error)=self.follow_tile(renderer,false) {
+        // Whoever walks off the edge of the map must not fall until the server says something.
+        let uncovered=self.world.me.as_ref().is_some_and(|me|!self.covers(me.position));
+        if (self.held.is_some() || uncovered) && let Err(error)=self.follow_tile(renderer,false) {
             self.no_map(error);
         }
         let Some(position)=self.world.me.as_ref().map(|me|me.position) else {return;};
         if self.picture_gone {return;}
         for name in self.neighbours.follow(position) {renderer.remove_tile(&name);}
-        if self.tile_work.enabled {self.advance_tile_work(position,renderer);}
-        else if let Some(job)=self.neighbours.jobs.pop_front() {self.build_tile(job,position,renderer);}
+        self.advance_tile_work(position,renderer);
         let drawn=self.neighbours.drawn(position,self.options.clipping.actor);
         for name in self.neighbours.tiles.keys().chain(std::iter::once(&self.tile)) {
             renderer.set_tile_visible(if name==&self.tile {""}else{name},drawn.contains(name));
         }
+    }
+
+    /// Whoever has just left the loaded map neither falls nor tells the server so. The next frame sees to their map.
+    fn stop_at_the_edge(&mut self) {
+        if self.world.me.as_ref().is_some_and(|me|!self.covers(me.position)) {self.world.still=true;}
     }
 
     /// The player's map is missing or broken for good, so waiting won't help. The page ends the game and says why.
@@ -1281,7 +1311,7 @@ impl Runtime {
         self.map_failure=Some(format!("This map can't be loaded: {reason}"));
     }
 
-    /// Builds a tile at once, for a page without a worker for it.
+    /// Builds a tile at once, when bringing it a little at a time has failed.
     fn build_tile(&mut self,job: crate::tiles::Job,position: Vec3,renderer: &mut Renderer) {
         use crate::tiles::Job;
         let root=std::path::Path::new("/client");
@@ -1319,9 +1349,8 @@ impl Runtime {
     /// Goes on with the tile that is being loaded, and starts the next one.
     fn advance_tile_work(&mut self,position: Vec3,renderer: &mut Renderer) {
         use crate::tile_work::Done;
-        if self.neighbours.running.is_none() && let Some(job)=self.neighbours.jobs.pop_front() {
-            self.tile_work.start(&job,&self.neighbours);
-            self.neighbours.running=Some(job);
+        while self.neighbours.running.is_none() && let Some(job)=self.neighbours.next_job() {
+            if self.tile_work.start(&job,&self.neighbours,&self.options) {self.neighbours.begin(job);}
         }
         match self.tile_work.advance(renderer) {
             Poll::Pending=>return,
@@ -1352,7 +1381,7 @@ impl Runtime {
         // Its place was given to others meanwhile.
         if let crate::tiles::Job::Reseam(name)=&job && crate::tile_work::level_of(&self.neighbours,name).is_none() {return;}
         if reason==lost_reads::REFUSED {self.postpone(job,renderer);return;}
-        log::warn!("the worker for map tiles: {reason}");
+        log::warn!("the work on map tiles: {reason}");
         self.build_tile(job,position,renderer);
     }
 

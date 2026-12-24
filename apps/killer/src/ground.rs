@@ -1,5 +1,7 @@
 use glam::{Mat4, Vec2, Vec3};
 use killer_assets::scene::{DrawKind, MeshDraw, Pass, Scene};
+#[cfg(any(test, target_arch = "wasm32"))]
+use killer_platform::blocks::Blocks;
 use killer_world::Entity;
 
 #[cfg(any(test, target_arch = "wasm32"))]
@@ -37,10 +39,24 @@ fn bounds<'a>(points: impl IntoIterator<Item = &'a Vec3>) -> (Vec2, Vec2) {
     points.into_iter().fold((Vec2::INFINITY, Vec2::NEG_INFINITY), |(lo, hi), p| (lo.min(p.truncate()), hi.max(p.truncate())))
 }
 
+/// The far edges of the tile.
+fn far_edges<'a>(terrain: impl Iterator<Item = &'a MeshDraw>) -> Vec2 {
+    terrain.flat_map(|draw| &draw.vertices).fold(Vec2::NEG_INFINITY, |far, v| far.max(Vec2::new(v.position[0], v.position[1])))
+}
+
+fn touches(triangle: &[Vec3; 3], far: Vec2) -> bool {
+    triangle.iter().any(|p| p.x > far.x - 1.0 || p.y > far.y - 1.0)
+}
+
 /// Walkable terrain that touches the tile's far edges, and the rest.
 fn split_seam(terrain: &[&MeshDraw]) -> (Vec<[Vec3; 3]>, Vec<[Vec3; 3]>) {
-    let far = terrain.iter().flat_map(|draw| &draw.vertices).fold(Vec2::NEG_INFINITY, |far, v| far.max(Vec2::new(v.position[0], v.position[1])));
-    walkable_triangles(terrain).into_iter().partition(|triangle| triangle.iter().any(|p| p.x > far.x - 1.0 || p.y > far.y - 1.0))
+    let far = far_edges(terrain.iter().copied());
+    walkable_triangles(terrain).into_iter().partition(|triangle| touches(triangle, far))
+}
+
+/// Whether somebody could stand on it.
+fn solid(draw: &MeshDraw, is_sky: bool) -> bool {
+    !matches!(draw.pass, Pass::Translucent | Pass::Projector) && !is_sky
 }
 
 fn cells_spanned(lo: Vec2, hi: Vec2) -> f32 {
@@ -52,11 +68,15 @@ impl GroundGrid {
         let (terrain, rest): (Vec<&MeshDraw>, Vec<&MeshDraw>) = scene
             .draws
             .iter()
-            .filter(|d| !matches!(d.pass, Pass::Translucent | Pass::Projector) && !scene.zone(d.zone).is_sky)
+            .filter(|d| solid(d, scene.zone(d.zone).is_sky))
             .partition(|d| d.kind == DrawKind::Terrain);
         let (seam, inside) = split_seam(&terrain);
         let mut triangles = walkable_triangles(&rest);
         triangles.extend(inside);
+        Self::with_seam(triangles, seam)
+    }
+
+    fn with_seam(triangles: Vec<[Vec3; 3]>, seam: Vec<[Vec3; 3]>) -> Self {
         let seam = (!seam.is_empty()).then(|| Box::new(Self::from_triangles(seam)));
         Self { seam, ..Self::from_triangles(triangles) }
     }
@@ -64,7 +84,12 @@ impl GroundGrid {
     /// Takes the terrain stitched to the neighbours in place of the edge heights the strip had without them. With those
     /// a pawn on a slope could start under the solid ground and fall.
     pub fn reseam(&mut self, terrain: &[MeshDraw]) {
-        let (seam, _) = split_seam(&terrain.iter().collect::<Vec<_>>());
+        let far = far_edges(terrain.iter());
+        let (mut seam, mut walkable) = (Vec::new(), Vec::new());
+        for draw in terrain {
+            draw_walkable(draw, &mut walkable);
+            seam.extend(walkable.drain(..).filter(|triangle| touches(triangle, far)));
+        }
         self.seam = Some(Box::new(Self::from_triangles(seam)));
     }
 
@@ -199,6 +224,43 @@ impl GroundGrid {
         let feet = entity.position.z - entity.collision_height;
         let top = feet + 2.0 * entity.collision_height + carried.max(0.0);
         stand_on(entity, self.ground_at(entity.position.x, entity.position.y, top, feet))
+    }
+}
+
+/// Makes the same as `GroundGrid::build` from one draw after the other, so that whoever has them can let them go.
+#[cfg(any(test, target_arch = "wasm32"))]
+pub struct GroundBuilder {
+    sky: [bool; 256],
+    far: Vec2,
+    seam: Vec<[Vec3; 3]>,
+    inside: Blocks<[Vec3; 3]>,
+    rest: Blocks<[Vec3; 3]>,
+    /// The triangles of one draw.
+    walkable: Vec<[Vec3; 3]>,
+}
+
+#[cfg(any(test, target_arch = "wasm32"))]
+impl GroundBuilder {
+    /// `scene` still has all its draws.
+    pub fn new(scene: &Scene) -> Self {
+        let sky = std::array::from_fn(|zone| scene.zone(zone as u8).is_sky);
+        let far = far_edges(scene.draws.iter().filter(|draw| draw.kind == DrawKind::Terrain && solid(draw, sky[draw.zone as usize])));
+        Self { sky, far, seam: Vec::new(), inside: Blocks::default(), rest: Blocks::default(), walkable: Vec::new() }
+    }
+
+    pub fn push(&mut self, draw: &MeshDraw) {
+        if !solid(draw, self.sky[draw.zone as usize]) { return; }
+        draw_walkable(draw, &mut self.walkable);
+        for triangle in self.walkable.drain(..) {
+            if draw.kind != DrawKind::Terrain { self.rest.push(triangle) } else if touches(&triangle, self.far) { self.seam.push(triangle) } else { self.inside.push(triangle) }
+        }
+    }
+
+    pub fn build(self) -> GroundGrid {
+        let mut triangles = Vec::with_capacity(self.rest.len() + self.inside.len());
+        triangles.extend(self.rest);
+        triangles.extend(self.inside);
+        GroundGrid::with_seam(triangles, self.seam)
     }
 }
 
@@ -395,6 +457,23 @@ mod tests {
         assert_eq!(actual.cell_triangles, expected.cell_triangles);
         assert_eq!(actual.large_triangles, expected.large_triangles);
         assert!(!actual.triangles.is_empty());
+    }
+
+    #[test]
+    fn ground_built_from_one_draw_after_the_other_is_the_same() {
+        let kind = |mut draw: MeshDraw, kind| { draw.kind = kind; draw };
+        let zones = vec![ZoneLighting::default(), ZoneLighting { is_sky: true, ..Default::default() }];
+        let draws = vec![
+            kind(plane(0.0, 900.0, Pass::Opaque, 0), DrawKind::Terrain), plane(50.0, 200.0, Pass::Opaque, 0), wall(3.0),
+            kind(plane(10.0, 300.0, Pass::Opaque, 0), DrawKind::Terrain), plane(70.0, 5000.0, Pass::Opaque, 1),
+            plane(80.0, 100.0, Pass::Translucent, 0), kind(plane(90.0, 4000.0, Pass::Opaque, 1), DrawKind::Terrain), plane(20.0, 40000.0, Pass::Opaque, 0),
+        ];
+        let scene = Scene { zones, draws, ..Default::default() };
+        let mut builder = GroundBuilder::new(&scene);
+        for draw in &scene.draws { builder.push(draw); }
+        let (actual, expected) = (builder.build(), GroundGrid::build(&scene));
+        assert!(expected.seam.is_some() && !expected.large_triangles.is_empty() && !expected.cell_triangles.is_empty());
+        assert_eq!(format!("{actual:?}"), format!("{expected:?}"));
     }
 
     #[test]

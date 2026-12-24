@@ -6,11 +6,14 @@ use super::world::{View, world_box};
 use crate::client::Client;
 use glam::Vec3;
 use killer_platform::deferred_io::{self, Ticket};
+use killer_platform::slices;
 use killer_platform::time::{Duration, Instant};
 use std::collections::{HashSet, VecDeque};
 
 /// How far around the viewer everything is read. A town has about 10 MB of meshes within it.
 const REACH: f32 = 3000.0;
+/// Who arrives somewhere stands on this or bumps into it at once.
+const ARRIVAL: f32 = 256.0;
 /// How far the viewer goes before looking around again.
 const STEP: f32 = 256.0;
 /// How many pieces wait for their files at the same time.
@@ -37,7 +40,7 @@ impl Ahead {
         let started = Instant::now();
         let same = |(place, tiles): &(Vec3, Vec<String>)| place.distance(at) < STEP && tiles.iter().eq(views.iter().map(|view| &view.name));
         if !self.around.as_ref().is_some_and(same) {
-            self.want(missing(resources, views, at));
+            self.want(missing(resources, views, at, REACH));
             self.around = Some((at, views.iter().map(|view| view.name.clone()).collect()));
         }
         if self.wanted.is_empty() && self.reading.is_empty() { return; }
@@ -60,6 +63,21 @@ impl Ahead {
     }
 }
 
+/// Reads what the first trace of somebody who arrives at `at` needs.
+pub async fn arrive(client: &mut Client, resources: &mut Resources, views: &[View], at: Vec3) {
+    let mut wanted = if slices::active() { missing(resources, views, at, ARRIVAL) } else { VecDeque::new() };
+    while !wanted.is_empty() {
+        let mut reading = Vec::new();
+        for piece in std::mem::take(&mut wanted) {
+            slices::breathe().await;
+            if let Err(missing) = read(&piece, client, resources) { reading.push((piece, missing)); }
+        }
+        deferred_io::dispatch();
+        while !reading.iter().all(|(_, ticket)| deferred_io::ready(ticket)) { slices::pause().await; }
+        wanted = reading.into_iter().map(|(piece, _)| piece).collect();
+    }
+}
+
 /// What can't be read at all is left to the trace that needs it, which says so.
 fn read(piece: &Piece, client: &mut Client, resources: &mut Resources) -> Result<(), Ticket> {
     match piece {
@@ -74,7 +92,7 @@ fn read(piece: &Piece, client: &mut Client, resources: &mut Resources) -> Result
 }
 
 /// The nearest first. The brushes of a tile come before all others, because the first trace looks at every one of them.
-fn missing(resources: &Resources, views: &[View], at: Vec3) -> VecDeque<Piece> {
+fn missing(resources: &Resources, views: &[View], at: Vec3, reach: f32) -> VecDeque<Piece> {
     let mut found = Vec::new();
     for view in views {
         let Some(tile) = resources.loaded_tile(&view.level) else { continue };
@@ -87,7 +105,7 @@ fn missing(resources: &Resources, views: &[View], at: Vec3) -> VecDeque<Piece> {
                     let Some(bounds) = resources.known_bounds(path) else { continue };
                     let (low, high) = world_box(bounds.bounds, transform);
                     let distance = (at.clamp(low, high) - at).truncate().length();
-                    if distance > REACH { continue; }
+                    if distance > reach { continue; }
                     if let Some(model) = &bounds.model && !resources.has_model(model) { found.push((distance, Piece::Model(model.clone()))); }
                     if !resources.has_mesh(path) { found.push((distance, Piece::Mesh(path.clone()))); }
                 }
@@ -130,9 +148,10 @@ mod tests {
         resources.install(&level, PreparedTile { tile, bounds });
         let views = [View { name: "22_22".into(), level, poses: Default::default() }];
         let list = |paths: &[&str]| paths.iter().map(|path| if path.contains("hull") || path.contains("brush") { Piece::Model((*path).into()) } else { Piece::Mesh((*path).into()) }).collect::<VecDeque<_>>();
-        assert_eq!(missing(&resources, &views, Vec3::ZERO), list(&["t.brush", "s.hull", "s.Soon", "s.soon2", "s.Late", "s.wide"]));
+        assert_eq!(missing(&resources, &views, Vec3::ZERO, REACH), list(&["t.brush", "s.hull", "s.Soon", "s.soon2", "s.Late", "s.wide"]));
+        assert_eq!(missing(&resources, &views, Vec3::ZERO, ARRIVAL), list(&["t.brush"]), "nothing stands that near");
         resources.keep_mesh("S.SOON", l2_catalog::StaticCollision { bounding_box: [[0.0; 3]; 2], simple_line: false, simple_box: false, positions: Vec::new(), triangles: Vec::new(), nodes: Vec::new(), model: None });
-        assert!(!missing(&resources, &views, Vec3::ZERO).contains(&Piece::Mesh("s.Soon".into())), "whatever the letters look like");
+        assert!(!missing(&resources, &views, Vec3::ZERO, REACH).contains(&Piece::Mesh("s.Soon".into())), "whatever the letters look like");
     }
 
     #[test]

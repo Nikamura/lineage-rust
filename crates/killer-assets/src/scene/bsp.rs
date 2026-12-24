@@ -1,5 +1,6 @@
 use super::{DrawKind, LightmapGroup, MeshDraw, Vertex, ZoneLighting, draw_pass, resolve_material, sun_affect};
 use crate::client::Client;
+use killer_platform::slices;
 use std::collections::BTreeMap;
 use ue2_level::{BspRender, BspTree, HIDDEN_SURFACE_FLAGS};
 
@@ -29,7 +30,7 @@ pub fn lightmap_groups(render: &BspRender) -> Vec<LightmapGroup> {
         .collect()
 }
 
-pub fn build(client: &mut Client, tree: &BspTree, render: &BspRender, zones: &[ZoneLighting]) -> Vec<MeshDraw> {
+pub(super) async fn build_in_slices(client: &mut Client, tree: &BspTree, render: &BspRender, zones: &[ZoneLighting]) -> Vec<MeshDraw> {
     let mut by_section: Vec<Vec<usize>> = vec![Vec::new(); render.sections.len()];
     for (index, draw) in render.node_draws.iter().enumerate() {
         if let Ok(section) = usize::try_from(draw.section)
@@ -47,7 +48,8 @@ pub fn build(client: &mut Client, tree: &BspTree, render: &BspRender, zones: &[Z
             continue;
         }
         let material_path = section.material.clone().unwrap_or_default();
-        let mut material = resolve_material(client, &material_path);
+        slices::breathe().await;
+        let mut material = client.read_later(|client| resolve_material(client, &material_path)).await;
         let unlit = section.poly_flags & PF_UNLIT != 0;
         if unlit {
             for pass in &mut material.passes {

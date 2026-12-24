@@ -82,9 +82,8 @@ test('a damaged prepared map is prepared anew once',async()=>{
         await run(`
             state.order=[];
             client.settings=()=>"{}";
-            client.begin_world=scene=>{state.order.push(scene);state.scene=scene;};
+            client.begin_world=scene=>{state.order.push(scene || 'original');state.scene=scene;};
             client.step_world=()=>{if (state.scene==='damaged') throw new Error('scene cache: Truncated');return '{"entered":true}';};
-            client.finish_world=()=>{state.order.push('original');return '{"entered":true}';};
             client.loading_stats=()=>"{}";
             preparation={run:(tile,settings,neighbour,fresh)=>{state.order.push(Boolean(fresh));return fresh?${again}:Promise.resolve({scene:'damaged',trace:'damaged',hit:true});},cancel(){}};
             loadWorld("23_24");
@@ -117,7 +116,7 @@ test('cache failure keeps the original load path available',async()=>{
     const {state,messages,run}=worker();
     await run(`
         client.settings=()=>"{}";
-        client.finish_world=(scene,trace)=>{state.original=scene===undefined && trace===undefined;return '{"entered":true}';};
+        client.begin_world=(scene,trace)=>{state.original=scene===undefined && trace===undefined;};client.step_world=()=>'{"entered":true}';
         client.loading_stats=()=>"{}";
         preparation={run:()=>Promise.reject(new Error("QuotaExceededError")),cancel(){}};
         loadWorld("23_24");
@@ -143,8 +142,7 @@ const refusing=`
 test('a world whose files the server refuses to the preparation waits behind the loading screen',async()=>{
     const {state,messages,run}=worker();
     await run(refusing+`
-        client.begin_world=()=>{};client.step_world=()=>'{"entered":true}';
-        client.finish_world=()=>{throw new Error('the original files are refused as well');};
+        client.begin_world=scene=>{if (!scene) throw new Error('the original files are refused as well');};client.step_world=()=>'{"entered":true}';
         preparation={run:()=>++state.runs<3?Promise.reject(refuse()):Promise.resolve({scene:'s',trace:'t'}),cancel(){}};
         loadWorld("23_24");
     `);
@@ -174,7 +172,7 @@ test('a world with holes is not entered but installed again, from the same prepa
 test('waiting for a refused file ends some minutes after the first refusal, even in an attempt that never ends',async()=>{
     const {state,messages,run}=worker();
     await run(refusing+`
-        client.finish_world=()=>{state.original=true;};
+        client.begin_world=()=>{state.original=true;};
         preparation={run:()=>{state.runs++;state.now+=60000;return state.runs<3?Promise.reject(refuse()):new Promise((resolve,reject)=>{preparation.reject=reject;});},
             cancel(){preparation.reject?.(new Error('cancelled'));}};
         void loadWorld("23_24");
@@ -330,7 +328,7 @@ test('events that arrive while the client is busy wait until it is free',()=>{
 test('streamed world entry skips prepared files without a cache warning',async()=>{
     const {state,messages,run}=worker();
     await run(`
-        client.finish_world=(scene,trace)=>{state.direct=scene===undefined && trace===undefined;return '{"entered":true}';};
+        client.begin_world=(scene,trace)=>{state.direct=scene===undefined && trace===undefined;};client.step_world=()=>'{"entered":true}';
         client.loading_stats=()=>"{}";
         loadWorld("23_24");
     `);
@@ -349,7 +347,7 @@ async function compilingWorld() {
         globalThis.setTimeout=callback=>{state.timers.push(callback);};
         state.compiling=true;
         client.compiling=()=>state.compiling;
-        client.finish_world=()=>{state.installed=true;return '{"entered":true}';};
+        client.begin_world=()=>{state.installed=true;};client.step_world=()=>'{"entered":true}';
         client.loading_stats=()=>"{}";
         client.game_receive=bytes=>{state.received=bytes[0];return "{}";};
         loadWorld("23_24");
@@ -677,7 +675,6 @@ test('a connection lost while the map is prepared ends the preparation',async()=
         state.saved=true;
         client.settings=()=>'{}';
         client.begin_world=()=>{state.begun=true;};
-        client.finish_world=()=>{state.begun=true;};
         preparation={run:()=>new Promise((resolve,reject)=>{state.reject=reject;}),cancel(){state.reject?.(new Error('Preparation cancelled'));}};
         loadWorld('23_24');
     `);

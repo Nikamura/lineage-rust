@@ -1,9 +1,13 @@
+use super::actor_lighting::LightMap;
 use super::lights::{PointLight, STATIC_MESH_POINT_SCALE, fitted_point_term, point_lights};
 use super::{ActorCull, DrawKind, LodSelect, MeshDraw, Vertex, draw_pass, resolve_material, transform::placement_matrix};
 use crate::client::Client;
 use crate::options::{ClippingRange, range_units};
 use glam::Vec3;
-use std::collections::HashMap;
+use killer_platform::deferred_io::{self, Ticket};
+use killer_platform::slices;
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 use ue2_level::Level;
 
 pub fn vertex_color(color: Option<[u8; 4]>) -> [f32; 4] {
@@ -58,34 +62,45 @@ pub fn time_reactor_shows(show: f32, hide: f32, hour: f32) -> bool {
     hide >= hour
 }
 
+/// Actors whose files are asked for at the same time.
+const READ_TOGETHER: usize = 32;
+
 struct LoadedMeshes {
     meshes: HashMap<String, Option<l2_catalog::Mesh>>,
     materials: HashMap<String, l2_catalog::Material>,
 }
 
 impl LoadedMeshes {
-    fn mesh(&mut self, client: &mut Client, path: &str) -> Option<&l2_catalog::Mesh> {
+    fn mesh(&mut self, client: &mut Client, path: &str) -> Option<l2_catalog::Mesh> {
         let key = path.to_lowercase();
-        if !self.meshes.contains_key(&key) {
-            let loaded = client.catalog().static_mesh(path);
-            self.meshes.insert(key.clone(), loaded);
-        }
-        self.meshes.get(&key).and_then(|m| m.as_ref())
+        if let Some(mesh) = self.meshes.get(&key) { return mesh.clone(); }
+        let loaded = client.catalog().static_mesh(path);
+        // What it found missing before its files came must not stay.
+        if !deferred_io::blocked() { self.meshes.insert(key, loaded.clone()); }
+        loaded
     }
 
     fn material(&mut self, client: &mut Client, path: &str) -> l2_catalog::Material {
         let key = path.to_lowercase();
-        if !self.materials.contains_key(&key) {
-            let loaded = resolve_material(client, path);
-            self.materials.insert(key.clone(), loaded);
+        if let Some(material) = self.materials.get(&key) { return material.clone(); }
+        let loaded = resolve_material(client, path);
+        if !deferred_io::blocked() { self.materials.insert(key, loaded.clone()); }
+        loaded
+    }
+
+    /// Everything that the draws of `actor` need.
+    fn read(&mut self, client: &mut Client, actor: &ue2_level::Actor) {
+        let Some(mesh) = actor.static_mesh.as_deref().and_then(|path| self.mesh(client, path)) else { return };
+        let lods: Vec<_> = if mesh.mesh.lod.is_some() { mesh.lod_meshes.iter().flatten().filter_map(|path| self.mesh(client, path)).collect() } else { Vec::new() };
+        for mesh in std::iter::once(&mesh).chain(&lods) {
+            for section in 0..mesh.mesh.sections.len() { self.material(client, &section_material(&actor.skins, &mesh.materials, section).unwrap_or_default()); }
         }
-        self.materials[&key].clone()
     }
 }
 
 #[expect(clippy::too_many_arguments, reason = "one actor's mesh at one LOD level with the lights and range it is drawn under")]
 fn mesh_draws(client: &mut Client, loaded: &mut LoadedMeshes, actor: &ue2_level::Actor, mesh_path: &str, level: u8, lights: &[PointLight], zone: u8, cull: ActorCull, sun_affect: bool, sphere: (Vec3, f32)) -> Vec<MeshDraw> {
-    let Some(mesh) = loaded.mesh(client, mesh_path).cloned() else { return Vec::new() };
+    let Some(mesh) = loaded.mesh(client, mesh_path) else { return Vec::new() };
     let world = placement_matrix(actor.placement.location, actor.placement.rotation, actor.scale);
     let normal_matrix = glam::Mat3::from_mat4(world).inverse().transpose();
     let mirrored = world.determinant() < 0.0;
@@ -141,7 +156,20 @@ const LOD_UNLIT: u8 = 2;
 const HOURS_PER_DAY: f32 = 24.0;
 
 pub fn build(client: &mut Client, level: &Level, clipping: &ClippingRange) -> Vec<MeshDraw> {
-    Builder::new(level).build(client, level, clipping, level.actors.iter().filter(|a| a.l2_movement.is_none() && a.mover.is_none()))
+    let light_map = Arc::new(LightMap::new(level, &point_lights(&level.lights)));
+    slices::finish(build_in_slices(client, level, clipping, light_map))
+}
+
+pub(super) async fn build_in_slices(client: &mut Client, level: &Level, clipping: &ClippingRange, light_map: Arc<LightMap>) -> Vec<MeshDraw> {
+    let mut builder = Builder::with(level, light_map);
+    let actors = || level.actors.iter().filter(|a| a.l2_movement.is_none() && a.mover.is_none());
+    builder.read_ahead(client, actors()).await;
+    let mut draws = Vec::new();
+    for actor in actors() {
+        slices::breathe().await;
+        draws.extend(builder.build_later(client, level, clipping, actor).await);
+    }
+    draws
 }
 
 pub struct SpawnedMesh {
@@ -203,15 +231,49 @@ pub fn build_spawned(client: &mut Client, level: &Level, clipping: &ClippingRang
 pub(super) struct Builder {
     next_actor: u32,
     lights: Vec<PointLight>,
-    light_map: super::actor_lighting::LightMap,
+    light_map: Arc<LightMap>,
     loaded: LoadedMeshes,
 }
 
 impl Builder {
     pub(super) fn new(level: &Level) -> Self {
-        let lights = point_lights(&level.lights);
-        let light_map = super::actor_lighting::LightMap::new(level, &lights);
-        Self { next_actor: 0, lights, light_map, loaded: LoadedMeshes { meshes: HashMap::new(), materials: HashMap::new() } }
+        Self::with(level, Arc::new(LightMap::new(level, &point_lights(&level.lights))))
+    }
+
+    /// `light_map` is the one of the level's point lights.
+    pub(super) fn with(level: &Level, light_map: Arc<LightMap>) -> Self {
+        Self { next_actor: 0, lights: point_lights(&level.lights), light_map, loaded: LoadedMeshes { meshes: HashMap::new(), materials: HashMap::new() } }
+    }
+
+    /// Reads what `actors` need before anything is built of it. Slices ask for the files of many actors together.
+    pub(super) async fn read_ahead<'a>(&mut self, client: &mut Client, actors: impl Iterator<Item = &'a ue2_level::Actor>) {
+        if !slices::active() { return; }
+        let mut listed = HashSet::new();
+        let mut wanted = actors.filter(|actor| !actor.hidden && actor.static_mesh.as_ref().is_some_and(|mesh| listed.insert((mesh.to_lowercase(), &actor.skins))));
+        let mut reading: Vec<(&ue2_level::Actor, Ticket)> = Vec::new();
+        loop {
+            for (actor, ticket) in std::mem::take(&mut reading) {
+                if !deferred_io::ready(&ticket) { reading.push((actor, ticket)); continue; }
+                slices::breathe().await;
+                if let Err(missing) = client.attempt(|client| self.loaded.read(client, actor)) { reading.push((actor, missing)); }
+            }
+            while reading.len() < READ_TOGETHER && let Some(actor) = wanted.next() {
+                slices::breathe().await;
+                if let Err(missing) = client.attempt(|client| self.loaded.read(client, actor)) { reading.push((actor, missing)); }
+            }
+            if reading.is_empty() { return; }
+            deferred_io::dispatch();
+            slices::pause().await;
+        }
+    }
+
+    /// `build` for one actor, without waiting for files while the picture stands still.
+    pub(super) async fn build_later(&mut self, client: &mut Client, level: &Level, clipping: &ClippingRange, actor: &ue2_level::Actor) -> Vec<MeshDraw> {
+        let id = self.next_actor;
+        client.read_later(|client| {
+            self.next_actor = id;
+            self.build(client, level, clipping, std::iter::once(actor))
+        }).await
     }
 
 pub(super) fn build<'a>(&mut self, client: &mut Client, level: &Level, clipping: &ClippingRange, actors: impl Iterator<Item = &'a ue2_level::Actor>) -> Vec<MeshDraw> {
@@ -225,7 +287,7 @@ pub(super) fn build<'a>(&mut self, client: &mut Client, level: &Level, clipping:
         if actor.hidden {
             continue;
         }
-        let Some(mesh) = loaded.mesh(client, path).cloned() else { continue };
+        let Some(mesh) = loaded.mesh(client, path) else { continue };
         let zone = level.bsp_tree.zone_at(actor.placement.location);
         let world = placement_matrix(actor.placement.location, actor.placement.rotation, actor.scale);
         let (center, radius) = super::transform::sphere(mesh.mesh.bounding_sphere, world);

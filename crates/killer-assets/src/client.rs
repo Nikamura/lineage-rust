@@ -296,6 +296,16 @@ impl Client {
         }
     }
 
+    /// Asks for files of the system folder together. Whoever reads them one by one afterwards doesn't wait for each.
+    pub async fn fetch_system_files(&mut self, names: &[&str]) {
+        self.fetch(|client| for name in names { let _ = client.read_encrypted_system_file(name); }).await;
+    }
+
+    /// Reads what `load` reads, so that it is there when somebody needs it. Outside of a slice nobody saves anything by it.
+    pub async fn fetch(&mut self, load: impl FnMut(&mut Self)) {
+        if slices::active() { self.read_later(load).await; }
+    }
+
     pub fn level_path(&self, tile: &str) -> Result<PathBuf, AssetError> {
         find_file(&self.root.join("maps"), tile, "unr").ok_or_else(|| AssetError::NotFound(format!("maps/{tile}.unr")))
     }

@@ -40,6 +40,11 @@ impl TrueFontTable {
         TrueFontTable { slots }
     }
 
+    /// The files the fonts name.
+    pub fn files(&self) -> Vec<&str> {
+        self.slots.iter().flatten().map(|font| font.file.as_str()).filter(|file| !file.eq_ignore_ascii_case(NO_FONT_FILE)).collect()
+    }
+
     pub fn slot_for_type(&self, font_type: i32) -> usize {
         (0..FONT_SLOTS)
             .find(|&index| self.slots[index].as_ref().is_some_and(|font| font_type_for_usage(&font.usage) == font_type))

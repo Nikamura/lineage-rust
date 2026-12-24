@@ -2973,6 +2973,7 @@ dependencies = [
  "glam",
  "js-sys",
  "killer-assets",
+ "killer-platform",
  "killer-ui",
  "l2-catalog",
  "l2-dat",
