@@ -4967,13 +4967,20 @@ pub fn target_view(world: &World, entity: &Entity, name: String, tables: Option<
     let own_pet = world.pet.as_ref().is_some_and(|pet| pet.info.object_id == entity.object_id);
     let kind = match (&entity.kind, world.me.as_ref()) {
         (_, Some(me)) if me.object_id == entity.object_id => TargetKind::Me,
+        (EntityKind::Player { .. }, _) if world.spectating && world.target_hp.is_some() && world.target == Some(entity.object_id) => TargetKind::Watched,
         (EntityKind::Player { .. }, _) => TargetKind::Player,
         (EntityKind::Npc { .. }, _) if own_pet => TargetKind::Barred,
         (EntityKind::Npc { npc_id, .. }, _) if npc(*npc_id).is_some_and(|record| record.shows_bars != 0) => TargetKind::Barred,
         (EntityKind::Npc { attackable: true, .. }, _) => TargetKind::Monster,
         (EntityKind::Npc { .. } | EntityKind::Item { .. }, _) => TargetKind::Npc,
     };
-    let mut view = TargetView::new(name, kind, entity.hp, entity.mp);
+    let hp = match kind {
+        TargetKind::Watched => world.target_hp,
+        // An older server sends it once and never again.
+        TargetKind::Player if world.spectating => None,
+        _ => entity.hp,
+    };
+    let mut view = TargetView::new(name, kind, hp, entity.mp);
     // `MyTargetSelected` carries my level minus the target's; the window colours the name by it.
     if world.target == Some(entity.object_id) {
         view.level_difference = world.target_color.map_or(0, i32::from);
@@ -9715,6 +9722,41 @@ pub(crate) mod tests {
         world.entities.insert(3, other);
         world.select(3);
         assert_eq!(target_view(&world, world.targeted().unwrap(), String::new(), None).kind, TargetKind::Player);
+    }
+
+    #[test]
+    fn a_viewer_sees_the_hp_bar_of_a_targeted_player_and_a_player_does_not() {
+        use l2_net::game::packets::{ATTRIBUTE_CURRENT_HP, ATTRIBUTE_MAX_HP, ATTRIBUTE_TARGET_HP, ATTRIBUTE_TARGET_MAX_HP};
+        let ui = game_ui((1558, 933));
+        let bars = |world: &World| {
+            let view = target_view(world, world.targeted().unwrap(), "Rival".into(), None);
+            let list = ui.frame(world, &[], &[], Some(&view), &WorldViews::default());
+            (view, with_texture(&list.quads, HP_BAR_BACK).len(), with_texture(&list.quads, HP_BAR).iter().map(|q| q.w).collect::<Vec<_>>(), with_texture(&list.quads, MP_BAR_BACK).len())
+        };
+        let told = |hp, max, value, limit| killer_world::WorldEvent::StatusUpdate(l2_net::game::StatusUpdate { object_id: 3, attributes: vec![(max, limit), (hp, value)] });
+        let mut rival = me();
+        rival.object_id = 3;
+        rival.hp = None;
+        for spectating in [true, false] {
+            let mut world = world();
+            world.spectating = spectating;
+            world.entities.insert(3, rival.clone());
+            world.apply_world(&killer_world::WorldEvent::MyTargetSelected(l2_net::game::MyTargetSelected { object_id: 3, color: 0 }));
+            world.apply_world(&told(ATTRIBUTE_CURRENT_HP, ATTRIBUTE_MAX_HP, 90, 100));
+            let (view, back, _, _) = bars(&world);
+            assert_eq!((view.kind, back), (TargetKind::Player, 0), "what an older server sends");
+            assert_eq!(view.hp.is_none(), spectating, "the touch layout prints the number");
+            world.apply_world(&told(ATTRIBUTE_TARGET_HP, ATTRIBUTE_TARGET_MAX_HP, 25, 100));
+            let (view, back, bar, mp) = bars(&world);
+            if !spectating {
+                assert_eq!((view.kind, back), (TargetKind::Player, 0));
+                continue;
+            }
+            assert_eq!((view.kind, view.hp, back, bar, mp), (TargetKind::Watched, Some((25, 100)), 1, vec![37.0], 0));
+            world.apply_world(&told(ATTRIBUTE_TARGET_HP, ATTRIBUTE_TARGET_MAX_HP, 0, 0));
+            let (view, back, _, _) = bars(&world);
+            assert_eq!((view.kind, view.hp, back), (TargetKind::Player, None, 0));
+        }
     }
 
     #[test]

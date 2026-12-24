@@ -80,6 +80,8 @@ pub fn skill_icon_at(count: usize, x: i32, y: i32) -> Option<usize> {
 pub enum TargetKind {
     Me,
     Player,
+    /// A player whose HP the viewer of a Clanker TV channel is told.
+    Watched,
     Monster,
     Barred,
     Npc,
@@ -134,7 +136,7 @@ impl TargetView {
     }
 
     pub fn shows_bars(&self) -> bool {
-        matches!(self.kind, TargetKind::Me | TargetKind::Monster | TargetKind::Barred | TargetKind::Door)
+        matches!(self.kind, TargetKind::Me | TargetKind::Watched | TargetKind::Monster | TargetKind::Barred | TargetKind::Door)
     }
 
     pub fn colors_name_by_level(&self) -> bool {
@@ -197,7 +199,7 @@ pub fn paint_target_sized(list: &mut DrawList, x: i32, y: i32, w: i32, view: &Ta
     let name = ellipsize(&view.name, name_w, font);
     let text_x = x + NAME_X + name_w / 2 - font.measure(&name) as i32 / 2;
     list.draw_text(text_x, y + NAME_Y, color, &name, font);
-    if view.expanded && matches!(view.kind, TargetKind::Me | TargetKind::Player) {
+    if view.expanded && matches!(view.kind, TargetKind::Me | TargetKind::Player | TargetKind::Watched) {
         paint_info(list, x, y, view, font);
     } else if view.expanded {
         for (i, icon) in view.skill_icons.iter().enumerate() {

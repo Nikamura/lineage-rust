@@ -767,6 +767,10 @@ pub const ATTRIBUTE_CURRENT_HP: i32 = 0x09;
 pub const ATTRIBUTE_MAX_HP: i32 = 0x0a;
 pub const ATTRIBUTE_CURRENT_MP: i32 = 0x0b;
 pub const ATTRIBUTE_MAX_MP: i32 = 0x0c;
+/// Not of the game: a Clanker TV stream names the HP of the player or bot that the watched character has targeted with
+/// these, 0 and 0 to take them back. A server that doesn't know them sends plain HP once, which then stands still.
+pub const ATTRIBUTE_TARGET_HP: i32 = 0x5401;
+pub const ATTRIBUTE_TARGET_MAX_HP: i32 = 0x5402;
 pub const ATTRIBUTE_STR: i32 = 0x03;
 pub const ATTRIBUTE_DEX: i32 = 0x04;
 pub const ATTRIBUTE_CON: i32 = 0x05;
