@@ -361,7 +361,7 @@ impl ModernHud {
             let galley=names.layout_job(label_job(&label.name,14.0,Color32::from_rgb(label.name_color[0],label.name_color[1],label.name_color[2]),scale));
             let title=names.layout_job(label_job(&label.title,13.0,Color32::from_rgb(label.title_color[0],label.title_color[1],label.title_color[2]),scale));
             let name_y=center.y-crate::ui2d::ENGINE_NAME_RISE as f32*scale;
-            let position=Pos2::new(center.x+(label.crests_width() as f32*scale-galley.size().x)*0.5,name_y);
+            let position=Pos2::new(center.x+(label.front_width() as f32*scale-galley.size().x)*0.5,name_y);
             let title_position=Pos2::new(center.x-title.size().x*0.5,name_y-title.size().y-2.0*scale);
             if label.name_visible && !label.name.is_empty() {
                 let extent=Rect::from_min_size(position,galley.size()).union(Rect::from_min_size(title_position,title.size())).expand(scale);
@@ -936,7 +936,7 @@ mod tests {
             world.combat.record(attacker,&[l2_net::game::packets::Hit {target_id:target,damage,flags}],now-killer_platform::time::Duration::from_millis(age));
         }
         let labels=[(id,[310.0,240.0]),(55,[535.0,180.0])].into_iter().map(|(object_id,screen)|crate::characters::Label {
-            object_id,screen,depth:0.5,name:String::new(),title:String::new(),store_sign:None,speech:None,modern_text_size:None,name_visible:true,name_color:[255;3],title_color:[255;3],clan_crest:None,ally_crest:None,mark:None,relation_icons:Default::default(),broadcast_icon:None,
+            object_id,screen,depth:0.5,name:String::new(),title:String::new(),store_sign:None,speech:None,modern_text_size:None,name_visible:true,name_color:[255;3],title_color:[255;3],clan_crest:None,ally_crest:None,mark:None,relation_icons:Default::default(),broadcast_icon:None,flag:None,
         }).collect();
         let hud=ModernHud {preferences:HudPreferences {enabled:true,..Default::default()},cast_visual:Some(("Wind Walk".into(),String::new())),..Default::default()};
         (hud,ui,world,labels)

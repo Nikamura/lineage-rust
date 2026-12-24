@@ -1,0 +1,93 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {FlagList,readCountries} from './flags.mjs';
+import {FLAG_CODES} from './flag-codes.mjs';
+
+const place=code=>FLAG_CODES.indexOf(code);
+const read=value=>{const list=readCountries(typeof value==='string'?value:JSON.stringify(value));return list && {names:list.names,cells:[...list.cells]};};
+
+test('names get the place of the flag of their country',()=>{
+    assert.deepEqual(read({time:1,countries:{LT:['Hemorojus','Žirgas'],PL:['Zbinik']}}),{names:['Hemorojus','Žirgas','Zbinik'],cells:[place('LT'),place('LT'),place('PL')]});
+    assert.deepEqual(read({countries:{}}),{names:[],cells:[]});
+});
+
+test('what is no country or no name of the game is left out',()=>{
+    assert.deepEqual(read({countries:{LT:['Good','two words','','A'.repeat(17),'line\nbreak','right\u202eleft',7,null,{}],lt:['Small'],ZZ:['Unknown'],__proto__:['Proto'],constructor:['Object'],PL:'Text',DE:{0:'Object'}}}),{names:['Good'],cells:[place('LT')]});
+    for (const text of ['','<html>','null','7','[]','{}','{"countries":null}','{"countries":["LT"]}','{"countries":"LT"}']) assert.equal(read(text),null,text);
+});
+
+test('a list without end is cut or refused',()=>{
+    assert.equal(read({countries:{LT:Array.from({length:12000},(_,index)=>`N${index}`)}}).names.length,10000);
+    assert.equal(read({countries:{LT:['A'.repeat(600*1024)]}}),null);
+});
+
+test('the picture holds a flag for each of the codes',()=>{
+    assert.equal(new Set(FLAG_CODES).size,FLAG_CODES.length);
+    assert.ok(FLAG_CODES.every(code=>/^[A-Z]{2}$/.test(code)));
+    const webp=readFileSync(new URL('./art/flags.webp',import.meta.url));
+    assert.equal(webp.toString('latin1',12,16),'VP8L');
+    const bits=webp.readUInt32LE(21);
+    const [width,height]=[(bits&0x3fff)+1,(bits>>>14&0x3fff)+1];
+    assert.equal(width,512);
+    assert.equal(height,Math.ceil(FLAG_CODES.length/16)*24);
+    assert.ok(webp.length<30000);
+});
+
+function served(answers) {
+    const asked=[],shown=[];
+    const fetcher=async url=>{
+        asked.push(url);
+        const answer=url==='sheet'?answers.sheet ?? {}:answers.list;
+        if (answer instanceof Error) throw answer;
+        return {ok:(answer.status ?? 200)===200,status:answer.status ?? 200,text:async()=>answer.text,blob:async()=>'picture'};
+    };
+    const show={sheet:(...picture)=>{shown.push(['sheet',...picture]);return true;},list:(names,cells)=>shown.push([names,[...cells]])};
+    return {asked,shown,answers,list:new FlagList('list','sheet',show,async()=>true,{fetcher,decode:async()=>[512,24,'pixels']})};
+}
+const text=JSON.stringify({countries:{LT:['One']}}),minutes=60000;
+
+test('the list is fetched every three minutes, and only while names are seen',async()=>{
+    const {asked,shown,list}=served({list:{text}});
+    await list.poll(0,false);
+    assert.deepEqual(asked,[]);
+    await list.poll(1000,true);
+    assert.deepEqual(shown,[['sheet',512,24,'pixels'],[['One'],[place('LT')]]]);
+    await list.poll(2*minutes,true);
+    assert.deepEqual(asked,['list','sheet']);
+    await list.poll(4*minutes,true);
+    assert.deepEqual(asked,['list','sheet','list'],'the picture comes once');
+});
+
+test('an empty list fetches no picture',async()=>{
+    const {asked,list}=served({list:{text:'{"countries":{}}'}});
+    await list.poll(0,true);
+    assert.deepEqual(asked,['list']);
+});
+
+test('a server without a list is asked once',async()=>{
+    const {asked,shown,list}=served({list:{status:404}});
+    for (let at=0;at<10;at++) await list.poll(at*4*minutes,true);
+    assert.deepEqual([asked,shown],[['list'],[]]);
+});
+
+test('a list that fails or makes no sense leaves the last one, and is asked for again',async()=>{
+    const {answers,shown,list}=served({list:{text}});
+    await list.poll(0,true);
+    const before=shown.length;
+    let at=0;
+    for (const answer of [{status:502},new TypeError('Failed to fetch'),{text:'<html>'}]) {answers.list=answer;await list.poll(at+=4*minutes,true);}
+    assert.equal(shown.length,before);
+    answers.list={text:'{"countries":{}}'};
+    await list.poll(at+=4*minutes,true);
+    assert.deepEqual(shown.at(-1),[[],[]]);
+});
+
+test('a picture that fails is fetched again with the next list',async()=>{
+    const {answers,shown,list}=served({list:{text},sheet:{status:503}});
+    await list.poll(0,true);
+    assert.deepEqual(shown,[]);
+    answers.sheet={};
+    await list.poll(4*minutes,true);
+    assert.equal(shown.length,2);
+});

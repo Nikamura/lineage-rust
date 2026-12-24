@@ -2,6 +2,7 @@ import {Preparation} from './preparation-cache.mjs';
 import {FramePacer} from './frame-pacer.mjs';
 import {TileBuilder} from './tile-builder.mjs';
 import {enterWorld} from './world-load.mjs';
+import {FlagList} from './flags.mjs';
 
 Error.stackTraceLimit=200;
 let client;
@@ -9,6 +10,7 @@ const pacer=new FramePacer();
 let mobileView, keyboardRects;
 let earlySize=null;             // The last size the page had while the engine was being made.
 let preparation;
+let flags;
 let tiles;
 let mountedFiles=[];
 let mountedIndex=new Map();
@@ -458,6 +460,9 @@ async function start(data) {
     mobileView=data.mobileView;
     if (mobileView) client.set_mobile_view(...mobileView);
     if (earlySize) {resize(earlySize);earlySize=null;}
+    const sheet=new URL('./art/flags.webp',import.meta.url);
+    sheet.searchParams.set('v',version);
+    if (data.countries) flags=new FlagList(data.countries,sheet,{sheet:(...picture)=>client.set_flag_sheet(...picture),list:(names,cells)=>client.set_flags(names,cells)},()=>!failed && settled());
     client.set_progress((name)=>stage('complete',name));
     client.set_frame_limit(data.frameLimit || 0);
     client.restore_viewer_layout(data.viewerLayout || '');
@@ -607,6 +612,7 @@ function beginFrames(initialPreferences) {
             const now=performance.now();
             if (now-measuredAt>=1000) {
                 postMessage({type:'performance',fps:frames*1000/(now-measuredAt),cpu:cpu/frames,worst,...JSON.parse(client.performance_stats())});
+                void flags?.poll(now,client.wants_flags());
                 measuredAt=now;frames=0;cpu=0;worst=0;
             }
             const crest=client.crest_request();

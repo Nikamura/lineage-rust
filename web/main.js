@@ -77,6 +77,8 @@ const spectator=Boolean(watching);
 const storage=()=>localStorage;
 const FIRST_STAGES=spectator?WATCH_STAGES:LOBBY_STAGES;
 const feed=new URL(config.feed || '/live-api/tv/stream',location.href).href;
+// Who has a country, for the flags beside the names.
+const countries=new URL(config.countries || '/live-api/tv/countries',location.href).href;
 const controls=document.querySelector('#controls');
 const requestedUI=new URLSearchParams(location.search).get('ui');
 if (['auto','mobile','desktop'].includes(requestedUI)) controls.value=requestedUI;
@@ -151,7 +153,7 @@ function boot() {
         safe.style.cssText='position:fixed;visibility:hidden;pointer-events:none;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)';
         document.body.append(safe);
     }
-    worker.postMessage({ type: 'start', ...viewSettings(), canvas: surface, mode, watch: watching, feed, crowd, varied, scale, ...saved, chronicle, active: windowActive() }, [surface]);
+    worker.postMessage({ type: 'start', ...viewSettings(), canvas: surface, mode, watch: watching, feed, countries, crowd, varied, scale, ...saved, chronicle, active: windowActive() }, [surface]);
     return true;
 }
 function start(files,trusted=false,streaming=false) {

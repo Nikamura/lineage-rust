@@ -7,6 +7,8 @@ pub const LANGUAGE_ID: u32 = 0x1f15;
 pub const LOOTING_ID: u32 = 0xffff1401;
 pub const INITIALIZE_ID: u32 = 0xffff1400;
 pub const LOOTING_CHOICES: [u32; 5] = [487, 488, 798, 799, 800];
+/// Not in the original: only the browser client knows countries.
+pub const FLAGS_ID: u32 = 0x1f20;
 pub const CHECK_SPECS: [(u32, u32, i32, i32, i32); 17] = [
     (0xf0f01459, 436, 84, 85, 100),
     (0xf0f01460, 437, 84, 99, 100),
@@ -44,6 +46,17 @@ pub enum GameMessageResult {
 }
 
 impl GamePage {
+    /// Adds the tick for the flags beside the names, under those for the names.
+    pub fn offer_flags(&mut self) {
+        let mut check = CheckBox::new(Rect::new(84, 183, 100, 12), "Country flags");
+        check.checked = true;
+        self.checks.push(OptionCheck { id: FLAGS_ID, sysstring: 0, check });
+    }
+
+    pub fn offers_flags(&self) -> bool {
+        self.checks.iter().any(|control| control.id == FLAGS_ID)
+    }
+
     pub fn clear(&mut self, can_use_joystick: bool) {
         for control in &mut self.checks {
             if control.id != 0xf0f01473 || can_use_joystick {

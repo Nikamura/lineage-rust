@@ -34,6 +34,7 @@ pub fn synchronize_game_options(ui: &mut crate::ui2d::GameUi, option: IniFile) {
 pub fn synchronize_name_options(display: &mut crate::characters::DisplaySettings, options: &Options) {
     display.show_my_name = options.show_my_name;
     display.show_npc_name = options.show_npc_name;
+    display.show_flags = options.show_flags;
     display.show_pledge_member_name = options.show_group_name && options.show_pledge_member_name;
     display.show_party_member_name = options.show_group_name && options.show_party_member_name;
     display.show_other_pc_name = options.show_group_name && options.show_other_pc_name;
@@ -213,6 +214,24 @@ mod tests {
                 mode(1024, 768, 32, 75), mode(1024, 768, 32, 120), mode(799, 600, 32, 60)],
             current_mode: Some((800, 600, 32)),
             current_refresh: Some(60),
+        }
+    }
+
+    #[test]
+    fn the_flags_beside_names_are_on_until_the_saved_option_says_no() {
+        for (text, shown) in [("", true), ("[Game]\nCountryFlags=False", false), ("[Game]\nCountryFlags=True", true)] {
+            let mut ui = crate::ui2d::tests::game_ui((1024, 768));
+            ui.keys.option.game_page.offer_flags();
+            ui.option_game_runtime = Some(GameOptionRuntime::new(parse_ini(text), parse_ini(""), &parse_ini(""), false, None));
+            synchronize_game_options(&mut ui, parse_ini(text));
+            let mut display = crate::characters::DisplaySettings::from_ini(&parse_ini(""), &parse_ini(text));
+            assert_eq!(display.show_flags, shown);
+            display.show_flags = !shown;
+            synchronize_name_options(&mut display, &ui.options);
+            assert_eq!(display.show_flags, shown);
+            ui.option_game_runtime.as_mut().unwrap().show(&mut ui.keys.option.game_page, &mut ui.shortcut, |_| None);
+            let tick = ui.keys.option.game_page.checks.iter().find(|control| control.id == killer_ui::option_game::FLAGS_ID).unwrap();
+            assert_eq!((tick.check.checked, tick.check.label.as_str()), (shown, "Country flags"));
         }
     }
 
