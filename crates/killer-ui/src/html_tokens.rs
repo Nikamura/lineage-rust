@@ -13,6 +13,7 @@ pub const KIND_TR: u32 = 41;
 pub const KIND_TD: u32 = 42;
 pub const KIND_HTML: u32 = 43;
 pub const ATTR_HTML_TEXTANI: usize = 5;
+pub const ATTR_FONT_COLOR: usize = 1;
 pub const KIND_BODY: u32 = 44;
 pub const KIND_BUTTON: u32 = 49;
 pub const KIND_MULTIEDIT: u32 = 50;
@@ -277,7 +278,7 @@ fn text_token(text: &[char], start: usize, resolve: &dyn Fn(crate::html::Marker,
     }
     let _ = begin;
     let mut display: Vec<char> = text[start..index].to_vec();
-    display = drop_unpaired_fonts(&display);
+    display = normalize_fonts(&display);
     has_font = has_font && find_tag(&display, 0, "<font").is_some();
     let mut colors: Vec<char> = Vec::new();
     if has_font {
@@ -327,7 +328,13 @@ fn tag_end(text: &[char], from: usize) -> usize {
     text[from..].iter().position(|c| *c == '>').map_or(text.len(), |at| from + at + 1)
 }
 
-fn drop_unpaired_fonts(text: &[char]) -> Vec<char> {
+/// Leaves only the font tags the color search of `text_token` can read: `<font color="X">` with its `</font>`.
+///
+/// That search is the C4 client's and expects `color="` right after `<font `; any other spelling stayed on
+/// screen as text. The Interlude client reads a font's attributes like those of every other tag, so spaces around
+/// `=` and missing quotes are fine and attributes it does not know (`name`) are skipped. Only a font with a color
+/// counts there: each `</font>` ends the last of those.
+fn normalize_fonts(text: &[char]) -> Vec<char> {
     let mut out = Vec::with_capacity(text.len());
     let mut index = 0;
     let mut open = 0usize;
@@ -336,14 +343,14 @@ fn drop_unpaired_fonts(text: &[char]) -> Vec<char> {
             let end = tag_end(text, index);
             if open > 0 {
                 open -= 1;
-                out.extend_from_slice(&text[index..end]);
+                out.extend("</font>".chars());
             }
             index = end;
         } else if tag_at(text, index, "<font") {
-            let end = tag_end(text, index);
-            if find_tag(text, end, "</font").is_some() {
+            let (color, end) = font_color_attribute(text, index + "<font".len());
+            if let Some(color) = color.filter(|_| find_tag(text, end, "</font").is_some()) {
                 open += 1;
-                out.extend_from_slice(&text[index..end]);
+                out.extend(format!("<font color=\"{color}\">").chars());
             }
             index = end;
         } else {
@@ -352,6 +359,14 @@ fn drop_unpaired_fonts(text: &[char]) -> Vec<char> {
         }
     }
     out
+}
+
+/// A value that is no color (`#0e0e0`) counts as none: it would come out fully transparent.
+fn font_color_attribute(text: &[char], start: usize) -> (Option<String>, usize) {
+    let mut token = Token::default();
+    let end = lookup_tag("FONT").map_or(start, |tag| parse_attributes(text, start, tag, &mut token));
+    let color = token.attribute(ATTR_FONT_COLOR).filter(|color| *color == "LEVEL" || color.starts_with(|c: char| c.is_ascii_hexdigit()));
+    (color.map(str::to_string), end)
 }
 
 pub fn tokenize(html: &str, resolve: &dyn Fn(crate::html::Marker, i32) -> Option<String>) -> Vec<Token> {
@@ -491,6 +506,38 @@ mod unpaired_font_tests {
         assert_eq!(text.len(), 1);
         assert_eq!(text[0].text, "746");
         assert!(!text[0].colors.is_empty());
+    }
+
+    fn text_and_colors(html: &str) -> Vec<(String, String)> {
+        let resolve = |_, id: i32| (id == 2306).then(|| "Notice".to_string());
+        tokenize(html, &resolve).into_iter().filter(|token| token.kind == KIND_TEXT).map(|token| (token.text, token.colors)).collect()
+    }
+
+    #[test]
+    fn a_font_skips_attributes_it_does_not_know_and_keeps_its_color() {
+        let expected = text_and_colors("<td><font color=\"CDB67F\">Settings</font></td>");
+        assert_eq!(expected, [("Settings".into(), "\u{1e}CDB67F\u{1e}Settings".into())]);
+        for tag in [
+            "<font name=\"hs12\" color=\"CDB67F\">",
+            "<font color=\"CDB67F\" name=\"hs12\">",
+            "<font name=\"hs8\" color=CDB67F size=-1>",
+            "<font color = \"CDB67F\">",
+        ] {
+            assert_eq!(text_and_colors(&format!("<td>{tag}Settings</font></td>")), expected, "{tag}");
+        }
+    }
+
+    #[test]
+    fn a_font_without_a_usable_color_leaves_plain_text() {
+        for tag in ["<font>", "<font name=\"hs12\">", "<font color\"LEVEL\">", "<font color=#0e0e0>"] {
+            assert_eq!(text_and_colors(&format!("a {tag}&$2306;</font> b")), [("a Notice b".into(), String::new())], "{tag}");
+        }
+    }
+
+    #[test]
+    fn a_font_without_color_inside_a_colored_one_leaves_no_tag() {
+        let found = text_and_colors("<font color=\"LEVEL\">one <font name=\"hs12\">two</font> three</font> four");
+        assert_eq!(found, [("one two three four".into(), "\u{1e}LEVEL\u{1e}one two".into())]);
     }
 }
 
