@@ -138,11 +138,11 @@ impl Room {
 }
 
 impl Wish {
-    fn plan(&self) -> Plan {
+    fn plan(&self) -> Option<Plan> {
         // Of plans that leave out equally much the first is taken.
         let bars = [(true, 2), (false, 2), (true, 1), (false, 1)];
         let plans = bars.into_iter().flat_map(|(vertical, rows)| (1..=4).map(move |columns| self.plan_with(vertical, rows, columns)));
-        plans.min_by_key(|plan| plan.cost).expect("sixteen plans")
+        plans.min_by_key(|plan| plan.cost)
     }
 
     fn plan_with(&self, vertical: bool, rows: i32, columns: usize) -> Plan {
@@ -324,8 +324,7 @@ impl Viewer {
             inventory: self.inventory,
         };
         if self.planned.as_ref().is_none_or(|(planned, _)| *planned != wish) {
-            let plan = wish.plan();
-            self.planned = Some((wish.clone(), plan));
+            self.planned = wish.plan().map(|plan| (wish.clone(), plan));
         }
         let Some((_, plan)) = &self.planned else { return };
         ui.shortcut.vertical = plan.vertical;

@@ -422,8 +422,7 @@ mod tests {
         view.show_buffs = true;
         for width in [PARTY_WIDTH, PARTY_MAX_WIDTH] {
             let paint = |view: &PartyView| {
-                let mut list = DrawList::default();
-                list.capture_text = true;
+                let mut list = DrawList { capture_text: true, ..Default::default() };
                 paint_party(&mut list, 0, 0, width, view, &font, 1.0);
                 list
             };
@@ -463,8 +462,7 @@ mod tests {
         view.columns = Some(Columns { rows: 4, width: 100 });
         for (hovered, text) in [(None, "M2"), (Some(2), "Prophet")] {
             view.hovered = hovered;
-            let mut list = DrawList::default();
-            list.capture_text = true;
+            let mut list = DrawList { capture_text: true, ..Default::default() };
             paint_party(&mut list, 0, 0, PARTY_WIDTH, &view, &font(), 1.0);
             assert_eq!((list.text_runs.len(), list.text_runs[2].text.as_str()), (8, text));
             assert_eq!(with_texture(&list.quads, crate::class_icon::ICON_TEXTURES[5]).len(), 1);

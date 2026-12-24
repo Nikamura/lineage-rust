@@ -1296,7 +1296,7 @@ impl Runtime {
         }
         if self.spectating {
             self.viewer.arrange(&mut self.ui,target.is_some());
-            self.ui.keys.hidden=!self.show_interface;
+            self.ui.keys.hidden = !self.show_interface;
             if let Some(radar)=self.ui.desktop.window(killer_ui::window::WindowId::RADAR) {renderer.set_radar_origin((radar.rect.x.max(0) as u32,radar.rect.y.max(0) as u32));}
         }
         self.ui.desktop.raise_newly_shown();
