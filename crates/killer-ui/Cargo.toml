@@ -10,7 +10,7 @@ glam.workspace = true
 l2-dat = { path = "../l2-dat" }
 l2-xdat = { path = "../l2-xdat" }
 killer-font = { path = "../killer-font" }
+killer-platform = { path = "../killer-platform" }
 
 [dev-dependencies]
 serde_json = "1"
-killer-platform = { path = "../killer-platform" }

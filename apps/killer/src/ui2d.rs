@@ -37,6 +37,7 @@ use killer_ui::window::{Desktop, Rect, Window, WindowId};
 use killer_ui::window_registry::{RegistryError, WindowRegistry};
 use killer_ui::zone_title::{self, TrueTypeFont, ZoneTitleView, paint_zone_title};
 use killer_world::chat::CHAT_SYSTEM;
+use killer_world::interlude_ex::InterludeCommand;
 use killer_world::{ChatLine, Dialog, Entity, EntityKind, World};
 use l2_net::game::packets::{NpcHtmlMessage, SUMMON_PET};
 use l2_net::game::{SystemMessage, SystemMessageArg};
@@ -119,6 +120,7 @@ pub const DIALOG_TYPE_ALLY_DISMISS: i32 = 0x4d;
 pub const DIALOG_TYPE_JOIN_MPCC: i32 = 0x52;
 pub const DIALOG_TYPE_HTML_LINK: i32 = 0x3c;
 pub const JOIN_MPCC_SYSMSG: u32 = 0x5f9;
+pub const JOIN_PARTY_ROOM_SYSMSG: u32 = 0x6bf;
 pub const DIALOG_TYPE_DELETE_CREST: i32 = 0x49;
 pub const DIALOG_TYPE_DELETE_INSIGNIA: i32 = 0x55;
 pub const DIALOG_TYPE_CREST_NOTICE: i32 = 0x10;
@@ -197,6 +199,7 @@ pub enum DialogAnswer {
     AllyDismissName,
     AllyDismiss { pledge_name: String },
     JoinMpcc,
+    JoinPartyRoom,
     DeleteMacro { id: i32 },
     DeleteRecipe { recipe_id: i32 },
     PetName,
@@ -373,6 +376,10 @@ pub fn dialog_request(
         Dialog::JoinMpcc { name } => {
             let view = DialogView::new(DialogKind::OkCancel, &system_text(tables, JOIN_MPCC_SYSMSG, &[text(name)]));
             (typed(view, DIALOG_TYPE_JOIN_MPCC), DialogAnswer::JoinMpcc, WindowId::DIALOG)
+        }
+        Dialog::JoinPartyRoom { name } => {
+            let view = DialogView::new(DialogKind::YesNo, &system_text(tables, JOIN_PARTY_ROOM_SYSMSG, &[text(name)]));
+            (typed(view, DIALOG_TYPE_CONFIRM), DialogAnswer::JoinPartyRoom, WindowId::DIALOG)
         }
         Dialog::AllyDismissName => {
             let view = DialogView::with_text(DialogKind::OkCancel, &system_text(tables, crate::ui_keys::ALLY_DISMISS_SYSMSG, &[]));
@@ -871,6 +878,7 @@ pub struct GameUi {
     pub zone_title_font: Option<TrueTypeFont>,
     pub true_fonts: killer_ui::true_font::TrueFonts,
     pub zone_title: Option<(ZoneTitleView, Instant)>,
+    pub screen_message: Option<killer_ui::screen_message::ScreenMessageView>,
     zone_tracker: zone_title::ZoneTracker,
     zone_clock: Option<Instant>,
     html_clock: Option<(Instant, u32)>,
@@ -1262,6 +1270,7 @@ impl GameUi {
             zone_title_font: None,
             true_fonts: Default::default(),
             zone_title: None,
+            screen_message: None,
             zone_tracker: Default::default(),
             zone_clock: None,
             html_clock: None,
@@ -1906,7 +1915,27 @@ impl GameUi {
         }
     }
 
+    /// A message in the middle of the screen takes the place of the one before it.
+    fn show_screen_message(&mut self, message: &l2_net::game::interlude_screen::ScreenMessage) {
+        let text = match &message.system {
+            Some((id, args)) => system_text(self.html_tables.as_deref(), *id as u32, args),
+            None => message.text.clone(),
+        };
+        self.screen_message = Some(killer_ui::screen_message::ScreenMessageView::new(
+            &text, message.position, message.size, message.effect, message.time_ms, message.fade,
+        ));
+    }
+
+    fn paint_screen_message(&self, list: &mut DrawList) {
+        if let Some(message) = &self.screen_message {
+            message.paint(list, self.desktop.size, if message.is_small() { &self.small } else { &self.large });
+        }
+    }
+
     pub fn tick_edit_boxes(&mut self, now: Instant) {
+        if self.screen_message.as_mut().is_some_and(|message| !message.tick(now)) {
+            self.screen_message = None;
+        }
         self.tick_html_forms(now);
         self.keys.multisell.tick(now);
         self.keys.manor_setting.tick(now);
@@ -2116,6 +2145,7 @@ impl GameUi {
         if self.shortcut.modern.is_none() && let Some(window) = self.desktop.window(WindowId::CHAT).filter(|w| w.visible) {
             self.chat.paint_filter(&mut list, window.rect.x, window.rect.y, &self.small);
         }
+        self.paint_screen_message(&mut list);
         let party_tip = self.desktop.window(WindowId::MAP_COVER).filter(|window| window.visible).and_then(|_| {
             let (name, (lx, ly)) = self.keys.minimap.party_tooltip()?;
             let tip = killer_ui::tooltip::Tooltip { name, compact: true, anchor: Some((WindowId::MAP_COVER, (lx, ly))), ..Default::default() };
@@ -2335,6 +2365,7 @@ impl GameUi {
             _ => Vec::new(),
         };
         self.tick_chat_limiter(now);
+        self.keys.sync_clan_forms(world, &mut self.desktop);
         self.script_me = world.me.as_ref().map(|me| me.object_id);
         let script_clicks = if self.interlude.is_some() {
             std::mem::take(&mut self.keys.script_clicks)
@@ -2525,7 +2556,13 @@ impl GameUi {
             ScriptRequest::OlympiadMatchList => NetCommand::OlympiadMatchList,
             ScriptRequest::OlympiadObserverEnd => NetCommand::OlympiadObserverEnd,
             ScriptRequest::WriteHeroWords { words } => NetCommand::WriteHeroWords { words },
-            ScriptRequest::PartyMatchWaitList { page: _, min_level, max_level: _, room_type } => NetCommand::PartyMatchList { level: min_level, location: 0, mode: room_type },
+            ScriptRequest::PartyMatchWaitList { min_level, max_level, .. } => NetCommand::Interlude(InterludeCommand::PartyWaitingList { min_level, max_level }),
+            ScriptRequest::AskJoinPartyRoom { name } => NetCommand::Interlude(InterludeCommand::AskJoinPartyRoom { name }),
+            ScriptRequest::ClanMemberInfo { name, .. } => NetCommand::Interlude(InterludeCommand::ClanMember { name }),
+            ScriptRequest::ClanGradeList => NetCommand::Interlude(InterludeCommand::ClanRanks),
+            ScriptRequest::ClanChangeGrade { name, grade } => NetCommand::Interlude(InterludeCommand::SetClanMemberRank { name, rank: grade }),
+            ScriptRequest::ClanWarList { state, .. } => NetCommand::Interlude(InterludeCommand::ClanWars { under_attack: state != 0 }),
+            ScriptRequest::ExitPartyMatchingWaitingRoom => NetCommand::Interlude(InterludeCommand::LeavePartyWaiting),
             ScriptRequest::JoinPartyRoom { room_number } => NetCommand::JoinPartyRoom { room_id: room_number },
             ScriptRequest::ManagePartyRoom { room_number, max_members, min_level, max_level, title } => NetCommand::ManagePartyRoom { room_id: room_number, max_members, min_level, max_level, loot_type: self.keys.party_looting, title },
             ScriptRequest::DismissPartyRoom { room_number } => NetCommand::DismissPartyRoom { room_id: room_number },
@@ -2609,11 +2646,22 @@ impl GameUi {
         self.option_synced = open;
     }
 
+    fn form_event(&mut self, id: WindowId, event: killer_ui::form::FormEvent, world: &World) {
+        self.keys.form_event(id, event, world, &mut self.desktop);
+        if let Some(name) = self.keys.forms.waiting.whisper.take() {
+            self.chat.focused = true;
+            self.chat.input = killer_ui::chat::TextInput::new(&format!("\"{name} "));
+        }
+    }
+
     pub fn world_event(&mut self, event: &killer_world::WorldEvent, world: &World) {
         self.keys.messenger.me_name = world.me.as_ref().map(|me| me.name.clone()).unwrap_or_default();
         self.keys.messenger.world_event(event, world, &mut self.desktop, &self.small);
         if let (killer_world::WorldEvent::BossRecord(record), Some(interlude)) = (event, self.interlude.as_mut()) {
             interlude.script_event(crate::ui_interlude::EVENT_RAID_RECORD, &crate::interlude_script::events::raid_record_param(record));
+        }
+        if let killer_world::WorldEvent::ScreenMessage(message) = event {
+            self.show_screen_message(message);
         }
         if let killer_world::WorldEvent::ShowBoard(board) = event {
             self.show_board(board.as_ref().map(|board| (board.links.as_slice(), board.html.as_str())));
@@ -3424,6 +3472,13 @@ impl GameUi {
             }
         }
         if double
+            && let Some((wx, wy)) = self.desktop.window(id).map(|window| (window.rect.x, window.rect.y))
+            && let Some(event) = self.keys.forms.form_mut(id).and_then(|form| form.double_click(x - wx, y - wy))
+        {
+            self.form_event(id, event, world);
+            return true;
+        }
+        if double
             && id == WindowId::MESSENGER
             && let Some((wx, wy)) = self.desktop.window(id).map(|window| (window.rect.x, window.rect.y))
             && self.keys.messenger.double_click(id, x - wx, y - wy, &mut self.desktop)
@@ -3591,6 +3646,15 @@ impl GameUi {
         {
             let drag = self.keys.messenger.mouse_down(id, x - wx, y - wy, &self.small);
             if drag {
+                self.desktop.begin_drag(x, y);
+            }
+            return true;
+        }
+        if let Some((wx, wy)) = self.desktop.window(id).map(|window| (window.rect.x, window.rect.y))
+            && let Some(form) = self.keys.forms.form_mut(id)
+        {
+            self.chat.focused = false;
+            if form.mouse_down(x - wx, y - wy) {
                 self.desktop.begin_drag(x, y);
             }
             return true;
@@ -3990,6 +4054,7 @@ impl GameUi {
                 self.keys.quest.tooltip_hover = false;
             }
         }
+        self.keys.forms.mouse_move(x, y, &self.desktop);
         let chat_ids: Vec<WindowId> = self.keys.messenger.chats.iter().map(|chat| chat.id).collect();
         for id in chat_ids {
             if let Some(window) = self.desktop.window(id).filter(|w| w.visible) {
@@ -4158,6 +4223,9 @@ impl GameUi {
         }
         let local = over.and_then(|(id, ox, oy)| self.desktop.window(id).map(|_| (id, ox, oy)));
         self.keys.messenger.mouse_up(local, &mut self.desktop);
+        if let Some((id, event)) = self.keys.forms.mouse_up(local) {
+            self.form_event(id, event, world);
+        }
         let (lx, ly) = over.filter(|(id, _, _)| *id == WindowId::GM_CLAN).map_or(outside, |(_, x, y)| (x, y));
         match self.keys.gm_clan.mouse_up(lx, ly) {
             killer_ui::gm_clan::GmClanRelease::Close => self.show_window(WindowId::GM_CLAN, false),
@@ -4672,6 +4740,10 @@ impl GameUi {
         if self.keys.petition.key(key, &self.small, &mut self.desktop) { return Some(KeyAction::Consumed); }
         if !self.chat.focused && self.keys.broadcast.key(key, &mut self.desktop) { return Some(KeyAction::Consumed); }
         if self.keys.messenger.key(key, &self.desktop, &self.small) { return Some(KeyAction::Consumed); }
+        if let Some(event) = self.keys.forms.key(key, &self.desktop) {
+            if event.is_some() { self.keys.search_waiting(); }
+            return Some(KeyAction::Consumed);
+        }
         if self.desktop.window(WindowId::GM_FENCE).is_some_and(|window| window.visible) && self.keys.gm_fence.key(key, &self.small) { return Some(KeyAction::Consumed); }
         if self.desktop.window(WindowId::GM_EVENT).is_some_and(|window| window.visible) && self.keys.gm_event.key(key, &self.small) { return Some(KeyAction::Consumed); }
         if self.desktop.window(WindowId::GM).is_some_and(|window| window.visible) && self.keys.gm.key(key, &self.small) { return Some(KeyAction::Consumed); }
@@ -5116,6 +5188,7 @@ pub fn dialog_command(answer: DialogAnswer, accept: bool) -> Option<NetCommand> 
         DialogAnswer::Duel { party } => NetCommand::Duel(l2_net::game::interlude_duel::DuelRequest::Answer { party, accept }),
         DialogAnswer::JoinAlliance => NetCommand::AnswerJoinAlly { accept },
         DialogAnswer::JoinMpcc => NetCommand::ExAcceptJoinMpcc { accept },
+        DialogAnswer::JoinPartyRoom => NetCommand::Interlude(InterludeCommand::AnswerJoinPartyRoom { accept }),
         DialogAnswer::Confirm { message_id, requester } => NetCommand::DlgAnswer { message_id, answer: i32::from(accept), requester },
         DialogAnswer::Notice | DialogAnswer::HtmlLink { .. } | DialogAnswer::RecipeShop | DialogAnswer::Shop | DialogAnswer::ShopPreview | DialogAnswer::PrivateShop | DialogAnswer::Warehouse | DialogAnswer::GmStore | DialogAnswer::ManorShop | DialogAnswer::Delivery | DialogAnswer::TradeCount | DialogAnswer::MultiSellCount | DialogAnswer::ManorSetting => return None,
         DialogAnswer::Trade => NetCommand::AnswerTrade { accept },
@@ -6812,6 +6885,29 @@ pub(crate) mod tests {
         ).unwrap();
         assert!(!hidden.desktop.window(WindowId::SYSTEM_MSG).unwrap().visible);
         assert_eq!(hidden.desktop.window(WindowId::SYSTEM_MSG).unwrap().rect, Rect::new(0, 720 - 187 - 130, 348, 125));
+    }
+
+    #[test]
+    fn a_screen_message_shows_for_its_time_and_a_new_one_takes_its_place() {
+        use l2_net::game::interlude_screen::ScreenMessage;
+        let mut ui = game_ui((1280, 720));
+        let large = |ui: &GameUi| ui.frame(&world(), &[], &[], None, &WorldViews::default()).quads.iter().filter(|q| q.texture == "L2Font-e.LargeFont-e").count();
+        let before = large(&ui);
+        let show = |ui: &mut GameUi, text: &str| {
+            let message = ScreenMessage { text: text.into(), position: 2, time_ms: 3000, ..Default::default() };
+            ui.world_event(&killer_world::WorldEvent::ScreenMessage(message), &world());
+        };
+        let now = Instant::now();
+        show(&mut ui, "Five");
+        ui.tick_edit_boxes(now);
+        // every letter has its shadow
+        assert_eq!(large(&ui), before + 8);
+        show(&mut ui, "Go");
+        ui.tick_edit_boxes(now + Duration::from_secs(2));
+        assert_eq!(large(&ui), before + 4);
+        ui.tick_edit_boxes(now + Duration::from_secs(5));
+        assert_eq!(large(&ui), before);
+        assert!(ui.screen_message.is_none());
     }
 
     #[test]

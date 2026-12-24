@@ -6,6 +6,16 @@ export class BrowserAudio {
         this.context=null;
         this.voices=new Map();
         this.muted=false;
+        this.silent=false;
+    }
+    /** What everything is heard through. It is silent while "Mute all sounds" is ticked in the game. */
+    output() {
+        if (!this.master) {
+            this.master=this.context.createGain();
+            this.master.gain.value=this.silent?0:1;
+            this.master.connect(this.context.destination);
+        }
+        return this.master;
     }
     mute(value) {
         this.muted=value;
@@ -82,6 +92,11 @@ export class BrowserAudio {
             }
             return;
         }
+        if (command.kind==='silence') {
+            this.silent=command.on;
+            if (this.master) this.master.gain.value=this.silent?0:1;
+            return;
+        }
         if (command.kind==='stop') {this.stop(command.id);return;}
         if (command.kind==='gain') {
             const voice=this.voices.get(command.id);
@@ -105,7 +120,7 @@ export class BrowserAudio {
                 voice.source=context.createMediaElementSource(voice.media);
                 voice.gainNode=context.createGain();
                 voice.gainNode.gain.value=voice.gain;
-                voice.source.connect(voice.gainNode).connect(context.destination);
+                voice.source.connect(voice.gainNode).connect(this.output());
                 voice.media.onended=()=>this.finish(command.id,voice);
                 voice.media.onerror=()=>{
                     if (this.voices.get(command.id)!==voice) return;
@@ -136,7 +151,7 @@ export class BrowserAudio {
             }
             if (voice.panner) voice.source.connect(voice.panner).connect(voice.gainNode);
             else voice.source.connect(voice.gainNode);
-            voice.gainNode.connect(context.destination);
+            voice.gainNode.connect(this.output());
             voice.source.onended=()=>this.finish(command.id,voice);
             voice.source.start();
         } catch {

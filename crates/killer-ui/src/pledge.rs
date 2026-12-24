@@ -83,6 +83,10 @@ pub enum PledgeButton {
     SetInsignia,
     DeleteInsignia,
     Community,
+    MemberInfo,
+    ClanInfo,
+    WarInfo,
+    Crest,
 }
 
 pub const BUTTONS: [PledgeButton; 15] = [
@@ -103,6 +107,25 @@ pub const BUTTONS: [PledgeButton; 15] = [
     PledgeButton::Community,
 ];
 
+/// The page of the Interlude client, and below it the buttons for the title and the member that C4 has here.
+pub const INTERLUDE_BUTTONS: [(PledgeButton, u32); 15] = [
+    (PledgeButton::MemberInfo, 1322),
+    (PledgeButton::Privileges, 1323),
+    (PledgeButton::Community, 387),
+    (PledgeButton::ClanInfo, 201),
+    (PledgeButton::Penalty, 1207),
+    (PledgeButton::Leave, 337),
+    (PledgeButton::WarInfo, 1324),
+    (PledgeButton::DeclareWar, 1205),
+    (PledgeButton::EndWar, 1206),
+    (PledgeButton::Invite, 330),
+    (PledgeButton::Authorize, 1325),
+    (PledgeButton::Crest, 1326),
+    (PledgeButton::Title, 331),
+    (PledgeButton::DeleteTitle, 842),
+    (PledgeButton::Dismiss, 338),
+];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct PledgeRights {
     pub leader: bool,
@@ -110,6 +133,7 @@ pub struct PledgeRights {
     pub title: bool,
     pub crest: bool,
     pub war: bool,
+    pub dismiss: bool,
     pub in_clan: bool,
     pub noble: bool,
 }
@@ -152,6 +176,8 @@ pub struct PledgeView {
     pub pressed: Option<PledgeButton>,
     pub texts: Vec<(u32, String)>,
     pub gm: bool,
+    /// Rights go with a rank, and there are windows for members, wars and units.
+    pub interlude: bool,
     pub gm_castle: bool,
     pub gm_hideout: bool,
     pub enabled: [bool; 15],
@@ -196,6 +222,7 @@ impl Default for PledgeView {
             pressed: None,
             texts: Vec::new(),
             gm: false,
+            interlude: false,
             gm_castle: false,
             gm_hideout: false,
             enabled: [true; 15],
@@ -210,14 +237,19 @@ impl Default for PledgeView {
 }
 
 impl PledgeView {
+    pub fn button(&self, index: usize) -> PledgeButton {
+        if self.interlude && !self.gm { INTERLUDE_BUTTONS[index].0 } else { BUTTONS[index] }
+    }
+
     pub fn button_enabled(&self, index: usize) -> bool {
         if self.gm { GM_ENABLED_BUTTONS.contains(&BUTTONS[index]) } else { self.enabled[index] }
     }
 
     pub fn show(&mut self, rights: &PledgeRights) {
+        let layout: [PledgeButton; 15] = std::array::from_fn(|index| self.button(index));
         let set = |enabled: &mut [bool; 15], list: &[PledgeButton], value: bool| {
             for button in list {
-                if let Some(index) = BUTTONS.iter().position(|candidate| candidate == button) {
+                if let Some(index) = layout.iter().position(|candidate| candidate == button) {
                     enabled[index] = value;
                 }
             }
@@ -244,8 +276,12 @@ impl PledgeView {
         if rights.war {
             set(e, &[DeclareWar, EndWar], true);
         }
+        if rights.dismiss {
+            set(e, &[Dismiss], true);
+        }
+        set(e, &[MemberInfo, ClanInfo, WarInfo, Crest], true);
         if !rights.in_clan {
-            set(e, &BUTTONS, false);
+            set(e, &layout, false);
         }
         if rights.noble {
             set(e, &[Title, DeleteTitle], true);
@@ -270,10 +306,12 @@ impl PledgeView {
             .into_iter()
             .chain(COLUMN_SYSSTRINGS)
             .chain(BUTTON_SYSSTRINGS)
+            .chain(INTERLUDE_BUTTONS.map(|(_, id)| id))
             .map(|id| (id, lookup(id).unwrap_or_else(|| format!("sysstring {id}"))))
             .collect();
         let class_names = (0..crate::party_room::CLASS_NAME_COUNT).map(|class| lookup(crate::detail_status::class_name_sysstring(class)).unwrap_or_default()).collect();
-        PledgeView { texts, class_names, ..Default::default() }
+        let interlude = l2_dat::Chronicle::forced() == Some(l2_dat::Chronicle::Interlude);
+        PledgeView { texts, class_names, interlude, ..Default::default() }
     }
 
     pub fn text(&self, id: u32) -> &str {
@@ -285,7 +323,11 @@ impl PledgeView {
             .iter()
             .enumerate()
             .map(|(i, id)| {
-                let id = if self.gm && BUTTONS[i] == PledgeButton::Authorize { VIEW_RIGHTS_SYSSTRING } else { *id };
+                let id = match BUTTONS[i] {
+                    PledgeButton::Authorize if self.gm => VIEW_RIGHTS_SYSSTRING,
+                    _ if self.interlude && !self.gm => INTERLUDE_BUTTONS[i].1,
+                    _ => *id,
+                };
                 let mut button = TextButton::new(button_rect(i), BTN_NORMAL, BTN_DOWN, self.text(id));
                 button.enabled = self.button_enabled(i);
                 button
@@ -297,9 +339,9 @@ impl PledgeView {
         if !Rect::new(0, 0, PAGE_SIZE.0, PAGE_SIZE.1).contains(x, y) {
             return None;
         }
-        for (i, button) in BUTTONS.iter().enumerate() {
+        for i in 0..BUTTONS.len() {
             if button_rect(i).contains(x, y) && self.button_enabled(i) {
-                return Some(PledgeHit::Button(*button));
+                return Some(PledgeHit::Button(self.button(i)));
             }
         }
         if LIST_RECT.contains(x, y) {
@@ -584,8 +626,8 @@ impl PledgeView {
         if self.scrollbar_shown() {
             self.scroll.paint(list, x + SCROLL_RECT.x, y + SCROLL_RECT.y, SCROLL_RECT.w, SCROLL_RECT.h);
         }
-        for (button, text_button) in BUTTONS.iter().zip(self.buttons()) {
-            text_button.paint(list, x, y, self.pressed == Some(*button), font);
+        for (index, text_button) in self.buttons().iter().enumerate() {
+            text_button.paint(list, x, y, self.pressed == Some(self.button(index)), font);
         }
     }
 
@@ -751,6 +793,30 @@ mod tests {
         assert_eq!(enabled_names(&view), vec![Title, DeleteTitle]);
         view.show(&PledgeRights { leader: true, noble: true, ..Default::default() });
         assert_eq!(enabled_names(&view), vec![Title, DeleteTitle]);
+    }
+
+    #[test]
+    fn the_interlude_page_has_its_own_buttons_and_rights() {
+        use PledgeButton::*;
+        let mut view = PledgeView { interlude: true, ..view() };
+        let enabled = |view: &PledgeView| INTERLUDE_BUTTONS.iter().enumerate().filter(|(i, _)| view.button_enabled(*i)).map(|(_, (b, _))| *b).collect::<Vec<_>>();
+        let member = PledgeRights { in_clan: true, ..Default::default() };
+        view.show(&member);
+        let everybody = enabled(&view);
+        for button in [MemberInfo, Privileges, ClanInfo, WarInfo, Crest, Leave] {
+            assert!(everybody.contains(&button), "{button:?}");
+        }
+        for button in [Invite, Title, Dismiss, Authorize, DeclareWar] {
+            assert!(!everybody.contains(&button), "{button:?}");
+        }
+        view.show(&PledgeRights { dismiss: true, ..member });
+        assert!(enabled(&view).contains(&Dismiss));
+        view.show(&PledgeRights { leader: true, ..member });
+        assert!(enabled(&view).contains(&Authorize) && !enabled(&view).contains(&Leave));
+        let first = button_rect(0);
+        assert_eq!(view.hit(first.x + 2, first.y + 2), Some(PledgeHit::Button(MemberInfo)));
+        view.show(&PledgeRights::default());
+        assert!(enabled(&view).is_empty());
     }
 
     #[test]

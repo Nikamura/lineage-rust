@@ -249,6 +249,9 @@ pub const ROOM_BUTTON_RECTS: [Rect; 4] = [
     Rect::new(448, 402, 66, 21),
     Rect::new(523, 402, 66, 21),
 ];
+/// Who waits for a room: Interlude has this button, C4 has no text for it.
+pub const ROOM_WAITING_RECT: Rect = Rect::new(223, 402, 66, 21);
+pub const ROOM_WAITING_SYSSTRING: u32 = 1378;
 pub const ROOM_BUTTON_SYSSTRINGS: [u32; 4] = [1032, 1033, 396, 908];
 pub const ROOM_BUTTON_NORMAL: &str = "L2UI_CH3.Button.SmallButton2";
 pub const ROOM_BUTTON_DOWN: &str = "L2UI_CH3.Button.SmallButton2_down";
@@ -322,6 +325,7 @@ pub struct RoomLabels {
     pub info: [String; 6],
     pub columns: [String; 5],
     pub buttons: [String; 4],
+    pub waiting: String,
     pub roles: [String; 3],
     pub loot: [String; 5],
     pub locations: [String; 15],
@@ -336,6 +340,7 @@ impl RoomLabels {
             info: ROOM_INFO_SYSSTRINGS.map(text),
             columns: ROOM_COLUMN_SYSSTRINGS.map(text),
             buttons: ROOM_BUTTON_SYSSTRINGS.map(text),
+            waiting: text(ROOM_WAITING_SYSSTRING),
             roles: ROLE_SYSSTRINGS.map(text),
             loot: LOOT_SYSSTRINGS.map(text),
             locations: LOCATION_SYSSTRINGS.map(text),
@@ -445,6 +450,7 @@ pub enum RoomHit {
     Ban,
     Invite,
     Leave,
+    Waiting,
 }
 
 const BUTTON_HITS: [RoomHit; 4] = [RoomHit::Manage, RoomHit::Ban, RoomHit::Invite, RoomHit::Leave];
@@ -460,6 +466,7 @@ pub enum RoomAction {
     Bypass(String),
     Hide,
     Minimize,
+    WaitingList,
 }
 
 #[derive(Debug, Clone)]
@@ -474,7 +481,14 @@ pub struct PartyRoomView {
     pub chat: crate::text_list::TextList,
     pub edit: crate::edit_box::EditBox,
     pub buttons: [TextButton; 4],
+    pub waiting: TextButton,
     pub pressed: Option<RoomHit>,
+}
+
+fn waiting_button(labels: &RoomLabels) -> TextButton {
+    let mut button = TextButton::new(ROOM_WAITING_RECT, ROOM_BUTTON_NORMAL, ROOM_BUTTON_DOWN, &labels.waiting);
+    button.enabled = !labels.waiting.is_empty();
+    button
 }
 
 impl PartyRoomView {
@@ -485,6 +499,7 @@ impl PartyRoomView {
             id: WindowId::PARTY_ROOM,
             frame: ROOM_FRAME.build(|_| labels.title.clone()),
             buttons: std::array::from_fn(|i| TextButton::new(ROOM_BUTTON_RECTS[i], ROOM_BUTTON_NORMAL, ROOM_BUTTON_DOWN, &labels.buttons[i])),
+            waiting: waiting_button(&labels),
             labels,
             info: RoomInfo::default(),
             role: 0,
@@ -501,6 +516,7 @@ impl PartyRoomView {
         for (button, label) in self.buttons.iter_mut().zip(&labels.buttons) {
             button.label = label.clone();
         }
+        self.waiting = waiting_button(&labels);
         self.labels = labels;
     }
 
@@ -646,6 +662,9 @@ impl PartyRoomView {
                 return Some(BUTTON_HITS[index]);
             }
         }
+        if self.waiting.enabled && self.waiting.contains(x, y) {
+            return Some(RoomHit::Waiting);
+        }
         if self.edit.rect.contains(x, y) {
             return Some(RoomHit::Edit);
         }
@@ -711,6 +730,7 @@ impl PartyRoomView {
         }
         match pressed {
             RoomHit::Minimize => vec![RoomAction::Minimize],
+            RoomHit::Waiting => vec![RoomAction::WaitingList],
             RoomHit::Close | RoomHit::Leave => self.close_actions(),
             RoomHit::Manage => vec![RoomAction::Manage {
                 room_id: self.info.room_id,
@@ -810,6 +830,9 @@ impl PartyRoomView {
         self.edit.paint(list, (x, y), &crate::edit_box::FontMetrics(font), font);
         for (index, button) in self.buttons.iter().enumerate() {
             button.paint(list, x, y, self.pressed == Some(BUTTON_HITS[index]), font);
+        }
+        if self.waiting.enabled {
+            self.waiting.paint(list, x, y, self.pressed == Some(RoomHit::Waiting), font);
         }
     }
 

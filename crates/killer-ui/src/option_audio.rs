@@ -90,7 +90,9 @@ impl AudioPage {
             }
             let old_music = (channel == AudioChannel::Music).then(|| backend.volume(channel));
             let selected = self.combos[index].selected;
-            if let Some(value) = [1.0, 0.8, 0.6, 0.4, 0.2, 0.0].get(selected as usize) {
+            // A slider has six places. A volume between two of them stays as it is until the slider is moved.
+            let unmoved = self.sliders && volume_selection(backend.volume(channel)) == Some(selected);
+            if let Some(value) = [1.0, 0.8, 0.6, 0.4, 0.2, 0.0].get(selected as usize).filter(|_| !unmoved) {
                 backend.set_volume(channel, *value);
                 if selected == 5 {
                     backend.stop(channel);
@@ -448,5 +450,18 @@ mod tests {
             assert_eq!(row[2].x + row[2].w, 118.0);
             assert!(row.iter().all(|q| q.color == TEXT.rgba()));
         }
+    }
+
+    #[test]
+    fn a_slider_that_was_not_moved_keeps_its_volume() {
+        let mut page = AudioPage::new(|id| Some(id.to_string()));
+        page.sliders = true;
+        let mut backend = Backend { available: [true; 8].into(), volumes: [0.5, 0.3, 0.0, 0.0], ..Backend::new() };
+        page.read_volumes(Some(backend.volumes));
+        page.apply(&mut backend);
+        assert_eq!(backend.volumes, [0.5, 0.3, 0.0, 0.0]);
+        page.combos[1].selected = 0;
+        page.apply(&mut backend);
+        assert_eq!(backend.volumes, [0.5, 1.0, 0.0, 0.0]);
     }
 }

@@ -175,6 +175,7 @@ impl WebClient {
                     },
                     crate::audio::Command::Listener {position,front,up}=>(serde_json::json!({"kind":"listener","position":position,"front":front,"up":up}),None),
                     crate::audio::Command::Position {id,position,pitch}=>(serde_json::json!({"kind":"position","id":id,"position":position,"pitch":pitch}),None),
+                    crate::audio::Command::Silence(on)=>(serde_json::json!({"kind":"silence","on":on}),None),
                     crate::audio::Command::Stop(id)=>(serde_json::json!({"kind":"stop","id":id}),None),
                     crate::audio::Command::Gain {id,value}=>(serde_json::json!({"kind":"gain","id":id,"value":value}),None),
                 };
@@ -705,6 +706,16 @@ impl WebClient {
         let mut client = killer_assets::client::Client::open(std::path::Path::new("/client")).map_err(error)?;
         let saved = client.read_system_text("option.ini").map_err(error)?;
         if let Some(text) = crate::computer_options::with_sound(&saved) {
+            client.write_system_text("option.ini", &text).map_err(error)?;
+        }
+        Ok(())
+    }
+
+    /// Clears a saved "Mute all sounds" that never silenced anything, once.
+    pub fn heed_mute(&mut self) -> Result<(), JsValue> {
+        let mut client = killer_assets::client::Client::open(std::path::Path::new("/client")).map_err(error)?;
+        let saved = client.read_system_text("option.ini").map_err(error)?;
+        if let Some(text) = crate::computer_options::mute_is_heeded(&saved) {
             client.write_system_text("option.ini", &text).map_err(error)?;
         }
         Ok(())

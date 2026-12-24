@@ -11,6 +11,7 @@ pub mod equip_sound;
 pub mod fishing;
 pub mod fishing_line;
 pub mod fishing_view;
+pub mod interlude_ex;
 pub mod inventory;
 pub mod lobby_camera;
 pub mod magic;
