@@ -318,6 +318,7 @@ impl LobbyOptions {
     pub fn load(client: &mut killer_assets::client::Client, tables: &killer_assets::client::DatTables, size: (i32,i32)) -> Result<Self,String> {
         let mut ui=crate::ui2d::GameUi::load(client,size).map_err(|e|e.to_string())?;
         ui.set_tab_names(tables);
+        ui.keys.option.game_page.offer_flags();
         let options=killer_assets::options::ClientOptions::load(client).map_err(|e|e.to_string())?;
         Ok(Self {ui,video:None,textures:TextureQueue::default(),options,captured:false,size,native_language:None})
     }

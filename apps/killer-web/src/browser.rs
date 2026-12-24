@@ -109,6 +109,7 @@ pub struct WebClient {
     direct: bool,
     /// Of the world before, for the next one. A viewer's windows stay where they put them on every channel.
     viewer: crate::viewer::Viewer,
+    flags: std::rc::Rc<crate::flag_list::Flags>,
     validate: crate::pace::ValidatePacer,
     previous_time: Option<f32>,
     demo_crowd: (usize,bool),
@@ -416,6 +417,22 @@ impl WebClient {
         if let Some(runtime)=&mut self.runtime {runtime.viewer=self.viewer.clone();}
     }
 
+    /// Whether a world is shown with names and flags, so that the page fetches who has one.
+    pub fn wants_flags(&self) -> bool {self.runtime.as_ref().is_some_and(|runtime|runtime.wants_flags())}
+
+    /// The picture with all flags as RGBA pixels.
+    pub fn set_flag_sheet(&mut self,width: u32,height: u32,pixels: Vec<u8>) -> bool {
+        let known=std::rc::Rc::make_mut(&mut self.flags).set_sheet(width,height,pixels);
+        if let Some(runtime)=&mut self.runtime {runtime.set_flags(self.flags.clone());}
+        known
+    }
+
+    /// The names of those with a country, and the place of its flag in the picture for each.
+    pub fn set_flags(&mut self,names: Vec<String>,cells: Vec<u16>) {
+        std::rc::Rc::make_mut(&mut self.flags).set_list(names,cells);
+        if let Some(runtime)=&mut self.runtime {runtime.set_flags(self.flags.clone());}
+    }
+
     /// The camera cuts between shots by itself while watching.
     pub fn direct(&mut self,on: bool) {
         self.direct=on;
@@ -711,7 +728,7 @@ impl WebClient {
             free_camera: FreeCamera { position: Vec3::new(81000.0,146000.0,-2200.0), yaw: direction.y.atan2(direction.x), pitch: direction.z.asin() },
             movement: Movement::default(),
             touch_input: Default::default(), runtime: None, lobby:None, lobby_ui, boot_lobby:crate::lobby::Lobby::new(Default::default()), lobby_ui_enabled:true, paste_refused:false, lobby_shift:false, lobby_actions:Vec::new(), table_cache:Default::default(), audio_enabled:false, parked_audio:None, entry_events:Default::default(), loading_stats:String::new(), background_loading:false, pending_world:None,loading_world:None,world_refused:false,tile_worker:false, recast:false, tuned:(killer_platform::time::Instant::now(),Default::default(),false), arriving:Default::default(), loading_art:false, progress:None, pending_events:Vec::new(), render_ms:0.0,hud_ms:0.0,render_frames:0,scale: scale.max(0.1), click: Default::default(), ui_drag: false, right_pressed_at: None,
-            show_interface:false,direct:false,viewer:Default::default(),network: Default::default(),returning:None,login:None,unjudged:0,in_use:0,
+            show_interface:false,direct:false,viewer:Default::default(),flags:Default::default(),network: Default::default(),returning:None,login:None,unjudged:0,in_use:0,
             validate: Default::default(),
             camera: Camera { eye: Vec3::new(81000.0,146000.0,-2200.0), target: Vec3::new(83400.0,148000.0,-3400.0),
                 fov_x_deg: 60.0, near: 10.0, far: 60000.0 }, previous_time: None, demo_crowd: (0,false) })
@@ -895,6 +912,7 @@ impl WebClient {
         if let Some(mut lobby)=self.lobby.take() {lobby.release(&mut self.renderer);self.parked_audio=Some(lobby.audio);}
         if let Some(mut runtime)=self.runtime.take() {
             self.viewer=std::mem::take(&mut runtime.viewer);
+            for (name,count) in std::mem::take(&mut runtime.withheld.0) {*self.network.withheld.0.entry(name).or_default()+=count;}
             if std::mem::take(&mut self.recast) {
                 runtime.audio.stop();
                 self.renderer.clear();
@@ -935,6 +953,7 @@ impl WebClient {
         for tile in ["","sky"] {self.renderer.show_tile(tile);}
         // The page may have changed its size meanwhile.
         runtime.layout=self.touch_input.layout;
+        runtime.set_flags(self.flags.clone());
         runtime.resize((self.config.width,self.config.height),self.scale);
         runtime.initialize_video(&mut self.renderer,&self.adapter,video).map_err(error)?;
         if let Some(audio)=self.parked_audio.take() {runtime.audio.inherit(audio,false);}

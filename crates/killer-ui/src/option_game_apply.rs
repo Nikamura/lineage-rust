@@ -1,4 +1,4 @@
-use crate::option_game::GamePage;
+use crate::option_game::{FLAGS_ID, GamePage};
 use crate::option_game_state::GameState;
 
 pub trait GameApplyBackend {
@@ -63,6 +63,9 @@ impl GamePage {
             ("ArrowMode", state.arrow),
         ] {
             backend.write_bool("Option.ini", "Game", key, value);
+        }
+        if self.offers_flags() {
+            backend.write_bool("Option.ini", "Game", "CountryFlags", checked(FLAGS_ID));
         }
         if self.looting.enabled {
             backend.set_console_looting(self.looting.selected);
@@ -177,6 +180,20 @@ mod tests {
         assert_eq!((state.pledge_name, state.party_name, state.other_pc_name), (0, 0, 0));
         assert_eq!((state.party_looting, state.screenshot_quality), (-1, 9));
         assert!(page.checks.iter().find(|c| c.id == 0xf0f01464).unwrap().check.checked);
+    }
+
+    #[test]
+    fn the_tick_for_flags_is_saved_only_where_it_is_offered() {
+        for (offered, checked) in [(false, true), (true, true), (true, false)] {
+            let mut page = GamePage::new(false, |_| None);
+            if offered { page.offer_flags(); }
+            page.set_checked(FLAGS_ID, checked);
+            let mut backend = Backend::default();
+            page.apply(&mut state(), &mut backend);
+            let written: Vec<_> = backend.events.iter().filter(|event| event.contains("CountryFlags")).collect();
+            assert_eq!(written.len(), usize::from(offered));
+            assert!(written.iter().all(|event| event.contains(if checked { "1" } else { "0" })), "{written:?}");
+        }
     }
 
     #[test]

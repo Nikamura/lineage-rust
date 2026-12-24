@@ -142,6 +142,7 @@ pub struct Runtime {
     pub spectating: bool,
     /// Where a viewer has the windows and what they opened.
     pub viewer: crate::viewer::Viewer,
+    flags: std::rc::Rc<crate::flag_list::Flags>,
     /// Pixels of the picture for a point of the page. `scale` is less for a viewer with a small picture.
     page_scale: f32,
     /// What the interface wanted done while watching.
@@ -214,6 +215,13 @@ pub struct Page {
 }
 
 impl Runtime {
+    pub fn set_flags(&mut self,flags: std::rc::Rc<crate::flag_list::Flags>) {
+        if let Some(sheet)=flags.sheet() {self.bank.insert_shared(crate::flags::SHEET,sheet);}
+        self.flags=flags;
+    }
+
+    pub fn wants_flags(&self) -> bool {self.display.wants_flags()}
+
     pub async fn new(mut client: Client, map: Map, device: wgpu::Device, page: Page, tables: Arc<DatTables>) -> Result<Self, String> {
         let Map {level,lights,zones,ground,trace,collision}=map;
         let Page {format,size,scale,spawn,crowd,layout}=page;
@@ -243,6 +251,7 @@ impl Runtime {
         }
         let scale = layout.map_or(scale, |l| l.scale(None,None));
         let mut ui = GameUi::load_in_slices(&mut client, ((size.0 as f32 / scale) as i32,(size.1 as f32 / scale) as i32), layout.is_some()).await.map_err(|e| e.to_string())?;
+        ui.keys.option.game_page.offer_flags();
         let ui_ms = started.elapsed().as_secs_f64()*1000.0;
         slices::breathe().await;
         ui.set_tab_names(&tables);
@@ -272,7 +281,7 @@ impl Runtime {
         let abnormal=crate::abnormal_host::AbnormalStates::prepared(&mut client);
         slices::breathe().await;
         Ok(Self { layout,mobile:Default::default(),joystick:Default::default(),joystick_sent:None,surface_size:size,client,audio,audio_frame:None,audio_time:0.0,world,ui,orbit,ground,trace,tables,cache:{let mut cache=CharacterCache::default();cache.set_sound_config(sound_config);cache},items:Default::default(),fences:Default::default(),ferries:Default::default(),carried_to:None,ship_requests:Vec::new(),sound_bank:Default::default(),interface_sounds:Default::default(),shakes:Default::default(),fade:Default::default(),fade_shown:false,effects:Default::default(),flying_classes:Default::default(),abnormal,shared,walk_warned:Default::default(),walk_state,marks:Default::default(),level,zones,neighbours,held:None,place_owed:false,map_failure:None,picture_gone:false,moving_trace:Default::default(),options,video:None,labels:Vec::new(),lights,display,
-            bank:TextureBank::new(),radar_toggle:false,binds,modern,context:egui::Context::default(),painter:egui_wgpu::Renderer::new(&device,format,Default::default()),chat:Vec::new(),crest_request:None,scale,page_scale:scale,withheld:Default::default(),viewer:Default::default(),tile:killer_assets::tiles::tile_name(anchor.x,anchor.y),online:spawn.is_some(),spectating:false,show_interface:false,camera_rest:0.0,camera_turn:0.0,camera_check:0.0,director:None,flight:None,shown:None,disconnect_accepted:false,leave_requested:false,exit_requested:false,keyboard_moving:false,walk_keys:Default::default(),keyboard_sent:None,turn_keys:0.0,cursor:None,hovered:None,loading_profile:[setup_ms,ui_ms-setup_ms,started.elapsed().as_secs_f64()*1000.0-ui_ms],profile:[0.0;4],profile_frames:0,load_worst:0.0,load_total:0.0,loads:0,inflight:Default::default(),item_queue:Default::default(),texture_queue:Default::default(),grass_queue:Default::default(),tile_work:Default::default(),collision_ahead:Default::default(),banks_age:0.0,zone_music:Default::default(),music_zone:None,music_times,fishing_host:Default::default(),fishing_target:None,appendix:Default::default(),windows_age:0.0,unseen_age:0.0,windows_saved:None,console_mark:Default::default() })
+            bank:TextureBank::new(),radar_toggle:false,binds,modern,context:egui::Context::default(),painter:egui_wgpu::Renderer::new(&device,format,Default::default()),chat:Vec::new(),crest_request:None,scale,page_scale:scale,withheld:Default::default(),viewer:Default::default(),flags:Default::default(),tile:killer_assets::tiles::tile_name(anchor.x,anchor.y),online:spawn.is_some(),spectating:false,show_interface:false,camera_rest:0.0,camera_turn:0.0,camera_check:0.0,director:None,flight:None,shown:None,disconnect_accepted:false,leave_requested:false,exit_requested:false,keyboard_moving:false,walk_keys:Default::default(),keyboard_sent:None,turn_keys:0.0,cursor:None,hovered:None,loading_profile:[setup_ms,ui_ms-setup_ms,started.elapsed().as_secs_f64()*1000.0-ui_ms],profile:[0.0;4],profile_frames:0,load_worst:0.0,load_total:0.0,loads:0,inflight:Default::default(),item_queue:Default::default(),texture_queue:Default::default(),grass_queue:Default::default(),tile_work:Default::default(),collision_ahead:Default::default(),banks_age:0.0,zone_music:Default::default(),music_zone:None,music_times,fishing_host:Default::default(),fishing_target:None,appendix:Default::default(),windows_age:0.0,unseen_age:0.0,windows_saved:None,console_mark:Default::default() })
     }
 
     pub fn ground_diagnostic(&self) -> Option<serde_json::Value> {
@@ -1407,6 +1416,7 @@ impl Runtime {
         let input = egui::RawInput { screen_rect:Some(egui::Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(screen.0*unit,screen.1*unit))),time:Some(self.audio_time),events:vec![self.cursor.map_or(egui::Event::PointerGone,|(x,y)|egui::Event::PointerMoved(egui::pos2(x*unit,y*unit)))],..Default::default() };
         self.context.begin_pass(input);
         self.labels = characters::labels_drawn(&self.world,&self.tables,&self.cache,&frame,&camera,(self.ui.desktop.size.0 as f32,self.ui.desktop.size.1 as f32),hovered,&drawn);
+        if self.display.show_flags {self.flags.mark(&self.world,&mut self.labels);}
         let target = self.world.targeted().map(|entity|ui2d::target_view(&self.world,entity,characters::display_name(entity,&self.tables),Some(&self.tables))).or_else(||ui2d::static_target_view(&self.world,Some(&self.tables)));
         self.modern.capture_windows(&self.ui,&self.world,&self.chat,target.as_ref(),&views);
         self.modern.prepare_icons(&self.context,&self.ui,&mut self.client);
