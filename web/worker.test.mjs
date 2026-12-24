@@ -456,6 +456,62 @@ test('a spectator feeds the client, answers nothing and tunes in again when the 
     assert.equal(state.spectated,2);
 });
 
+test('the engine learns how long the next feed took and who wants no camera flights',async()=>{
+    const {state,run}=worker();
+    run(station+`state.told=[];client.spectate=(waited,calm)=>{state.told.push([waited,calm]);};
+        var performance={now:()=>state.clock ?? 0};const asks=fetch;fetch=async url=>{const answer=await asks(url);state.clock=(state.clock ?? 0)+700;return answer;};
+        void watch("Tilda","/feed",true);`);
+    await turn();
+    run('void watch("Vexis","/feed");');
+    await turn();
+    assert.equal(JSON.stringify(state.told),'[[700,true],[700,false]]');
+});
+
+// As the engine does: whoever arrives waits, and takes over in a later frame.
+const waitingRoom=`
+    state.picture='Alba';
+    client.game_receive=bytes=>{state.waiting=String.fromCharCode(...bytes);return '{"entered":false}';};
+    client.leave_feed=()=>{state.waiting=undefined;};
+    client.frame=()=>{if (state.waiting) {state.picture=state.waiting;state.waiting=undefined;state.exchanged=true;}};
+    client.exchanged=()=>{const was=Boolean(state.exchanged);state.exchanged=false;return was;};
+    for (const name of ['settings_revision','viewer_layout_revision','frame_limit']) client[name]=()=>0;
+    for (const name of ['saved_login','preferences','settings','viewer_layout','crest_request','game_cursor_request']) client[name]=()=>'';
+    client.lobby_actions=client.performance_stats=()=>'[]';client.audio_commands=()=>[];
+    beginFrames('');
+`;
+const letters=text=>[...text].map(letter=>letter.charCodeAt(0));
+for (const [what,leave] of [
+    ['another channel',({run,state})=>{run('const answer=fetch;fetch=()=>new Promise(()=>{});void watch("Cleo","/feed");');return state;}],
+    ['no channel',({run})=>run('void watch("","/feed");')],
+    ['the end of the feed',({state})=>state.feed.end()],
+    ['an error in the feed',({run,state})=>{run("client.game_receive=()=>{throw new Error('damaged');};");state.feed.send([1]);}],
+]) test(`whoever waits for the exchange never appears after ${what}`,async()=>{
+    const context=worker(),{messages,state,run}=context;
+    run(station+waitingRoom+'void watch("Bora","/feed");');
+    await turn();
+    state.feed.send(letters('Bora'));
+    await turn();
+    assert.equal(state.waiting,'Bora');
+    leave(context);
+    await turn();
+    state.nextFrame(1000);
+    assert.equal(state.picture,'Alba');
+    assert.equal(messages.some(message=>message.type==='entered'),false);
+});
+
+test('the page hears of the next character when they take over the picture',async()=>{
+    const {messages,state,run}=worker();
+    run(station+waitingRoom+'void watch("Bora","/feed");');
+    await turn();
+    state.feed.send(letters('Bora'));
+    await turn();
+    const entered=()=>messages.filter(message=>message.type==='entered').map(message=>message.name);
+    assert.deepEqual(entered(),[]);
+    state.nextFrame(1000);state.nextFrame(2000);
+    assert.deepEqual(entered(),['Bora']);
+    assert.equal(state.picture,'Bora');
+});
+
 test('changing the channel drops what the old one still sends',async()=>{
     const {state,run}=worker();
     run(station+'void watch("Tilda","/feed");');

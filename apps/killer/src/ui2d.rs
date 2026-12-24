@@ -1912,6 +1912,19 @@ impl GameUi {
         self.keys.minimap.zone_id = self.zone_tracker.current_id.map_or(-1, |id| id as i32);
     }
 
+    /// Somebody who only watches goes on to the next character. The windows, tabs and pages stay as they have them.
+    pub fn next_character(&mut self) {
+        self.keys.next_character();
+        self.chat.clear_lists();
+        self.chat.select_tab(self.chat.active_tab);
+        self.system_msg.list.clear();
+        self.screen_message = None;
+        self.dialog = None;
+        self.parked_dialog = None;
+        self.npc_viewer = None;
+        self.item_viewer = None;
+    }
+
     pub fn reset_zone(&mut self) {
         self.zone_tracker.reset();
     }

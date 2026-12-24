@@ -103,7 +103,7 @@ notice.querySelector('button').addEventListener('click',()=>{notice.hidden=true;
 const tell=message=>{if (parent!==window) parent.postMessage(message,location.origin);};
 function tune(name) {
     watching=name;
-    worker.postMessage({type:'watch',name,feed});
+    worker.postMessage({type:'watch',name,feed,calm:matchMedia('(prefers-reduced-motion: reduce)').matches});
 }
 if (spectator) {
     let hiddenTimer=0,paused='';
