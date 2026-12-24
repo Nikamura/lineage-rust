@@ -57,6 +57,7 @@ impl WebLobby {
         let alaudio=killer_ui::ini::parse_ini(&client.read_system_text("alaudio.int").map_err(|e|e.to_string())?);
         let system=killer_ui::ini::parse_ini(&client.read_system_text("l2.ini").map_err(|e|e.to_string())?);
         let mut audio=crate::audio::Audio::new(crate::audio::InitConfig::read(&crate::audio::config::AudioIni {option:&option,alaudio:&alaudio}),system.int("ALAudio.ALAudioSubsystem","Channels").unwrap_or(0));
+        audio.set_muted(crate::runtime::options::muted(&option));
         audio.configure_lobby(&alaudio);
         let open_ms=started.elapsed().as_secs_f64()*1000.0;
         report("open",open_ms);

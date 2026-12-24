@@ -148,6 +148,21 @@ impl AudioApplyBackend for AudioBackend<'_> {
     }
 }
 
+/// Whether the player's option file says "Mute all sounds". Only the Interlude page has the tick.
+pub fn muted(option: &killer_ui::ini::IniFile) -> bool {
+    l2_dat::Chronicle::forced()==Some(l2_dat::Chronicle::Interlude) && option.bool("Audio","AudioMuteOn")==Some(true)
+}
+
+fn apply_audio(ui: &mut crate::ui2d::GameUi,audio: &mut crate::audio::Audio,controller_present: bool,edits: &mut Vec<ConfigEdit>) {
+    let page=&ui.keys.option.audio_page;
+    page.apply(&mut AudioBackend {audio,controller_present,edits});
+    if page.sliders {
+        ui.audio_mute=page.mute.checked;
+        audio.set_muted(ui.audio_mute);
+        edits.push(ConfigEdit::boolean("Audio","AudioMuteOn",i32::from(ui.audio_mute)));
+    }
+}
+
 impl Runtime {
     pub fn initialize_video(&mut self,renderer: &mut Renderer,adapter: &wgpu::Adapter,mut video: Video) -> Result<(),String> {
         let settings=video.runtime.settings();
@@ -212,7 +227,7 @@ impl Runtime {
         self.client.catalog().release_files();
         let mut edits=applied?;
         if let Some(close)=close {
-            self.ui.keys.option.audio_page.apply(&mut AudioBackend {audio:&mut self.audio,controller_present:self.world.me.is_some(),edits:&mut edits});
+            apply_audio(&mut self.ui,&mut self.audio,self.world.me.is_some(),&mut edits);
             let mut effects=crate::ui_option_apply::GameApplyEffects::default();
             let mut native=None;
             if let Some(runtime)=&mut self.ui.option_game_runtime {
@@ -417,7 +432,7 @@ impl LobbyOptions {
 
     fn apply(&mut self,client: &mut killer_assets::client::Client,audio: &mut crate::audio::Audio,renderer: &mut Renderer,adapter: &wgpu::Adapter,close: bool) -> Result<(),String> {
         let mut edits=self.apply_video(renderer,adapter)?;
-        self.ui.keys.option.audio_page.apply(&mut AudioBackend {audio,controller_present:false,edits:&mut edits});
+        apply_audio(&mut self.ui,audio,false,&mut edits);
         let mut effects=crate::ui_option_apply::GameApplyEffects::default();
         if let Some(runtime)=&mut self.ui.option_game_runtime {
             let mut state=runtime.state.clone();

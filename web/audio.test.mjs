@@ -164,3 +164,20 @@ test('music streams without PCM decoding and stops pending playback on replaceme
         URL.revokeObjectURL=revoke;
     }
 });
+test('"Mute all sounds" silences every voice and brings each back at its own volume',async()=>{
+    const {audio}=fixture();
+    const play=id=>{
+        const started=audio.command({kind:'play',id,gain:0.4},new Uint8Array(1));
+        audio.context.pending.shift().resolve({numberOfChannels:1});
+        return started;
+    };
+    await audio.command({kind:'silence',on:true});
+    await play(1);
+    assert.equal(audio.output().gain.value,0);
+    await audio.command({kind:'silence',on:false});
+    assert.equal(audio.output().gain.value,1);
+    await play(2);
+    await audio.command({kind:'silence',on:true});
+    assert.equal(audio.output().gain.value,0);
+    for (const id of [1,2]) assert.equal(audio.voices.get(id).gainNode.gain.value,0.4);
+});

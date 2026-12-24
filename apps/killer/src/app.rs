@@ -801,6 +801,7 @@ impl App {
         if let Some(ui) = self.game_ui.as_mut() {
             ui.unfocus_chat();
             ui.mouse_up();
+            ui.keys.forms.reset(&mut ui.desktop);
         }
         self.ui_captured = false;
         self.world_view = None;

@@ -559,6 +559,7 @@ pub struct KeyWindows {
     pub gm_clan: killer_ui::gm_clan::GmClanView,
     pub broadcast: crate::ui_broadcast::BroadcastWindows,
     pub messenger: crate::ui_messenger::MessengerWindows,
+    pub forms: crate::ui_forms::FormWindows,
     gm_searches: Vec<(killer_ui::gm_wnd::SearchKind, String)>,
     pending_gm_event: Vec<killer_ui::gm_event::GmEventAction>,
     pub olympiad: crate::ui_olympiad::OlympiadWindows,
@@ -705,6 +706,7 @@ impl KeyWindows {
             gm_clan: killer_ui::gm_clan::GmClanView::new(lookup),
             broadcast: crate::ui_broadcast::BroadcastWindows::new((1024, 768)),
             messenger: crate::ui_messenger::MessengerWindows::new(sysstrings),
+            forms: Default::default(),
             gm_searches: Vec::new(),
             pending_gm_event: Vec::new(),
             olympiad: crate::ui_olympiad::OlympiadWindows::new(lookup),
@@ -1442,6 +1444,7 @@ impl KeyWindows {
             let elapsed = now.saturating_duration_since(last).as_millis().min(60_000) as i32;
             self.messenger.tick(elapsed, desktop);
         }
+        self.tick_waiting(now, desktop);
         let commands = std::mem::take(&mut self.messenger.commands);
         self.pending.extend(commands);
         self.drain_shop_sounds();
@@ -2291,6 +2294,7 @@ impl KeyWindows {
             _ => {}
         }
         self.party_room_event(event, desktop, world);
+        self.forms_world_event(event, world, desktop);
         if let WorldEvent::PartyMatchList(list) = event {
             self.party_match.receive(list.flag, &list.rooms.iter().map(|room| RoomData {
                 id: room.id,
@@ -3645,7 +3649,7 @@ impl KeyWindows {
     }
 
     pub fn handles(&self, id: WindowId) -> bool {
-        crate::ui_key_routes::handles(id) || self.messenger.owns(id)
+        crate::ui_key_routes::handles(id) || self.messenger.owns(id) || self.forms.owns(id)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -3660,6 +3664,7 @@ impl KeyWindows {
         alpha: f32,
     ) {
         match id {
+            id if self.forms.owns(id) => self.forms.paint(id, list, (x, y), font, alpha),
             id if self.messenger.owns(id) => {
                 self.messenger.paint(id, list, (x, y), font, alpha);
             }
@@ -4177,8 +4182,12 @@ impl KeyWindows {
         }
     }
 
-    fn pledge_action(&mut self, button: PledgeButton, world: &World, desktop: &mut Desktop) {
+    pub fn pledge_action(&mut self, button: PledgeButton, world: &World, desktop: &mut Desktop) {
+        if self.clan_button(button, world, desktop) {
+            return;
+        }
         match button {
+            PledgeButton::MemberInfo | PledgeButton::ClanInfo | PledgeButton::WarInfo | PledgeButton::Crest => {}
             PledgeButton::Invite => match player_target(world) {
                 Some(target) => self.send(NetCommand::JoinPledge { object_id: target.object_id }),
                 None => self.pending.push(UiCommand::SystemMessage(INVITE_NEEDS_TARGET_SYSMSG)),
@@ -4324,7 +4333,7 @@ impl KeyWindows {
             self.delivery_selection_action(action, desktop);
         }
         self.party_room_making_mouse_up(over, desktop);
-        self.party_room_mouse_up(over, desktop);
+        self.party_room_mouse_up(over, world, desktop);
         if let Some((WindowId::PARTY_MATCH, x, y)) = over {
             if let Some(action) = self.party_match.mouse_up(x, y) {
                 self.party_match_action(action, world, desktop);
@@ -4650,15 +4659,22 @@ impl KeyWindows {
                 });
                 set_visible(desktop, WindowId::PARTY_ROOM_MAKING, false);
             }
-            MakingHit::Cancel => set_visible(desktop, WindowId::PARTY_ROOM_MAKING, false),
+            MakingHit::Cancel => {
+                self.forms.waiting.invite_after = None;
+                set_visible(desktop, WindowId::PARTY_ROOM_MAKING, false);
+            }
             _ => {}
         }
     }
 
-    fn party_room_mouse_up(&mut self, over: Option<(WindowId, i32, i32)>, desktop: &mut Desktop) {
+    fn party_room_mouse_up(&mut self, over: Option<(WindowId, i32, i32)>, world: &World, desktop: &mut Desktop) {
         let (x, y) = over.filter(|(id, _, _)| *id == WindowId::PARTY_ROOM).map_or((i32::MIN / 2, i32::MIN / 2), |(_, x, y)| (x, y));
         let actions = self.party_room.mouse_up(x, y);
-        self.party_room_actions(actions, desktop);
+        if actions == [RoomAction::WaitingList] {
+            self.open_waiting(world, desktop);
+        } else {
+            self.party_room_actions(actions, desktop);
+        }
     }
 
     pub fn party_room_mouse_down(&mut self, x: i32, y: i32, font: &killer_ui::font::BitmapFont) {
@@ -4692,6 +4708,7 @@ impl KeyWindows {
                 RoomAction::Withdraw { room_id } => self.send(NetCommand::WithdrawPartyRoom { room_id }),
                 RoomAction::Say { text } => self.send(NetCommand::Say { text, kind: party_room::SAY_PARTY_ROOM, target: String::new() }),
                 RoomAction::Bypass(command) => self.send(NetCommand::BypassBuildCmd { command }),
+                RoomAction::WaitingList => {}
                 RoomAction::Hide => {
                     self.party_room.hide();
                     set_visible(desktop, WindowId::PARTY_ROOM, false);
@@ -4734,7 +4751,10 @@ impl KeyWindows {
             }
             WorldEvent::PartyRoomMember(list) => {
                 let members = list.entries.iter().map(|entry| values(entry.id, &entry.name, &entry.values)).collect::<Vec<_>>();
-                self.party_room.set_members(list.header[0], &members);
+                // Interlude has there how the list came to be sent; C4's role is the same as in one's own entry.
+                let me = world.me.as_ref().map(|me| me.object_id);
+                let role = members.iter().find(|member| Some(member.id) == me).map_or(list.header[0], |member| member.role);
+                self.party_room.set_members(role, &members);
                 self.minimized.blink_room();
             }
             WorldEvent::ManagePartyRoomMember(manage) => {
@@ -4775,20 +4795,35 @@ impl KeyWindows {
         use killer_ui::party_match::Action;
         match action {
             Action::RequestList { page, location, mode } => self.send(NetCommand::PartyMatchList { level: page, location, mode }),
-            Action::Join { room_id, location } => self.send(NetCommand::JoinPartyRoomAt { room_id, location }),
-            Action::Close => set_visible(desktop, WindowId::PARTY_MATCH, false),
+            Action::Join { room_id, location } => {
+                self.forms.waiting.invite_after = None;
+                self.send(NetCommand::JoinPartyRoomAt { room_id, location });
+            }
+            Action::WaitingList => self.open_waiting(world, desktop),
+            Action::Close => {
+                // Whoever closes the list no longer waits for a room. C4 has no waiting list.
+                if self.party_match.waiting.enabled {
+                    self.send(NetCommand::Interlude(killer_world::interlude_ex::InterludeCommand::LeavePartyWaiting));
+                }
+                set_visible(desktop, WindowId::PARTY_MATCH, false);
+            }
             Action::Minimize => self.minimized.minimize_match(desktop, self.sysstrings.get(&389).map(String::as_str).unwrap_or_default()),
             Action::CreateRoom => {
                 let (min_level, max_level) = killer_ui::party_match::create_levels(world.me.as_ref().map(|me| me.level));
-                self.party_room_making.set_data(&killer_ui::party_room::MakingData {
-                    room_id: 0, loot_type: 0, location: 0,
-                    title: self.party_match_title.clone(),
-                    max_members: 12, min_level, max_level,
-                });
-                set_visible(desktop, WindowId::PARTY_ROOM_MAKING, true);
-                desktop.bring_to_front(WindowId::PARTY_ROOM_MAKING);
+                self.open_room_making(min_level, max_level, desktop);
             }
         }
+    }
+
+    pub fn open_room_making(&mut self, min_level: i32, max_level: i32, desktop: &mut Desktop) {
+        self.forms.waiting.invite_after = None;
+        self.party_room_making.set_data(&killer_ui::party_room::MakingData {
+            room_id: 0, loot_type: 0, location: 0,
+            title: self.party_match_title.clone(),
+            max_members: 12, min_level, max_level,
+        });
+        set_visible(desktop, WindowId::PARTY_ROOM_MAKING, true);
+        desktop.bring_to_front(WindowId::PARTY_ROOM_MAKING);
     }
 
     fn siege_action(&mut self, action: killer_ui::siege::SiegeAction, desktop: &mut Desktop) {
@@ -4836,6 +4871,7 @@ impl KeyWindows {
     }
 
     pub fn blur_outside(&mut self, over: Option<WindowId>) {
+        self.forms.blur_outside(over);
         if over != Some(WindowId::PARTY_ROOM) {
             self.party_room.edit.kill_focus();
         }
@@ -5538,6 +5574,7 @@ impl KeyWindows {
         if id == WindowId::GM_INVENTORY { return self.gm_inventory.wheel(x, y, delta); }
         if id == WindowId::GM_QUEST { return self.gm_quest.wheel(x, y, delta); }
         if self.messenger.owns(id) { return self.messenger.wheel(id, x, y, delta); }
+        if self.forms.owns(id) { return self.forms.wheel(id, x, y, delta); }
         if id == WindowId::GM_CLAN { return self.gm_clan.wheel(x, y, delta); }
         if id == WindowId::GM_SKILLS {
             self.gm_skills.wheel(delta);
@@ -5849,12 +5886,14 @@ pub fn virtual_key(code: KeyCode) -> Option<u32> {
 fn pledge_rights(world: &World) -> Option<killer_ui::pledge::PledgeRights> {
     let me = world.me.as_ref()?;
     let [invite, title, crest, war] = world.social.pledge_rights;
+    let dismiss = world.social.clan_rights & l2_net::game::interlude_clan::right(l2_net::game::interlude_clan::right::DISMISS) != 0;
     Some(killer_ui::pledge::PledgeRights {
         leader: killer_ui::empower::may_authorize(me.relation),
         invite,
         title,
         crest,
         war,
+        dismiss,
         in_clan: me.clan_id > 0,
         noble: world.social.noble,
     })
@@ -5914,7 +5953,7 @@ pub fn demo_fill(world: &mut World) {
         level: 3,
         castle_id: 0,
         hideout_id: 0,
-        my_level: 40,
+        rank: 0, my_level: 40,
         dissolving: 0,
         ally_id: 0,
         ally_name: String::new(),
@@ -8363,7 +8402,7 @@ mod tests {
             level: 5,
             castle_id: 0,
             hideout_id: 0,
-            my_level: 0,
+            rank: 0, my_level: 0,
             dissolving: 0,
             ally_id: 0,
             ally_name: String::new(),

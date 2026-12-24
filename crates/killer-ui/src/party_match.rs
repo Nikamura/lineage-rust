@@ -48,6 +48,9 @@ pub const BUTTON_RECTS: [Rect; 5] = [
     layout::RECT_104,
     layout::RECT_108,
 ];
+/// Who waits for a room: Interlude has this button, C4 has no text for it.
+pub const WAITING_RECT: Rect = Rect::new(369, 402, 76, 23);
+pub const WAITING_SYSSTRING: u32 = 1378;
 pub const BUTTON_SYSSTRINGS: [u32; 5] = [1037, 1038, 1039, 1040, 1041];
 pub const STRIPE: &str = "L2UI_CH3.Etc.textbackline";
 pub const TAB: [&str; 3] = ["L2UI_CH3.ListCtrl.tab1", "L2UI_CH3.ListCtrl.tab2", "L2UI_CH3.ListCtrl.tab3"];
@@ -62,6 +65,7 @@ pub struct Labels {
     pub levels: [String; 2],
     pub columns: [String; 6],
     pub buttons: [String; 5],
+    pub waiting: String,
 }
 
 impl Labels {
@@ -74,6 +78,7 @@ impl Labels {
             levels: [text(1045), text(1046)],
             columns: COLUMN_SYSSTRINGS.map(text),
             buttons: BUTTON_SYSSTRINGS.map(text),
+            waiting: text(WAITING_SYSSTRING),
         }
     }
 }
@@ -91,6 +96,7 @@ pub enum Hit {
     Search,
     Create,
     Join,
+    Waiting,
 }
 
 const BUTTON_HITS: [Hit; 5] = [Hit::Previous, Hit::Next, Hit::Search, Hit::Create, Hit::Join];
@@ -100,6 +106,7 @@ pub enum Action {
     RequestList { page: i32, location: i32, mode: i32 },
     Join { room_id: i32, location: i32 },
     CreateRoom,
+    WaitingList,
     Close,
     Minimize,
 }
@@ -129,6 +136,7 @@ pub struct MatchView {
     pub location: ComboBox,
     pub level: ComboBox,
     pub buttons: [TextButton; 5],
+    pub waiting: TextButton,
     pub pressed: Option<Hit>,
     pub sort_ascending: [bool; 6],
     timer_elapsed_bits: u32,
@@ -148,6 +156,8 @@ impl MatchView {
             };
             TextButton::new(BUTTON_RECTS[index], normal, down, &labels.buttons[index])
         });
+        let mut waiting = TextButton::new(WAITING_RECT, "L2UI_CH3.Button.Btn1_normal", "L2UI_CH3.Button.Btn1_normalOn", &labels.waiting);
+        waiting.enabled = !labels.waiting.is_empty();
         Self {
             id: WINDOW_ID,
             page: 0,
@@ -159,6 +169,7 @@ impl MatchView {
             location,
             level,
             buttons,
+            waiting,
             pressed: None,
             sort_ascending: [true; 6],
             timer_elapsed_bits: 0,
@@ -214,6 +225,7 @@ impl MatchView {
             Hit::Close => Action::Close,
             Hit::Minimize => Action::Minimize,
             Hit::Create => Action::CreateRoom,
+            Hit::Waiting => Action::WaitingList,
             Hit::Previous | Hit::Next | Hit::Search => Action::RequestList {
                 page: match hit {
                     Hit::Previous if self.page > 1 => self.page - 1,
@@ -257,6 +269,9 @@ impl MatchView {
             if button.enabled && button.contains(x, y) {
                 return Some(BUTTON_HITS[index]);
             }
+        }
+        if self.waiting.enabled && self.waiting.contains(x, y) {
+            return Some(Hit::Waiting);
         }
         if LIST_RECT.contains(x, y) {
             if y < LIST_RECT.y + HEADER_HEIGHT {
@@ -401,6 +416,9 @@ impl MatchView {
         self.paint_list(list, x, y, font);
         for (index, button) in self.buttons.iter().enumerate() {
             button.paint(list, x, y, self.pressed == Some(BUTTON_HITS[index]), font);
+        }
+        if self.waiting.enabled {
+            self.waiting.paint(list, x, y, self.pressed == Some(Hit::Waiting), font);
         }
         self.location.paint(list, (x, y), font, self.location.open, self.pressed == Some(Hit::Location));
         self.level.paint(list, (x, y), font, self.level.open, self.pressed == Some(Hit::Level));
