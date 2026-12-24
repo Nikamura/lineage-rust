@@ -1480,6 +1480,7 @@ mod tests {
 
     fn item(object_id: i32, body_part: i32, equipped: bool, quest: bool) -> InventoryItemView {
         InventoryItemView {
+            augmentation: 0,
             object_id,
             item_id: object_id,
             count: 1,

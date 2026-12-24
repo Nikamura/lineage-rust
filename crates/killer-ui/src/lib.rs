@@ -136,6 +136,7 @@ pub mod pledge;
 pub mod progress;
 pub mod quest;
 pub mod radar;
+pub mod refine_wnd;
 pub mod recipe;
 pub mod gara_tree;
 pub mod recipe_tree;

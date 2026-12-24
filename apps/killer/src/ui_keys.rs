@@ -563,6 +563,7 @@ pub struct KeyWindows {
     pending_gm_event: Vec<killer_ui::gm_event::GmEventAction>,
     pub olympiad: crate::ui_olympiad::OlympiadWindows,
     pub duel: crate::ui_duel::DuelWindow,
+    pub refine: crate::ui_refine::RefineWindow,
     calc_tick: Option<killer_platform::time::Instant>,
     broadcast_tick: Option<killer_platform::time::Instant>,
     messenger_tick: Option<killer_platform::time::Instant>,
@@ -708,6 +709,7 @@ impl KeyWindows {
             pending_gm_event: Vec::new(),
             olympiad: crate::ui_olympiad::OlympiadWindows::new(lookup),
             duel: Default::default(),
+            refine: crate::ui_refine::RefineWindow::new(lookup),
             calc_tick: None,
             broadcast_tick: None,
             messenger_tick: None,
@@ -835,6 +837,7 @@ impl KeyWindows {
             .collect();
         self.skill_tips = tables.skillgrp.iter().map(|(key, skill)| (*key, skill.tip())).collect();
         self.commandname = tables.commandname.clone();
+        self.refine.set_tables(tables);
         let lookup = |id: u32| tables.sysstring.get(&id).cloned();
         self.shop.view.strings = killer_ui::shop::ShopStrings::with_sysstrings(lookup);
         self.private_shop.view.strings = killer_ui::shop::ShopStrings::with_sysstrings(lookup);
@@ -1016,6 +1019,13 @@ impl KeyWindows {
         ).with_initial_position(killer_ui::enchant_wnd::initial_position(viewport));
         enchant.visible = false;
         desktop.windows.push(enchant);
+        {
+            use killer_ui::refine_wnd::{INITIAL_POSITION, SIZE, WINDOW_ID, default_position, grip};
+            let (x, y) = windows_info.position(WINDOW_ID).unwrap_or_else(|| default_position(viewport));
+            let mut refine = Window::new(WINDOW_ID, Rect::new(x, y, SIZE.0, SIZE.1), grip()).with_initial_position(INITIAL_POSITION);
+            refine.visible = false;
+            desktop.windows.push(refine);
+        }
         let (ow, oh) = killer_ui::option::SIZE;
         let (ox, oy) = killer_ui::option::creation_position(viewport);
         let mut option = Window::new(
@@ -2074,6 +2084,20 @@ impl KeyWindows {
         }
     }
 
+    fn refine_action(&mut self, action: Option<crate::ui_refine::RefineAction>) {
+        use crate::ui_refine::RefineAction;
+        match action {
+            Some(RefineAction::Send(request)) => self.send(NetCommand::Refine(request)),
+            Some(RefineAction::Sound(name)) => self.pending.push(UiCommand::InterfaceSoundNamed(name.into())),
+            None => {}
+        }
+    }
+
+    pub fn sync_refine(&mut self, tables: Option<&DatTables>, desktop: &Desktop, now: Instant) {
+        let action = self.refine.sync(&self.inventory, tables, desktop, now);
+        self.refine_action(action);
+    }
+
     /// `NCItemEnchantWnd::Hide @ 0x100940f0` esvazia a grade (`FUN_100fe5e0`) antes de chamar o
     /// `Hide` da base, então fechar a janela sempre larga o que estava escolhido.
     fn hide_enchant(&mut self, desktop: &mut Desktop) {
@@ -2241,6 +2265,10 @@ impl KeyWindows {
                 set_visible(desktop, WindowId::ITEM_ENCHANT, true);
             }
             WorldEvent::EnchantResult(_) => self.hide_enchant(desktop),
+            WorldEvent::Refine(event) => {
+                let action = self.refine.world_event(event, desktop);
+                self.refine_action(action);
+            }
             _ => {}
         }
         match event {
@@ -2625,6 +2653,7 @@ impl KeyWindows {
             let [object_id, item_id, count] = item.values;
             let icon = tables.and_then(|t| u32::try_from(item_id).ok().and_then(|id| t.item_icons.get(id)));
             self.gm_inventory.add_item(InventoryItemView {
+                augmentation: 0,
                 object_id,
                 item_id,
                 count,
@@ -2671,6 +2700,7 @@ impl KeyWindows {
             .filter(|item| in_item_table(tables, item.item_id))
             .map(|item| InventoryItemView {
                 tip: tables.map(|t| item_tip_data(t, item.item_id, i32::from(item.type2), item.body_part, i32::from(item.custom_type1), i32::from(item.custom_type2))),
+                augmentation: item.augmentation,
                 object_id: item.object_id,
                 item_id: item.item_id,
                 count: item.count,
@@ -3724,6 +3754,7 @@ impl KeyWindows {
             WindowId::PET_WINDOW => self.pet.view.paint(list, x, y, font, alpha),
             WindowId::SUMMONED_WINDOW => self.pet.summoned.paint(list, x, y, font, alpha),
             WindowId::ITEM_ENCHANT => self.enchant.paint(list, x, y, font, alpha),
+            killer_ui::refine_wnd::WINDOW_ID => self.refine.view.paint(list, x, y, font, alpha),
             WindowId::OPTION => self.option.paint(list, x, y, font, alpha),
             WindowId::MACRO_LIST => self.macros.list.paint(list, x, y, font, alpha),
             WindowId::MACRO_INFO => self.macros.info.paint(list, x, y, font, alpha),
@@ -3753,6 +3784,10 @@ impl KeyWindows {
         }
         if id == killer_ui::duel::WINDOW_ID {
             self.duel.mouse_down(x, y);
+            return true;
+        }
+        if id == killer_ui::refine_wnd::WINDOW_ID {
+            self.refine.mouse_down(x, y);
             return true;
         }
         if id == WindowId::TRADE {
@@ -4339,6 +4374,9 @@ impl KeyWindows {
         self.recipes.book_mouse_up(over);
         self.pet.mouse_up(over);
         self.enchant_mouse_up(over, desktop);
+        let over_refine = over.filter(|(id, _, _)| *id == killer_ui::refine_wnd::WINDOW_ID).map(|(_, x, y)| (x, y));
+        let action = self.refine.mouse_up(over_refine, desktop, Instant::now());
+        self.refine_action(action);
         self.option_mouse_up(over, desktop);
         self.macros.shortcut_macros = bar.slots.iter().map(|slot| matches!(slot.kind, Some(SlotKind::Macro { .. }))).collect();
         match over {
@@ -4860,6 +4898,9 @@ impl KeyWindows {
 
     fn item_tooltip(&self, item: &InventoryItemView) -> Tooltip {
         let text = |id: u32| self.sysstrings.get(&id).cloned().unwrap_or_else(|| format!("sysstring {id}"));
+        let mut description = self.refine.bonus_lines(item.augmentation);
+        description.extend((!item.description.is_empty()).then(|| item.description.clone()));
+        let description = description.join("\n");
         if let Some(tip) = item.tip.as_ref() {
             let lookup = |id: u32| self.sysstrings.get(&id).cloned();
             return Tooltip {
@@ -4870,7 +4911,7 @@ impl KeyWindows {
                 count: tip.counted().then_some(i64::from(item.count)),
                 level: None,
                 lines: killer_ui::item_tip::lines(tip, item.enchant, &lookup),
-                description: item.description.clone(),
+                description,
                 item: true,
                 row: false,
                 row_style: 0,
@@ -4887,7 +4928,7 @@ impl KeyWindows {
             count: (item.count > 1).then_some(i64::from(item.count)),
             level: None,
             lines: vec![TooltipLine { label: text(WEIGHT_SYSSTRING), value: item.weight.to_string(), color: VALUE_COLOR }],
-            description: item.description.clone(),
+            description,
             ..Default::default()
         }
     }
@@ -5131,6 +5172,11 @@ impl KeyWindows {
                 }),
                 _ => None,
             },
+            Some((killer_ui::refine_wnd::WINDOW_ID, x, y)) => self
+                .refine
+                .item_at(x, y)
+                .and_then(|id| self.inventory.items.iter().find(|item| item.object_id == id))
+                .map(|item| self.item_tooltip(item)),
             Some((WindowId::INVENTORY, x, y)) => match self.inventory.hit(x, y) {
                 Some(InventoryHit::Grid(index)) => {
                     let grid = self.inventory.grid_slot_origin(index);
@@ -5308,6 +5354,9 @@ impl KeyWindows {
         if id == WindowId::MACRO_INFO {
             self.macros.info.edit.mouse_move(y);
             return false;
+        }
+        if id == killer_ui::refine_wnd::WINDOW_ID {
+            return self.refine.mouse_move(y);
         }
         if id == WindowId::ITEM_ENCHANT {
             if let Some(killer_ui::enchant_wnd::EnchantHit::Scroll(ScrollHit::Slider(_))) = self.enchant.pressed {
@@ -5550,6 +5599,9 @@ impl KeyWindows {
             }
             self.macros.info.edit.wheel(delta);
             return true;
+        }
+        if id == killer_ui::refine_wnd::WINDOW_ID {
+            return self.refine.wheel(x, y, delta);
         }
         if id == WindowId::ITEM_ENCHANT {
             if !killer_ui::enchant_wnd::GRID_RECT.contains(x, y) {
@@ -5826,6 +5878,7 @@ pub fn demo_fill(world: &mut World) {
             body_part,
             enchant: 0,
             custom_type2: 0,
+            augmentation: 0,
         })
         .collect();
     world.inventory_limit = DEMO_INVENTORY_LIMIT;
@@ -5997,7 +6050,7 @@ fn quest_node(tables: Option<&DatTables>, quest_id: i32, cond: i32) -> Option<Qu
     })
 }
 
-fn set_visible(desktop: &mut Desktop, id: WindowId, visible: bool) {
+pub(crate) fn set_visible(desktop: &mut Desktop, id: WindowId, visible: bool) {
     if let Some(window) = desktop.window_mut(id) {
         window.visible = visible;
     }
@@ -8178,7 +8231,7 @@ mod tests {
         use killer_ui::scroll::{BUTTON_SIZE, SCROLL_WIDTH};
         let (mut keys, mut desktop, mut bar, mut world) = setup();
         world.inventory.items = (0..30)
-            .map(|i| InventoryItem { type1: 0, object_id: 200 + i, item_id: 57, count: 1, type2: 0, custom_type1: 0, equipped: false, body_part: 0, enchant: 0, custom_type2: 0 })
+            .map(|i| InventoryItem { type1: 0, object_id: 200 + i, item_id: 57, count: 1, type2: 0, custom_type1: 0, equipped: false, body_part: 0, enchant: 0, custom_type2: 0, augmentation: 0 })
             .collect();
         keys.sync(&world, None, &mut bar, Instant::now());
         keys.world_event(&WorldEvent::ItemList(ItemList { show_window: true, items: vec![] }), &mut desktop, &world);
@@ -8722,6 +8775,6 @@ mod tests {
         assert_eq!(view.pk_kills, 4);
         assert_eq!(view.load, DEMO_LOAD.0);
         let _ = Shortcut { slot: 0, kind: ShortcutKind::Action { id: 0 }, character_type: 1 };
-        let _ = InventoryItem { type1: 0, object_id: 0, item_id: 0, count: 0, type2: 0, custom_type1: 0, equipped: false, body_part: 0, enchant: 0, custom_type2: 0 };
+        let _ = InventoryItem { type1: 0, object_id: 0, item_id: 0, count: 0, type2: 0, custom_type1: 0, equipped: false, body_part: 0, enchant: 0, custom_type2: 0, augmentation: 0 };
     }
 }

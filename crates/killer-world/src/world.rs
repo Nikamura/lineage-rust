@@ -27,6 +27,7 @@ pub use l2_net::game::UserSocial;
 pub use l2_net::game::UserStats as Stats;
 
 use l2_net::game::interlude_duel::DuelEvent;
+use l2_net::game::interlude_refine::RefineEvent;
 
 use crate::anim::{AnimEvent, AnimPlayer, Hit, MoveType, PawnView, Tables, Trigger, WaitChange, WaitType};
 use crate::clock::{GameClock, SUN_RISE_MINUTES, SUN_SET_MINUTES};
@@ -963,6 +964,7 @@ pub enum WorldEvent {
     ShowMinimap(ShowMinimap),
     BossRecord(l2_net::game::interlude::BossRecord),
     Duel(DuelEvent),
+    Refine(RefineEvent),
     CursedWeaponList(Vec<i32>),
     CursedWeaponLocation(Vec<l2_net::game::interlude::CursedWeaponLocation>),
     TutorialShowHtml(TutorialShowHtml),
@@ -2192,7 +2194,7 @@ impl World {
                 self.stores.buy_messages.insert(msg.object_id, msg.message.clone());
             }
             WorldEvent::ShowMinimap(map) => self.windows.minimap = Some(*map),
-            WorldEvent::BossRecord(_) | WorldEvent::CursedWeaponList(_) | WorldEvent::CursedWeaponLocation(_) => {}
+            WorldEvent::BossRecord(_) | WorldEvent::CursedWeaponList(_) | WorldEvent::CursedWeaponLocation(_) | WorldEvent::Refine(_) => {}
             WorldEvent::TutorialShowHtml(html) => self.tutorial.html = Some(html.html.clone()),
             WorldEvent::TutorialShowQuestionMark(mark) => self.tutorial.question_mark = Some(mark.mark_id),
             WorldEvent::TutorialEnableClientEvent(event) => self.tutorial.client_event = Some(event.event_id),
@@ -5165,6 +5167,7 @@ mod frente_g_tests {
             body_part,
             enchant: 0,
             custom_type2: 0,
+            augmentation: 0,
         }
     }
 
@@ -6546,6 +6549,7 @@ mod frente_p_window_tests {
             body_part: 0,
             enchant: 0,
             custom_type2: 0,
+            augmentation: 0,
         };
         world.apply_world(&WorldEvent::PetItemList(PetItemList { items: vec![pet_item] }));
         assert_eq!(world.pet_inventory.items.len(), 1);

@@ -72,6 +72,7 @@ pub const PAINT_ROUTES: &[WindowId] = &[
     WindowId::PET_WINDOW,
     WindowId::SUMMONED_WINDOW,
     WindowId::ITEM_ENCHANT,
+    killer_ui::refine_wnd::WINDOW_ID,
     WindowId::OPTION,
     WindowId::MACRO_LIST,
     WindowId::MACRO_INFO,

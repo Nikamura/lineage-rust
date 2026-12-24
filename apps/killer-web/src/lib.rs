@@ -64,6 +64,9 @@ pub mod ui_options;
 #[path = "../../killer/src/ui_duel.rs"]
 pub mod ui_duel;
 #[cfg(target_arch = "wasm32")]
+#[path = "../../killer/src/ui_refine.rs"]
+pub mod ui_refine;
+#[cfg(target_arch = "wasm32")]
 #[path = "../../killer/src/ui_olympiad.rs"]
 pub mod ui_olympiad;
 #[cfg(target_arch = "wasm32")]

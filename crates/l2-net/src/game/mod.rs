@@ -3,6 +3,7 @@ pub mod high_five;
 pub mod high_five_world;
 pub mod interlude;
 pub mod interlude_duel;
+pub mod interlude_refine;
 pub mod names;
 pub mod packets;
 
