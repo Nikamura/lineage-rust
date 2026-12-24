@@ -413,7 +413,7 @@ pub async fn build_scene_in_slices(client: &mut Client, level: &Level, options: 
         let zones = scene.zones.clone();
         scene.retain_draws(|draw| !zones.get(usize::from(draw.zone)).is_some_and(|zone| zone.is_sky));
     } else {
-        scene.attach_sky(client, level);
+        client.read_later(|client| scene.attach_sky(client, level)).await;
     }
     for draw in &mut scene.draws {
         draw.tint = sky::sky_tint(&draw.material, &options.sky);

@@ -162,6 +162,32 @@ impl NeighbourSet {
         self.postponed_until(tile).is_some_and(|again| self.running == Some(Job::Load(tile)) || now < again + EXPECTED)
     }
 
+    /// Whether the work on the tiles will bring this one, where somebody is already. While other work goes on it goes to
+    /// the front of the queue: reading the map beside a tile that is being built would take the memory of both.
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub fn brings(&mut self, tile: TileId) -> bool {
+        let load = Job::Load(tile);
+        if self.running.as_ref() == Some(&load) { return true; }
+        if self.failed.contains(&tile) || self.postponed_until(tile).is_some() { return false; }
+        let queued = self.jobs.iter().position(|job| *job == load);
+        if queued.is_none() && (!self.reaches(tile) || self.running.is_none() && self.jobs.is_empty()) { return false; }
+        if let Some(at) = queued { self.jobs.remove(at); }
+        self.jobs.push_front(load);
+        true
+    }
+
+    /// The next job that still has something to work on: a tile may leave before its ground had its turn.
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub fn next_job(&mut self) -> Option<Job> {
+        while let Some(job) = self.jobs.pop_front() {
+            match &job {
+                Job::Reseam(name) if !TileId::parse(name).is_some_and(|tile| self.is_loaded(tile)) => {}
+                _ => return Some(job),
+            }
+        }
+        None
+    }
+
     /// Whether the window comes to this tile by itself when somebody stands there.
     #[cfg(any(target_arch = "wasm32", test))]
     pub fn reaches(&self, tile: TileId) -> bool {
@@ -439,6 +465,44 @@ mod tests {
         set.follow(Vec3::new(cx, cy, 0.0));
         assert!(set.jobs == [Job::Reseam("22_22".into())]);
         assert!(set.postponed.is_empty());
+    }
+
+    #[test]
+    fn ground_of_a_tile_that_left_is_not_worked_on() {
+        let main = TileId { x: 22, y: 22 };
+        let mut set = NeighbourSet::new(main, empty_level());
+        let [cx, cy] = main.center();
+        set.attach(tile("21_22"), Vec3::new(cx, cy, 0.0));
+        let load = Job::Load(TileId { x: 23, y: 22 });
+        set.jobs = [Job::Reseam("21_22".into()), Job::Reseam("nonsense".into()), load.clone(), Job::Reseam("22_22".into())].into();
+        assert_eq!(set.follow(Vec3::new(cx + 3000.0, cy, 0.0)), ["21_22"]);
+        assert!(set.next_job() == Some(load));
+        assert!(set.next_job() == Some(Job::Reseam("22_22".into())), "the main tile stays");
+        assert!(set.next_job().is_none() && set.jobs.is_empty());
+    }
+
+    #[test]
+    fn who_is_on_a_tile_before_it_is_built_waits_for_it_unless_it_fails() {
+        let main = TileId { x: 22, y: 22 };
+        let (west, north) = (TileId { x: 21, y: 22 }, TileId { x: 22, y: 21 });
+        let mut set = NeighbourSet::new(main, empty_level());
+        assert!(!set.brings(west) && set.jobs.is_empty(), "nothing is being built");
+        set.running = Some(Job::Load(west));
+        assert!(set.brings(west) && set.jobs.is_empty());
+        assert!(!set.brings(TileId { x: 19, y: 22 }), "the window doesn't come there");
+        set.jobs = [Job::Reseam("22_22".into()), Job::Load(north)].into();
+        assert!(set.brings(north));
+        assert!(set.jobs == [Job::Load(north), Job::Reseam("22_22".into())]);
+        set.jobs.clear();
+        for _ in 0..2 { assert!(set.brings(north)); }
+        assert!(set.jobs == [Job::Load(north)], "it wasn't queued yet, and is now, once");
+        set.jobs.clear();
+        set.running = None;
+        set.fail(west);
+        set.jobs.push_back(Job::Reseam("22_22".into()));
+        assert!(!set.brings(west), "what failed doesn't come");
+        set.postpone(Job::Load(north));
+        assert!(!set.brings(north) && set.expects(north, Instant::now()), "refused files have a wait of their own");
     }
 
     #[test]

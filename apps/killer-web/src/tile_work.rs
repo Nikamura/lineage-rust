@@ -51,23 +51,25 @@ pub struct TileWork {
 
 impl TileWork {
     /// Orders what `job` needs, and the answer comes through `prepared` or `failed`. Without a worker it begins to build.
-    pub fn start(&mut self, job: &Job, neighbours: &NeighbourSet, options: &ClientOptions) {
+    /// Returns false when there is nothing to work on.
+    pub fn start(&mut self, job: &Job, neighbours: &NeighbourSet, options: &ClientOptions) -> bool {
         if !self.enabled {
             self.install = match job {
                 Job::Load(tile) => Some(build(tile.name(), options.clone(), neighbours.seam_levels(*tile))),
                 Job::Reseam(name) => level_of(neighbours, name).map(|(id, level)| build_ground(name.clone(), if *name == neighbours.window.main.name() { String::new() } else { name.clone() }, level, neighbours.seam_levels(id))),
             };
-            return;
+            return self.install.is_some();
         }
         let (tile, ground) = match job {
             Job::Load(tile) => (*tile, false),
-            Job::Reseam(name) => match TileId::parse(name) { Some(tile) => (tile, true), None => return },
+            Job::Reseam(name) => match TileId::parse(name) { Some(tile) => (tile, true), None => return false },
         };
         let beside = [tile.offset(1, 0), tile.offset(0, 1), tile.offset(1, 1)];
         let seam = beside.map(|tile| if neighbours.is_loaded(tile) { tile.name() } else { String::new() });
         self.orders += 1;
         let text = serde_json::json!({"id":self.orders,"tile":tile.name(),"seam":seam,"ground":ground}).to_string();
         self.order = Some(Order { id: self.orders, text, sent: false });
+        true
     }
 
     /// What is to be prepared, once for each order.
