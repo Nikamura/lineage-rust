@@ -1202,9 +1202,17 @@ impl Renderer {
         self.gpu_draw_with(draw, textures, tile, zone, lightmap, self.own_geometry(draw), false)
     }
 
+    /// Written instead of mapped: a browser takes twice as long to fill a buffer that is mapped when it is created.
+    fn filled_buffer(&self, label: &str, usage: wgpu::BufferUsages, contents: &[u8]) -> wgpu::Buffer {
+        let size = (contents.len() as u64).max(wgpu::COPY_BUFFER_ALIGNMENT);
+        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size, usage: usage | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+        self.queue.write_buffer(&buffer, 0, contents);
+        buffer
+    }
+
     fn own_geometry(&self, draw: &MeshDraw) -> Geometry {
-        let vertices = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::cast_slice(&draw.vertices), usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC });
-        let indices = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::cast_slice(&draw.indices), usage: wgpu::BufferUsages::INDEX });
+        let vertices = self.filled_buffer("malha", wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_SRC, bytemuck::cast_slice(&draw.vertices));
+        let indices = self.filled_buffer("índices", wgpu::BufferUsages::INDEX, bytemuck::cast_slice(&draw.indices));
         Geometry { vertices, indices, base_vertex: 0, first_index: 0 }
     }
 
@@ -1232,32 +1240,19 @@ impl Renderer {
                 start = end;
                 continue;
             }
-            let vertices = self.device.create_buffer(&wgpu::BufferDescriptor { label: Some("malhas do mapa"), size: vertex_bytes, usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_SRC, mapped_at_creation: true });
-            let indices = self.device.create_buffer(&wgpu::BufferDescriptor { label: Some("índices do mapa"), size: index_bytes, usage: wgpu::BufferUsages::INDEX, mapped_at_creation: true });
-            {
-                let (Ok(mut vertex_view), Ok(mut index_view)) = (vertices.slice(..).get_mapped_range_mut(), indices.slice(..).get_mapped_range_mut()) else {
-                    for (slot, draw) in output[start..end].iter_mut().zip(group) {
-                        *slot = Some(self.own_geometry(draw));
-                    }
-                    start = end;
-                    continue;
-                };
-                let (mut vertex_at, mut index_at) = (0usize, 0usize);
-                let (mut base_vertex, mut first_index) = (0i32, 0u32);
-                for (slot, draw) in output[start..end].iter_mut().zip(group) {
-                    let vertex_data: &[u8] = bytemuck::cast_slice(&draw.vertices);
-                    let index_data: &[u8] = bytemuck::cast_slice(&draw.indices);
-                    vertex_view.slice(vertex_at..vertex_at + vertex_data.len()).copy_from_slice(vertex_data);
-                    index_view.slice(index_at..index_at + index_data.len()).copy_from_slice(index_data);
-                    *slot = Some(Geometry { vertices: vertices.clone(), indices: indices.clone(), base_vertex, first_index });
-                    vertex_at += vertex_data.len();
-                    index_at += index_data.len();
-                    base_vertex += draw.vertices.len() as i32;
-                    first_index += draw.indices.len() as u32;
-                }
+            let (mut all_vertices, mut all_indices) = (Vec::with_capacity(vertex_bytes as usize), Vec::with_capacity(index_bytes as usize));
+            let (mut base_vertex, mut first_index) = (0i32, 0u32);
+            for draw in group {
+                all_vertices.extend_from_slice(bytemuck::cast_slice::<_, u8>(&draw.vertices));
+                all_indices.extend_from_slice(bytemuck::cast_slice::<_, u8>(&draw.indices));
             }
-            vertices.unmap();
-            indices.unmap();
+            let vertices = self.filled_buffer("malhas do mapa", wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_SRC, &all_vertices);
+            let indices = self.filled_buffer("índices do mapa", wgpu::BufferUsages::INDEX, &all_indices);
+            for (slot, draw) in output[start..end].iter_mut().zip(group) {
+                *slot = Some(Geometry { vertices: vertices.clone(), indices: indices.clone(), base_vertex, first_index });
+                base_vertex += draw.vertices.len() as i32;
+                first_index += draw.indices.len() as u32;
+            }
             start = end;
         }
         output.into_iter().flatten().collect()

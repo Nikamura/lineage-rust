@@ -7,6 +7,8 @@ use killer_platform::time::{Duration, Instant};
 use killer_render::renderer::Renderer;
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::Poll;
 
 type Task = Box<dyn FnOnce(&mut Renderer)>;
@@ -29,12 +31,15 @@ pub struct Staged<T> {
     work: Work<T>,
     lost: bool,
     refused: bool,
+    /// Whether the graphics card still has to do what the last turn of `advance_behind` gave it.
+    busy: Arc<AtomicBool>,
+    drew: bool,
 }
 
 impl<T> Staged<T> {
     pub fn new<W: Future<Output = T> + 'static>(work: impl FnOnce(Stage) -> W) -> Self {
         let stage = Stage::default();
-        Self { work: Box::pin(work(stage.clone())), stage, lost: false, refused: false }
+        Self { work: Box::pin(work(stage.clone())), stage, lost: false, refused: false, busy: Default::default(), drew: false }
     }
 
     /// Goes on for about as long as `time`, or until the work has to wait for something.
@@ -43,6 +48,20 @@ impl<T> Staged<T> {
         let result = self.go_on(renderer, time);
         self.lost |= lost_reads::count() != lost;
         self.refused |= lost_reads::count_all() != all;
+        result
+    }
+
+    /// Like `advance`, but never ahead of the graphics card. A browser hands it the work through another process, and once
+    /// enough is waiting there, the next call to it holds up the picture until all of that is done.
+    pub fn advance_behind(&mut self, renderer: &mut Renderer, time: Duration) -> Poll<T> {
+        if self.busy.load(Ordering::Acquire) { return Poll::Pending; }
+        self.drew = false;
+        let result = self.advance(renderer, time);
+        if self.drew && result.is_pending() {
+            self.busy.store(true, Ordering::Release);
+            let busy = self.busy.clone();
+            renderer.queue().on_submitted_work_done(move || busy.store(false, Ordering::Release));
+        }
         result
     }
 
@@ -63,6 +82,7 @@ impl<T> Staged<T> {
             if let Poll::Ready(result) = slices::advance(self.work.as_mut(), left) { return Poll::Ready(result); }
             let Some(task) = self.stage.0.borrow_mut().take() else { return Poll::Pending };
             task(renderer);
+            self.drew = true;
             if started.elapsed() >= time { return Poll::Pending; }
         }
     }
@@ -114,6 +134,25 @@ mod tests {
             assert_eq!(headless.renderer_mut().tiles().count(), tiles);
         }
         assert_eq!(work.advance(headless.renderer_mut(), Duration::from_secs(60)), Poll::Ready(vec![1, 2, 3]));
+    }
+
+    #[test]
+    fn behind_the_card_the_next_turn_waits_until_it_is_done() {
+        let mut headless = Headless::new(32, 32).unwrap();
+        let mut work = counting();
+        let long = Duration::from_secs(60);
+        assert!(work.advance_behind(headless.renderer_mut(), long).is_pending());
+        work.busy.store(true, Ordering::Release);
+        assert!(work.advance_behind(headless.renderer_mut(), long).is_pending());
+        assert_eq!(headless.renderer_mut().tiles().count(), 1, "the card isn't done yet");
+        let mut counts = Poll::Pending;
+        for _ in 0..3 {
+            headless.renderer_mut().queue().submit([]);
+            headless.renderer_mut().device().poll(wgpu::PollType::wait_indefinitely()).unwrap();
+            work.busy.store(false, Ordering::Release);
+            counts = work.advance_behind(headless.renderer_mut(), long);
+        }
+        assert_eq!(counts, Poll::Ready(vec![1, 2, 3]));
     }
 
     #[test]
