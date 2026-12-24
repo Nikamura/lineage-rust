@@ -60,12 +60,20 @@ pub struct Clan {
     /// Whose rank and rights are shown.
     member: Option<MemberInfo>,
     /// Waits for the answer before its window opens.
-    asked_rights: bool,
-    asked_member: bool,
+    asked_rights: Option<String>,
+    asked_member: Option<String>,
+    /// The rank the server was asked about. Its answer doesn't name the rank, so there is one request at a time.
+    asked_rank: Option<i32>,
+    /// The rank chosen last while that answer is on its way.
+    next_rank: Option<i32>,
     /// The rank whose rights are being changed, and those the server has for it.
     rank: i32,
     rights: i32,
+    /// The open page of the wars, and its clans.
+    under_attack: bool,
     wars: Vec<String>,
+    /// The player and the clan all of this belongs to.
+    owner: Option<(i32, i32)>,
 }
 
 const fn back(texture: &'static str) -> Back {
@@ -116,23 +124,34 @@ impl KeyWindows {
         Form::new(title, SIZE, back(texture))
     }
 
+    /// What was opened or asked in another clan, or by another character, is of no use in this one.
+    pub fn sync_clan_forms(&mut self, world: &World, desktop: &mut Desktop) {
+        let owner = world.me.as_ref().map(|me| (me.object_id, world.social.clan_id));
+        if self.forms.clan.owner != owner {
+            for id in [CLAN_MEMBER, CLAN_RIGHTS, CLAN_RANKS, CLAN_INFO, CLAN_WARS, CLAN_CREST] {
+                self.forms.discard(id, desktop);
+            }
+            self.forms.clan = Clan { owner, ..Clan::default() };
+        }
+    }
+
     /// The buttons of the clan page that C4 doesn't have, or that do something else here. False for the others.
     pub fn clan_button(&mut self, button: PledgeButton, world: &World, desktop: &mut Desktop) -> bool {
         if !self.pledge.interlude {
             return false;
         }
+        self.sync_clan_forms(world, desktop);
         let me = || world.me.as_ref().map(|me| me.name.clone());
         let selected = self.pledge.selected.and_then(|index| self.pledge.members.get(index)).map(|member| member.name.clone());
         match button {
             PledgeButton::MemberInfo => {
                 if let Some(name) = selected.or_else(me) {
-                    self.forms.clan.asked_member = true;
-                    self.clan(InterludeCommand::ClanMember { name });
+                    self.ask_member(name);
                 }
             }
             PledgeButton::Privileges => {
                 if let Some(name) = selected.or_else(me) {
-                    self.forms.clan.asked_rights = true;
+                    self.forms.clan.asked_rights = Some(name.clone());
                     self.clan(InterludeCommand::ClanMemberRights { name });
                 }
             }
@@ -146,6 +165,11 @@ impl KeyWindows {
             _ => return false,
         }
         true
+    }
+
+    fn ask_member(&mut self, name: String) {
+        self.forms.clan.asked_member = Some(name.clone());
+        self.clan(InterludeCommand::ClanMember { name });
     }
 
     fn open_member(&mut self, edit: bool, world: &World, desktop: &mut Desktop) {
@@ -208,9 +232,8 @@ impl KeyWindows {
         self.forms.open(CLAN_RIGHTS, form, desktop);
     }
 
-    fn open_rank_rights(&mut self, rights: i32, desktop: &mut Desktop) {
-        let rank = self.forms.clan.rank;
-        self.forms.clan.rights = rights;
+    fn open_rank_rights(&mut self, rank: i32, rights: i32, desktop: &mut Desktop) {
+        (self.forms.clan.rank, self.forms.clan.rights) = (rank, rights);
         let mut form = self.rights_form(&format!("{} {}", self.rank_name(rank), self.sysstring(1376)), rights, |bit| rank != ACADEMY_RANK || ACADEMY_RIGHTS.contains(&bit));
         form.button(APPLY, Rect::new(40, 373, 76, 23), &self.sysstring(1077));
         form.button(CLOSE, Rect::new(150, 373, 76, 23), &self.sysstring(1342));
@@ -282,6 +305,7 @@ impl KeyWindows {
         form.button(tag, Rect::new(90, 340, 76, 23), &text(id));
         form.enable(tag, may);
         form.button(CLOSE, CLOSE_RECT, &text(1364));
+        self.forms.clan.under_attack = under_attack;
         self.forms.clan.wars.clear();
         self.forms.open(CLAN_WARS, form, desktop);
         self.clan(InterludeCommand::ClanWars { under_attack });
@@ -305,8 +329,33 @@ impl KeyWindows {
     fn edit_rank(&mut self, list: u32) {
         let first = if list == LIST { 1 } else { 6 };
         if let Some(row) = self.forms.form(CLAN_RANKS).and_then(|form| form.chosen(list)) {
-            self.forms.clan.rank = first + row as i32;
-            self.clan(InterludeCommand::ClanRankRights { rank: self.forms.clan.rank });
+            let rank = first + row as i32;
+            // The rights still shown are another rank's.
+            if let Some(form) = self.forms.form_mut(CLAN_RIGHTS) {
+                form.enable(APPLY, false);
+            }
+            if self.forms.clan.asked_rank.is_some() {
+                self.forms.clan.next_rank = Some(rank);
+            } else {
+                self.ask_rank(rank);
+            }
+        }
+    }
+
+    fn ask_rank(&mut self, rank: i32) {
+        self.forms.clan.asked_rank = Some(rank);
+        self.clan(InterludeCommand::ClanRankRights { rank });
+    }
+
+    fn rank_answered(&mut self, rights: i32, desktop: &mut Desktop) {
+        let Some(rank) = self.forms.clan.asked_rank.take() else { return };
+        let next = self.forms.clan.next_rank.take();
+        if !self.forms.is_open(CLAN_RANKS, desktop) {
+            return;
+        }
+        match next.filter(|next| *next != rank) {
+            Some(next) => self.ask_rank(next),
+            None => self.open_rank_rights(rank, rights, desktop),
         }
     }
 
@@ -358,8 +407,7 @@ impl KeyWindows {
                 let Some(choice) = self.forms.form(CLAN_MEMBER).and_then(|form| form.combo_choice(RANK)) else { return };
                 let rank = if choice < 5 { choice as i32 + 1 } else { rank_of_unit(unit) };
                 self.clan(InterludeCommand::SetClanMemberRank { name: name.clone(), rank });
-                self.forms.clan.asked_member = true;
-                self.clan(InterludeCommand::ClanMember { name });
+                self.ask_member(name);
             }
             _ => {}
         }
@@ -375,7 +423,7 @@ impl KeyWindows {
                 }
                 tick_groups(form);
             }
-            FormEvent::Button(APPLY) => {
+            FormEvent::Button(APPLY) if form.is_enabled(APPLY) => {
                 let rights = (1..=RIGHTS.len() as u32).fold(self.forms.clan.rights, |rights, bit| {
                     let on = self.forms.form(CLAN_RIGHTS).is_some_and(|form| form.checked(bit));
                     if on { rights | right(bit) } else { rights & !right(bit) }
@@ -389,21 +437,23 @@ impl KeyWindows {
 
     pub fn clan_world_event(&mut self, event: &WorldEvent, world: &World, desktop: &mut Desktop) {
         let WorldEvent::Clan(event) = event else { return };
+        self.sync_clan_forms(world, desktop);
         match event {
             ClanEvent::Member(member) => {
-                if std::mem::take(&mut self.forms.clan.asked_member) {
+                if self.forms.clan.asked_member.take_if(|name| name.eq_ignore_ascii_case(&member.name)).is_some() {
                     self.forms.clan.member = Some(member.clone());
                     self.open_member(false, world, desktop);
                 }
             }
             ClanEvent::MemberPower(power) => {
-                if std::mem::take(&mut self.forms.clan.asked_rights) {
+                if self.forms.clan.asked_rights.take_if(|name| name.eq_ignore_ascii_case(&power.name)).is_some() {
                     self.open_rights(power, desktop);
                 }
             }
             ClanEvent::Ranks(ranks) if self.forms.is_open(CLAN_RANKS, desktop) => self.open_ranks(ranks, desktop),
-            ClanEvent::RankRights(rights) if self.forms.is_open(CLAN_RANKS, desktop) => self.open_rank_rights(*rights, desktop),
-            ClanEvent::Wars { under_attack, clans } => {
+            ClanEvent::RankRights(rights) => self.rank_answered(*rights, desktop),
+            // The answer for the page that was open before may still come.
+            ClanEvent::Wars { under_attack, clans } if *under_attack == self.forms.clan.under_attack => {
                 let state = self.sysstring(if *under_attack { 1430 } else { 1429 });
                 self.forms.clan.wars = clans.clone();
                 if let Some(form) = self.forms.form_mut(CLAN_WARS) {
@@ -441,7 +491,9 @@ mod tests {
         let mut keys = KeyWindows::new(&std::collections::HashMap::new(), false);
         keys.pledge.interlude = true;
         keys.pledge.leader = "Anna".into();
-        (keys, Desktop::new((1280, 800)), World { me: Some(crate::ui2d::tests::me()), ..World::default() })
+        let (mut desktop, world) = (Desktop::new((1280, 800)), World { me: Some(crate::ui2d::tests::me()), ..World::default() });
+        keys.sync_clan_forms(&world, &mut desktop);
+        (keys, desktop, world)
     }
 
     fn member() -> WorldEvent {
@@ -465,7 +517,7 @@ mod tests {
         keys.clan_event(CLAN_RIGHTS, FormEvent::Button(APPLY), &world, &mut desktop);
         assert_eq!(sent(&mut keys), [InterludeCommand::SetClanRankRights { rank: 5, rights: 0b1010 }]);
 
-        keys.forms.clan.asked_member = true;
+        keys.forms.clan.asked_member = Some("Dora".into());
         keys.clan_world_event(&member(), &world, &mut desktop);
         keys.clan_event(CLAN_MEMBER, FormEvent::Button(CHANGE_RANK), &world, &mut desktop);
         let form = keys.forms.form_mut(CLAN_MEMBER).unwrap();
@@ -486,7 +538,7 @@ mod tests {
         let form = keys.forms.form(CLAN_RIGHTS).unwrap();
         assert!(form.checked(right::WAREHOUSE) && !form.checked(right::INVITE));
         assert!(!form.is_enabled(APPLY));
-        keys.forms.clan.asked_member = true;
+        keys.forms.clan.asked_member = Some("Dora".into());
         keys.clan_world_event(&member(), &world, &mut desktop);
         assert!([CHANGE_RANK, TITLE, DISMISS].iter().all(|tag| !keys.forms.form(CLAN_MEMBER).unwrap().is_enabled(*tag)));
     }
@@ -494,8 +546,7 @@ mod tests {
     #[test]
     fn a_group_ticks_all_its_rights_and_an_academy_rank_only_takes_some() {
         let (mut keys, mut desktop, _) = setup();
-        keys.forms.clan.rank = ACADEMY_RANK;
-        keys.open_rank_rights(0, &mut desktop);
+        keys.open_rank_rights(ACADEMY_RANK, 0, &mut desktop);
         keys.forms.form_mut(CLAN_RIGHTS).unwrap().set_check(GROUP + 1, true);
         keys.rights_event(FormEvent::Check(GROUP + 1), &mut desktop);
         let form = keys.forms.form(CLAN_RIGHTS).unwrap();
@@ -514,5 +565,94 @@ mod tests {
         assert!(keys.take_commands().contains(&UiCommand::Net(NetCommand::StopPledgeWar { pledge_name: "Foes".into() })));
         keys.pledge.interlude = false;
         assert!(!keys.clan_button(PledgeButton::Privileges, &world, &mut desktop));
+    }
+
+    fn choose_rank(keys: &mut KeyWindows, rank: i32, world: &World, desktop: &mut Desktop) {
+        keys.forms.form_mut(CLAN_RANKS).unwrap().select_row(LIST, rank as usize - 1);
+        keys.clan_event(CLAN_RANKS, FormEvent::Button(EDIT), world, desktop);
+    }
+
+    fn rank_rights(keys: &mut KeyWindows, bit: u32, world: &World, desktop: &mut Desktop) {
+        keys.clan_world_event(&WorldEvent::Clan(ClanEvent::RankRights(right(bit))), world, desktop);
+    }
+
+    #[test]
+    fn the_rights_of_one_rank_are_never_shown_or_saved_for_another() {
+        let (mut keys, mut desktop, world) = setup();
+        keys.clan_button(PledgeButton::Authorize, &world, &mut desktop);
+        sent(&mut keys);
+        for rank in [1, 3, 5] {
+            choose_rank(&mut keys, rank, &world, &mut desktop);
+        }
+        assert_eq!(sent(&mut keys), [InterludeCommand::ClanRankRights { rank: 1 }], "one at a time");
+        rank_rights(&mut keys, right::WAR, &world, &mut desktop);
+        assert!(!keys.forms.is_open(CLAN_RIGHTS, &desktop), "rank 1 is no longer wanted");
+        assert_eq!(sent(&mut keys), [InterludeCommand::ClanRankRights { rank: 5 }], "only the last choice");
+        rank_rights(&mut keys, right::INVITE, &world, &mut desktop);
+        assert!(keys.forms.form(CLAN_RIGHTS).unwrap().is_enabled(APPLY));
+
+        choose_rank(&mut keys, 2, &world, &mut desktop);
+        assert!(!keys.forms.form(CLAN_RIGHTS).unwrap().is_enabled(APPLY), "rank 5 is still shown");
+        sent(&mut keys);
+        keys.clan_event(CLAN_RIGHTS, FormEvent::Button(APPLY), &world, &mut desktop);
+        assert_eq!(sent(&mut keys), []);
+        rank_rights(&mut keys, right::CREST, &world, &mut desktop);
+        keys.clan_event(CLAN_RIGHTS, FormEvent::Button(APPLY), &world, &mut desktop);
+        assert_eq!(sent(&mut keys), [InterludeCommand::SetClanRankRights { rank: 2, rights: right(right::CREST) }]);
+    }
+
+    #[test]
+    fn an_answer_after_the_ranks_were_closed_opens_nothing_and_doesnt_block_the_next() {
+        let (mut keys, mut desktop, world) = setup();
+        keys.clan_button(PledgeButton::Authorize, &world, &mut desktop);
+        choose_rank(&mut keys, 1, &world, &mut desktop);
+        keys.clan_event(CLAN_RANKS, FormEvent::Button(CLOSE), &world, &mut desktop);
+        rank_rights(&mut keys, right::WAR, &world, &mut desktop);
+        assert!(!keys.forms.is_open(CLAN_RIGHTS, &desktop));
+        keys.clan_button(PledgeButton::Authorize, &world, &mut desktop);
+        sent(&mut keys);
+        choose_rank(&mut keys, 2, &world, &mut desktop);
+        assert_eq!(sent(&mut keys), [InterludeCommand::ClanRankRights { rank: 2 }]);
+    }
+
+    #[test]
+    fn another_clan_or_character_starts_without_the_old_windows_and_requests() {
+        let change_clan = |world: &mut World| world.social.clan_id = 34;
+        let change_character = |world: &mut World| world.me.as_mut().unwrap().object_id += 1;
+        for change in [change_clan as fn(&mut World), change_character] {
+            let (mut keys, mut desktop, mut world) = setup();
+            keys.clan_button(PledgeButton::Authorize, &world, &mut desktop);
+            choose_rank(&mut keys, 1, &world, &mut desktop);
+            rank_rights(&mut keys, right::WAR, &world, &mut desktop);
+            choose_rank(&mut keys, 5, &world, &mut desktop);
+            keys.forms.clan.asked_member = Some("Dora".into());
+            sent(&mut keys);
+            change(&mut world);
+            keys.sync_clan_forms(&world, &mut desktop);
+            assert!(!keys.forms.is_open(CLAN_RIGHTS, &desktop) && !keys.forms.is_open(CLAN_RANKS, &desktop));
+            keys.clan_event(CLAN_RIGHTS, FormEvent::Button(APPLY), &world, &mut desktop);
+            assert_eq!(sent(&mut keys), []);
+            keys.clan_world_event(&member(), &world, &mut desktop);
+            assert!(!keys.forms.is_open(CLAN_MEMBER, &desktop));
+            keys.clan_button(PledgeButton::Authorize, &world, &mut desktop);
+            sent(&mut keys);
+            choose_rank(&mut keys, 2, &world, &mut desktop);
+            assert_eq!(sent(&mut keys), [InterludeCommand::ClanRankRights { rank: 2 }], "the old request doesn't hold it up");
+        }
+    }
+
+    #[test]
+    fn a_war_page_only_takes_its_own_clans() {
+        let (mut keys, mut desktop, mut world) = setup();
+        world.social.clan_rights = right(right::WAR);
+        keys.open_wars(false, &world, &mut desktop);
+        keys.clan_event(CLAN_WARS, FormEvent::Button(UNDER_ATTACK), &world, &mut desktop);
+        let wars = |under_attack, name: &str| WorldEvent::Clan(ClanEvent::Wars { under_attack, clans: vec![name.into()] });
+        keys.clan_world_event(&wars(false, "Declared"), &world, &mut desktop);
+        assert!(keys.forms.clan.wars.is_empty(), "the page before this one");
+        keys.clan_world_event(&wars(true, "Attacker"), &world, &mut desktop);
+        assert_eq!(keys.forms.clan.wars, ["Attacker"]);
+        keys.clan_world_event(&wars(false, "Declared"), &world, &mut desktop);
+        assert_eq!(keys.forms.clan.wars, ["Attacker"]);
     }
 }

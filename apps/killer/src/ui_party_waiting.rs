@@ -16,6 +16,8 @@ const BACK: Back = Back { texture: "L2UI_CH3.PartyMatchWnd.PartyMatch4_Back", re
 const COLUMNS: &[ColumnContract] = &[column(120, 393, false), column(41, 391, true), column(71, 392, true)];
 const PLAYERS: i32 = 500;
 const TOP_LEVEL: i32 = 80;
+/// The first number of the member list the server sends to somebody who has just made a room.
+const ROOM_MADE: i32 = 1;
 /// The client lets one refresh the list this often.
 const REFRESH: Duration = Duration::from_secs(5);
 
@@ -149,13 +151,16 @@ impl KeyWindows {
                 }
                 self.waiting_buttons(desktop);
             }
-            WorldEvent::PartyMatchDetail(_) => {
-                if let Some(name) = self.forms.waiting.invite_after.take() {
+            WorldEvent::PartyRoomMember(list) => {
+                // The list of a room somebody else made has another number, and shows another leader.
+                if list.header[0] == ROOM_MADE
+                    && self.party_room.role == ROLE_LEADER
+                    && let Some(name) = self.forms.waiting.invite_after.take() {
                     self.send(NetCommand::Interlude(InterludeCommand::AskJoinPartyRoom { name }));
                 }
                 self.waiting_buttons(desktop);
             }
-            WorldEvent::PartyRoomMember(_) | WorldEvent::ManagePartyRoomMember(_) | WorldEvent::ClosePartyRoom => self.waiting_buttons(desktop),
+            WorldEvent::PartyMatchDetail(_) | WorldEvent::ManagePartyRoomMember(_) | WorldEvent::ClosePartyRoom => self.waiting_buttons(desktop),
             _ => {}
         }
     }
@@ -192,12 +197,22 @@ mod tests {
         WorldEvent::PartyMatchDetail(PartyMatchDetail { id: 7, max_members: 12, min_level: 1, max_level: 80, loot_type: 0, location: 0, title: "Room".into() })
     }
 
+    const JOINED: i32 = 0;
+    const SHOWN_AGAIN: i32 = 2;
+
+    /// The members the server lists: the player, and somebody who leads the room if the player doesn't.
+    fn members(mode: i32, role: i32) -> WorldEvent {
+        let me = PartyRoomMemberEntry { id: 1, name: "Me".into(), values: [0, 60, 0, role] };
+        let other = PartyRoomMemberEntry { id: 2, name: "Other".into(), values: [0, 60, 0, ROLE_LEADER] };
+        let entries: Vec<_> = if role == ROLE_LEADER { vec![me] } else { vec![other, me] };
+        WorldEvent::PartyRoomMember(PartyRoomMember { header: [mode, entries.len() as i32], entries })
+    }
+
     #[test]
     fn somebody_waiting_is_found_and_invited_to_the_room() {
         let (mut keys, mut desktop, world) = setup();
         keys.world_event(&room(), &mut desktop, &world);
-        let me = PartyRoomMemberEntry { id: 1, name: "Me".into(), values: [0, 60, 0, ROLE_LEADER] };
-        keys.world_event(&WorldEvent::PartyRoomMember(PartyRoomMember { header: [ROLE_LEADER, 1], entries: vec![me] }), &mut desktop, &world);
+        keys.world_event(&members(ROOM_MADE, ROLE_LEADER), &mut desktop, &world);
         keys.open_waiting(&world, &mut desktop);
         assert_eq!(sent(&mut keys), [InterludeCommand::PartyWaitingList { min_level: 1, max_level: 80 }]);
         keys.waiting_event(FormEvent::Button(SEARCH), &world, &mut desktop);
@@ -230,9 +245,42 @@ mod tests {
         let data = keys.party_room_making.data();
         assert!(data.min_level <= world.me.as_ref().unwrap().level && data.max_level >= 60, "both may enter: {data:?}");
         assert_eq!(sent(&mut keys), []);
-        keys.world_event(&room(), &mut desktop, &world);
+        for event in [room(), members(JOINED, 0)] {
+            keys.world_event(&event, &mut desktop, &world);
+        }
+        assert_eq!(sent(&mut keys), [], "somebody else's room, whose invitation came first");
+        keys.world_event(&WorldEvent::ClosePartyRoom, &mut desktop, &world);
+        for event in [room(), members(ROOM_MADE, ROLE_LEADER)] {
+            keys.world_event(&event, &mut desktop, &world);
+        }
         assert_eq!(sent(&mut keys), [InterludeCommand::AskJoinPartyRoom { name: "Anna".into() }]);
-        keys.world_event(&room(), &mut desktop, &world);
+        keys.world_event(&members(ROOM_MADE, ROLE_LEADER), &mut desktop, &world);
         assert_eq!(sent(&mut keys), [], "only once");
+    }
+
+    #[test]
+    fn a_leader_who_opens_the_room_again_may_still_invite() {
+        let (mut keys, mut desktop, world) = setup();
+        for (role, may) in [(ROLE_LEADER, true), (0, false), (2, false)] {
+            for event in [room(), members(SHOWN_AGAIN, role)] {
+                keys.world_event(&event, &mut desktop, &world);
+            }
+            assert_eq!(keys.party_room.role, role);
+            keys.open_waiting(&world, &mut desktop);
+            keys.world_event(&WorldEvent::PartyWaitingList(vec![WaitingPlayer { name: "Anna".into(), class_id: 0, level: 60 }]), &mut desktop, &world);
+            keys.forms.form_mut(WAITING).unwrap().select_row(LIST, 0);
+            keys.waiting_event(FormEvent::Row(LIST), &world, &mut desktop);
+            assert_eq!(keys.forms.form(WAITING).unwrap().is_enabled(INVITE), may, "role {role}");
+        }
+    }
+
+    #[test]
+    fn leaving_the_world_forgets_the_forms() {
+        let (mut keys, mut desktop, world) = setup();
+        keys.open_waiting(&world, &mut desktop);
+        keys.forms.waiting.invite_after = Some("Anna".into());
+        keys.forms.reset(&mut desktop);
+        assert!(!desktop.window(WAITING).unwrap().visible && !keys.forms.owns(WAITING));
+        assert!(keys.forms.waiting.invite_after.is_none() && keys.forms.waiting.asked.is_none());
     }
 }

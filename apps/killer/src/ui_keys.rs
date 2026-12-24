@@ -4697,7 +4697,10 @@ impl KeyWindows {
             }
             WorldEvent::PartyRoomMember(list) => {
                 let members = list.entries.iter().map(|entry| values(entry.id, &entry.name, &entry.values)).collect::<Vec<_>>();
-                self.party_room.set_members(list.header[0], &members);
+                // Interlude has there how the list came to be sent; C4's role is the same as in one's own entry.
+                let me = world.me.as_ref().map(|me| me.object_id);
+                let role = members.iter().find(|member| Some(member.id) == me).map_or(list.header[0], |member| member.role);
+                self.party_room.set_members(role, &members);
                 self.minimized.blink_room();
             }
             WorldEvent::ManagePartyRoomMember(manage) => {

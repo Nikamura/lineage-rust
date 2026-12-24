@@ -2337,6 +2337,7 @@ impl GameUi {
             _ => Vec::new(),
         };
         self.tick_chat_limiter(now);
+        self.keys.sync_clan_forms(world, &mut self.desktop);
         self.script_me = world.me.as_ref().map(|me| me.object_id);
         let script_clicks = if self.interlude.is_some() {
             std::mem::take(&mut self.keys.script_clicks)

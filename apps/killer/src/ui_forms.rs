@@ -65,6 +65,20 @@ impl FormWindows {
         }
     }
 
+    /// Closes the form and forgets what is in it.
+    pub fn discard(&mut self, id: WindowId, desktop: &mut Desktop) {
+        self.close(id, desktop);
+        self.forms.retain(|(other, _)| *other != id);
+    }
+
+    /// The character has left the world: nothing that was open or asked is for the next one.
+    pub fn reset(&mut self, desktop: &mut Desktop) {
+        for id in self.forms.iter().map(|(id, _)| *id).collect::<Vec<_>>() {
+            self.close(id, desktop);
+        }
+        *self = Self::default();
+    }
+
     pub fn paint(&self, id: WindowId, list: &mut DrawList, (x, y): (i32, i32), font: &BitmapFont, alpha: f32) {
         if let Some(form) = self.form(id) {
             form.paint(list, x, y, font, alpha);
