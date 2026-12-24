@@ -116,7 +116,10 @@ let channel;   // The last one asked for, which may change while the engine is s
 const leaveFeed=()=>idle(()=>client?.leave_feed?.());
 async function watch(name,url,calm) {
     watching?.abort.abort();
-    leaveFeed();
+    // A map still loading for them would end in their picture, under the name of the next channel.
+    const behind=loading;
+    cancelPreparation();
+    idle(()=>client?.abandon_feed?.(behind));
     const mine=watching={abort:new AbortController(),url,name};
     if (!name) return;
     const current=()=>watching===mine && !failed,since=performance.now();

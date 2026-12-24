@@ -399,6 +399,28 @@ impl WebClient {
     /// The feed ended, or another one is wanted. Until that one begins the picture stays as it is.
     pub fn leave_feed(&mut self) {self.arriving.leave();}
 
+    /// The viewer goes on to another channel. What still loads for the one left behind goes too, which `leave_feed` keeps for a
+    /// feed that only broke off. `behind`: their world is up, but still hidden behind the loading screen.
+    pub fn abandon_feed(&mut self,behind: bool) {
+        self.leave_feed();
+        self.pending_events.clear();
+        self.entry_events.clear();
+        self.loading_world=None;
+        // The old picture stands until the next world is begun. After that it is gone, also between two attempts.
+        let stands=if self.pending_world.take().is_some() {self.runtime.is_some()} else {!behind};
+        if stands {return;}
+        if let Some(mut runtime)=self.runtime.take() {
+            self.viewer=std::mem::take(&mut runtime.viewer);
+            for (name,count) in std::mem::take(&mut runtime.withheld.0) {*self.network.withheld.0.entry(name).or_default()+=count;}
+            runtime.audio.stop();
+            self.parked_audio=Some(runtime.audio);
+        }
+        self.recast=false;
+        self.renderer.clear();
+        self.renderer.clear_ui();
+        self.show_loading_art();
+    }
+
     /// Once after the people of a feed took the place of those before, for which `game_receive` said nothing.
     pub fn exchanged(&mut self) -> bool {self.arriving.exchanged()}
 
@@ -1209,6 +1231,9 @@ impl WebClient {
                 lobby_commands=lobby.lobby.panels(&self.lobby_ui.context,env!("CARGO_PKG_VERSION"),(size.0 as f32,size.1 as f32),1.0/self.scale);
             } else if let Some((tile,_,_))=&self.pending_world {
                 if !self.loading_art {crate::lobby::panels::loading_world(&self.lobby_ui.context,tile);}
+            } else if self.network.spectating {
+                // A viewer between two channels, who has no login to go back to.
+                if !self.loading_art {crate::lobby::panels::loading(&self.lobby_ui.context,"Loading");}
             } else {
                 if self.modern_lobby() {
                     lobby_commands=self.boot_lobby.panels(&self.lobby_ui.context,env!("CARGO_PKG_VERSION"),(size.0 as f32,size.1 as f32),1.0/self.scale);

@@ -275,6 +275,13 @@ impl Entity {
         }
     }
 
+    /// Shows them sitting, lying or standing outright, without the way there. `before`: how they were shown until now.
+    fn appear_as_they_are(&mut self, before: WaitType) {
+        if self.wait_type() != before && !self.anim.pending.contains(&Trigger::Spawn) {
+            self.anim.push(Trigger::Spawn);
+        }
+    }
+
     pub fn tick_anim(&mut self, dt: f32, weapon_type: usize, set: &AnimSet, tables: &dyn Tables) -> Vec<AnimEvent> {
         if let EntityKind::Npc { npc_id, .. } = self.kind {
             self.anim.npc_class_id = npc_id;
@@ -1144,6 +1151,9 @@ pub struct World {
     pub spectating: bool,
     /// A packet has said whether `me` sits, stands or plays dead, which a UserInfo doesn't.
     pub posture_told: bool,
+    /// A feed has said who `me` is and nothing else. If how they sit or lie comes next, they were like that before the viewer
+    /// came, even if a frame has shown them standing meanwhile.
+    pub opening: bool,
     pub teleport_announce: bool,
     pub rotation_rates: killer_assets::pawn_rotation::RotationRates,
     pub enter_events: std::collections::HashMap<u32, l2_dat::entereventgrp::EnterEvent>,
@@ -1234,6 +1244,9 @@ pub struct World {
 
 impl World {
     pub fn apply(&mut self, event: &SessionEvent) {
+        if !matches!(event, SessionEvent::World(_)) {
+            self.opening = false;
+        }
         match event {
             SessionEvent::UserInfoHighFive { head, exp_percent, vitality } => {
                 self.user_extras = Some(UserExtras { exp_percent: *exp_percent as f32, vitality: *vitality });
@@ -1249,6 +1262,7 @@ impl World {
                         fresh.anim.push(Trigger::Spawn);
                         self.me = Some(fresh);
                         self.posture_told = false;
+                        self.opening = self.spectating;
                     }
                 }
                 if let Some(me) = self.me.as_mut() {
@@ -1353,6 +1367,7 @@ impl World {
     }
 
     pub fn apply_world(&mut self, event: &WorldEvent) {
+        let opening = std::mem::take(&mut self.opening);
         self.track_attack_intend(event);
         if matches!(event, WorldEvent::TeleportToLocation(t) if self.is_me(t.target_id)) {
             self.duel.clear();
@@ -1509,7 +1524,9 @@ impl World {
                 let position = Vec3::new(c.x as f32, c.y as f32, c.z as f32);
                 let me = self.is_me(c.object_id) && !self.spectating;
                 let change = WaitChange::from_packet(c.kind);
+                let opening = opening && self.is_me(c.object_id);
                 self.update(c.object_id, |e| {
+                    let before = e.wait_type();
                     if !me && c.sitting {
                         movement::settle(e, position);
                     } else if !me && e.vehicle.is_none() {
@@ -1520,7 +1537,7 @@ impl World {
                     if e.sitting != c.sitting {
                         movement::stop(e);
                     }
-                    if let Some(change) = change {
+                    if let Some(change) = change && !opening {
                         e.anim.push(Trigger::ChangeWaitType { change, from: e.wait_type() });
                     }
                     e.sitting = c.sitting;
@@ -1528,6 +1545,7 @@ impl World {
                     if !c.sitting {
                         e.chair = None;
                     }
+                    if opening { e.appear_as_they_are(before); }
                 });
             }
             WorldEvent::Die(d) => {
@@ -1928,12 +1946,17 @@ impl World {
                     self.update(s.object_id, |e| e.anim.push(Trigger::Social(action)));
                 }
             }
-            WorldEvent::ChairSit(c) => self.update(c.object_id, |e| {
-                e.anim.push(Trigger::ChairSit);
-                e.chair = Some(c.static_object_id);
-                e.sitting = true;
-                movement::stop(e);
-            }),
+            WorldEvent::ChairSit(c) => {
+                let opening = opening && self.is_me(c.object_id);
+                self.update(c.object_id, |e| {
+                    let before = e.wait_type();
+                    if !opening { e.anim.push(Trigger::ChairSit); }
+                    e.chair = Some(c.static_object_id);
+                    e.sitting = true;
+                    movement::stop(e);
+                    if opening { e.appear_as_they_are(before); }
+                });
+            }
             WorldEvent::ShortBuffStatusUpdate(b) => {
                 self.short_buff = if b.duration > 0 { Some(*b) } else { None };
                 self.short_buff_at = Some(Instant::now());
@@ -3378,6 +3401,60 @@ mod tests {
             let me = second.me.as_ref().unwrap();
             assert_eq!((me.sitting, me.fake_dead), are, "{was:?} {said:?}");
         }
+    }
+
+    #[test]
+    fn a_feed_shows_somebody_sitting_or_lying_without_the_way_down() {
+        struct Still;
+        impl crate::anim::channel::Sequences for Still {
+            fn seq(&self, _: &str) -> Option<crate::anim::channel::SeqInfo> { Some(crate::anim::channel::SeqInfo::new(30, 15.0)) }
+        }
+        impl Tables for Still {
+            fn skill(&self, _: i32, _: i32) -> Option<crate::anim::SkillData> { None }
+            fn npc_skill_anim(&self, _: i32, _: i32) -> Option<String> { None }
+        }
+        let set = l2_dat::animnames::parse(include_str!("../../l2-dat/tests/fixtures/lineagewarrior.int.txt")).remove("mfighter").unwrap();
+        let shown = |world: &mut World| {
+            let me = world.me.as_mut().unwrap();
+            me.tick_anim(0.05, 0, &set, &Still);
+            me.anim.current().unwrap().to_owned()
+        };
+        let (id, x, y, z) = (head().object_id, head().x, head().y, head().z);
+        let wait = |kind: i32| WorldEvent::ChangeWaitType(ChangeWaitType { object_id: id, kind, sitting: kind == 0, x, y, z });
+        let chair = WorldEvent::ChairSit(l2_net::game::ChairSit { object_id: id, static_object_id: 24 });
+        for (first, posture, picture, next, moved) in [
+            (wait(0), WaitType::Sit, "SitWait_MFighter", wait(1), "Stand_MFighter"),
+            (wait(1), WaitType::Stand, "wait_Hand_MFighter", wait(0), "Sit_MFighter"),
+            (wait(2), WaitType::FakeDead, "DeathWait_MFighter", wait(3), "Rebirth_MFighter"),
+            (chair.clone(), WaitType::ChairSit, "ChairWait_MFighter", wait(1), "ChairStand_MFighter"),
+        ] {
+            // The packet may come together with the UserInfo, or some frames later.
+            for frames in [0, 3] {
+                let mut world = World { spectating: true, ..World::default() };
+                world.apply(&SessionEvent::UserInfo(Box::new(head())));
+                for _ in 0..frames { shown(&mut world); }
+                world.apply_world(&first);
+                assert_eq!(world.me.as_ref().unwrap().wait_type(), posture);
+                assert_eq!(shown(&mut world), picture, "after {frames} frames");
+                // Whoever gets up or sits down in front of the viewer does so visibly.
+                world.apply_world(&next);
+                assert_eq!(shown(&mut world), moved);
+            }
+        }
+        // Once the feed has gone on, it is news.
+        for event in [SessionEvent::UserInfo(Box::new(head())), SessionEvent::World(wait(1))] {
+            let mut world = World { spectating: true, ..World::default() };
+            world.apply(&SessionEvent::UserInfo(Box::new(head())));
+            world.apply(&event);
+            shown(&mut world);
+            world.apply_world(&wait(0));
+            assert_eq!(shown(&mut world), "Sit_MFighter");
+        }
+        // The player's own character has always shown it.
+        let mut world = World::default();
+        world.apply(&SessionEvent::UserInfo(Box::new(head())));
+        world.apply_world(&wait(0));
+        assert_eq!(shown(&mut world), "Sit_MFighter");
     }
 
     #[test]
