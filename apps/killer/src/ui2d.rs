@@ -887,6 +887,9 @@ pub struct GameUi {
     pub pet_buffs_shown: bool,
     /// No room for the buffs of the pet on this phone.
     pub pet_no_buffs: bool,
+    /// How far the target card moves down on this phone, in points.
+    #[allow(dead_code, reason = "only the touch layer reads it")]
+    pub target_drop: f32,
     pub party_buffs_shown: bool,
     death_answer: Option<KeyAction>,
     pet_pressed: Option<PetHit>,
@@ -1280,6 +1283,7 @@ impl GameUi {
             loading_texture: None,
             pet_buffs_shown: false,
             pet_no_buffs: false,
+            target_drop: 0.,
             party_buffs_shown: false,
             death_answer: None,
             pet_pressed: None,
