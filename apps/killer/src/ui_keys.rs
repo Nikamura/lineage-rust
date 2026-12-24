@@ -4844,6 +4844,15 @@ impl KeyWindows {
         self.minimized.mouse_up(desktop, &mut self.pending)
     }
 
+    /// Whether an open list of this window is at a place counted from the window's corner, inside the window or not.
+    pub fn open_list_at(&self, id: WindowId, x: i32, y: i32) -> bool {
+        match id {
+            WindowId::PARTY_MATCH => self.party_match.open_list_at(x, y),
+            WindowId::PARTY_ROOM_MAKING => self.party_room_making.open_list_at(x, y),
+            _ => false,
+        }
+    }
+
     pub fn native_mouse_move(&mut self, id: WindowId, x: i32, y: i32) -> bool {
         match id {
             WindowId::PARTY_MATCH => { self.party_match.mouse_move(x, y); true }

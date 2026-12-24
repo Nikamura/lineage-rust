@@ -368,7 +368,8 @@ pub fn clamp_to_screen(rect: Rect, screen: (i32, i32)) -> Rect {
 fn rearranged(pos: i32, extent: i32, old: i32, new: i32, mut scale: f32, moved: bool) -> (i32, f32) {
     let extent_f = extent as f32;
     if f64::from(extent_f) + if moved { 0.0 } else { 200.0 } < f64::from(old as f32) {
-        scale = (f64::from(pos.max(0)) / (f64::from(old as f32) - f64::from(extent_f))) as f32;
+        // Whatever hangs over an edge of the old screen belongs at that edge of the new one.
+        scale = (f64::from(pos) / (f64::from(old as f32) - f64::from(extent_f))).clamp(0.0, 1.0) as f32;
     }
     if old == new && extent < new {
         return (0, scale);
@@ -621,6 +622,20 @@ mod tests {
         assert_eq!(desktop.window(WindowId::CHAT).unwrap().rect.x, 0);
         assert_eq!(desktop.window(WindowId::SHORTCUT).unwrap().rect.x, 0);
         assert_eq!(desktop.window(WindowId::SHORTCUT).unwrap().rect.y, 40);
+    }
+
+    #[test]
+    fn a_hidden_window_that_hangs_over_an_edge_stays_within_reach_when_the_screen_grows() {
+        for (at, grown) in [((76, 76), (250, 314)), ((-40, -40), (0, 0))] {
+            let mut desktop = Desktop::new((600, 500));
+            let mut window = Window::new(WindowId::PARTY_MATCH, Rect::new(at.0, at.1, 550, 486), Rect::new(0, 0, 550, 20));
+            window.visible = false;
+            desktop.windows.push(window);
+            desktop.rearrange((800, 800));
+            desktop.keep_on_screen();
+            let rect = desktop.window(WindowId::PARTY_MATCH).unwrap().rect;
+            assert_eq!((rect.x, rect.y), grown);
+        }
     }
 
     #[test]

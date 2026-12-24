@@ -189,11 +189,14 @@ pub enum Action {
 }
 
 pub fn create_levels(level: Option<i32>) -> (i32, i32) {
+    levels_around(level, crate::party_room::top_level())
+}
+
+fn levels_around(level: Option<i32>, top: i32) -> (i32, i32) {
     match level {
-        None => (1, 78),
+        None => (1, top),
         Some(level) if level <= 5 => (1, level.wrapping_add(5)),
-        Some(level) if level <= 73 => (level - 5, level + 5),
-        Some(level) => (level - 5, 78),
+        Some(level) => (level - 5, level.saturating_add(5).min(top)),
     }
 }
 
@@ -326,6 +329,16 @@ impl MatchView {
             }
         }
         Some(action)
+    }
+
+    pub fn close_lists(&mut self) {
+        self.location.lose_focus();
+        self.level.lose_focus();
+    }
+
+    /// Whether an open list is at this place, inside the window or not.
+    pub fn open_list_at(&self, x: i32, y: i32) -> bool {
+        [&self.location, &self.level].into_iter().any(|combo| combo.open && combo.expanded_rect().contains(x, y))
     }
 
     pub fn hit(&self, x: i32, y: i32) -> Option<Hit> {
@@ -730,6 +743,9 @@ mod tests {
             (99, (94, 78)),
         ] {
             assert_eq!(create_levels(Some(level)), expected);
+        }
+        for (level, expected) in [(None, (1, 80)), (Some(74), (69, 79)), (Some(75), (70, 80)), (Some(80), (75, 80))] {
+            assert_eq!(levels_around(level, 80), expected);
         }
     }
 

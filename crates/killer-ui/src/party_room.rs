@@ -32,6 +32,11 @@ pub const LABEL_Y: [i32; 5] = [20, 40, 60, 60, 60];
 /// The right end of each label.
 pub const LABEL_X: [i32; 5] = [94, 94, 94, 164, 288];
 
+/// The highest level that the party matching windows know.
+pub fn top_level() -> i32 {
+    if crate::minimap::interlude() { MAKING_INTERLUDE.top_level } else { MAKING_C4.top_level }
+}
+
 /// Where the parts of the form are. Interlude has a sentence above them, texts in front and frames around the fields.
 #[derive(Debug, PartialEq, Eq)]
 pub struct MakingLayout {
@@ -44,6 +49,7 @@ pub struct MakingLayout {
     level_label_x: Option<[i32; 2]>,
     heading: (i32, i32),
     framed: bool,
+    top_level: i32,
 }
 
 pub static MAKING_C4: MakingLayout = MakingLayout {
@@ -55,6 +61,7 @@ pub static MAKING_C4: MakingLayout = MakingLayout {
     level_label_x: None,
     heading: (17, 20),
     framed: false,
+    top_level: 78,
 };
 
 /// `PartyMatchMakeRoomWnd` in Interlude's `Interface.xdat`.
@@ -67,6 +74,7 @@ pub static MAKING_INTERLUDE: MakingLayout = MakingLayout {
     level_label_x: Some([102, 172]),
     heading: (17, 20),
     framed: true,
+    top_level: 80,
 };
 
 const HEADING_COLOR: crate::color::Argb = crate::color::Argb(0xffaf_9779);
@@ -152,7 +160,7 @@ impl MakingView {
             title: TextInput::default(),
             members: crate::combo::ComboBox::new(layout.members, (2..=12).map(|count| count.to_string()).collect(), 13),
             min_level: TextInput::new("1"),
-            max_level: TextInput::new("78"),
+            max_level: TextInput::new(&layout.top_level.to_string()),
             ok: TextButton::new(OK_RECT, BUTTON_NORMAL, BUTTON_DOWN, &labels.ok),
             cancel: TextButton::new(CANCEL_RECT, BUTTON_NORMAL, BUTTON_DOWN, &labels.cancel),
             labels: labels.fields,
@@ -210,8 +218,13 @@ impl MakingView {
         self.focus = None;
     }
 
+    /// Whether the open list is at this place. It hangs out of the form.
+    pub fn open_list_at(&self, x: i32, y: i32) -> bool {
+        self.members.open && self.members.expanded_rect().contains(x, y)
+    }
+
     pub fn hit(&self, x: i32, y: i32) -> Option<MakingHit> {
-        if self.members.open && self.members.expanded_rect().contains(x, y) { return Some(MakingHit::Members); }
+        if self.open_list_at(x, y) { return Some(MakingHit::Members); }
         if self.layout.title.contains(x, y) { return Some(MakingHit::Title); }
         if self.layout.members.contains(x, y) { return Some(MakingHit::Members); }
         if self.layout.min_level.contains(x, y) { return Some(MakingHit::MinLevel); }
@@ -243,8 +256,9 @@ impl MakingView {
     }
 
     pub fn data(&self) -> MakingData {
-        let min_level = self.number(&self.min_level).clamp(1, 78);
-        let max_level = if self.max_level.text.is_empty() { 78 } else { self.number(&self.max_level).clamp(min_level, 78) };
+        let top = self.layout.top_level;
+        let min_level = self.number(&self.min_level).clamp(1, top);
+        let max_level = if self.max_level.text.is_empty() { top } else { self.number(&self.max_level).clamp(min_level, top) };
         MakingData {
             room_id: self.room_id,
             loot_type: self.loot_type,
@@ -586,13 +600,17 @@ pub struct MemberValues {
 }
 
 pub fn level_band(level: i32) -> String {
+    band_up_to(level, top_level())
+}
+
+fn band_up_to(level: i32, top: i32) -> String {
     if level < 10 {
         "1 ~ 9".to_string()
     } else if level < 70 {
         let low = level / 10 * 10;
         format!("{} ~ {}", low, low + 9)
     } else {
-        format!("70 ~ {}", 78)
+        format!("70 ~ {top}")
     }
 }
 
@@ -1082,6 +1100,20 @@ mod tests {
     }
 
     #[test]
+    fn interlude_makes_rooms_up_to_level_80() {
+        let mut view = MakingView::with_layout(MakingLabels::default(), &MAKING_INTERLUDE);
+        let levels = |view: &MakingView| (view.data().min_level, view.data().max_level);
+        assert_eq!(levels(&view), (1, 80));
+        view.set_data(&MakingData { room_id: 7, min_level: 79, max_level: 80, ..view.data() });
+        assert_eq!(levels(&view), (79, 80));
+        view.max_level.text = "99".into();
+        assert_eq!(levels(&view), (79, 80));
+        view.max_level.text.clear();
+        view.min_level.text = "90".into();
+        assert_eq!(levels(&view), (80, 80));
+    }
+
+    #[test]
     fn empty_level_boxes_default_to_1_and_78_and_the_second_never_goes_below_the_first() {
         let mut view = view();
         view.min_level.text.clear();
@@ -1219,6 +1251,7 @@ mod tests {
             assert_eq!(level_band(level), expected);
         }
         assert_eq!((level_band(10).as_str(), level_band(69).as_str()), ("10 ~ 19", "60 ~ 69"));
+        assert_eq!((band_up_to(69, 80).as_str(), band_up_to(70, 80).as_str(), band_up_to(80, 80).as_str()), ("60 ~ 69", "70 ~ 80", "70 ~ 80"));
     }
 
     #[test]
