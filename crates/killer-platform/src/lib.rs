@@ -1,3 +1,4 @@
+pub mod blocks;
 pub mod preferences;
 pub mod calendar;
 pub mod slices;

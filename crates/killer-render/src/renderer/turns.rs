@@ -5,6 +5,7 @@
 use super::GpuDraw;
 use glam::{IVec3, Vec3};
 use killer_assets::scene::{DrawKind, MeshDraw};
+use killer_platform::blocks::Blocks;
 use rustc_hash::FxHashMap;
 
 /// Side of the cubes in which surfaces are looked for, in world units.
@@ -15,6 +16,9 @@ const NEAR: f32 = 0.5;
 const EDGE: f32 = 0.5;
 /// Steps in the direction of a surface that tell one from another.
 const STEPS: f32 = 8.0;
+
+/// Stands for the place before the first one of a cube.
+const FIRST: u32 = u32::MAX;
 
 /// The triangles of one piece in one plane.
 #[derive(Clone, Copy)]
@@ -39,10 +43,11 @@ impl Surface {
 /// The pieces so far. The order they come in is the one that counts.
 #[derive(Default)]
 pub(super) struct Turns {
-    /// The last surface of a cube and direction.
+    /// The last place of a cube and direction.
     cells: FxHashMap<u64, u32>,
-    /// Surfaces, each with the one before it in the same cube.
-    surfaces: Vec<(Surface, Option<u32>)>,
+    /// A place is a surface in a cube, by the number of the surface, with the place before it in the same cube.
+    places: Blocks<(u32, u32)>,
+    surfaces: Blocks<Surface>,
     pieces: Vec<(u32, (super::MaterialId, u32))>,
 }
 
@@ -60,8 +65,9 @@ impl Turns {
             for cube in cubes(&surface) {
                 for direction in rounded(steps) {
                     let mut next = self.cells.get(&cell(cube, direction)).copied();
-                    while let Some((other, before)) = next.map(|index| &self.surfaces[index as usize]) {
-                        next = *before;
+                    while let Some((other, before)) = next.map(|index| self.places[index as usize]) {
+                        next = (before != FIRST).then_some(before);
+                        let other = &self.surfaces[other as usize];
                         if other.piece == number {
                             continue;
                         }
@@ -74,10 +80,10 @@ impl Turns {
             }
             let direction = steps.round().as_ivec3();
             for cube in cubes(&surface) {
-                let index = self.surfaces.len() as u32;
-                let before = self.cells.insert(cell(cube, direction), index);
-                self.surfaces.push((surface, before));
+                let before = self.cells.insert(cell(cube, direction), self.places.len() as u32);
+                self.places.push((self.surfaces.len() as u32, before.unwrap_or(FIRST)));
             }
+            self.surfaces.push(surface);
         }
         piece.turn = turn;
         self.pieces.push((turn, key));

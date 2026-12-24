@@ -8,6 +8,7 @@ license.workspace = true
 [dependencies]
 ue2-level = { path = "../ue2-level" }
 killer-assets = { path = "../killer-assets" }
+killer-platform = { path = "../killer-platform" }
 killer-ui = { path = "../killer-ui" }
 ue2-assets = { path = "../ue2-assets" }
 l2-catalog = { path = "../l2-catalog" }

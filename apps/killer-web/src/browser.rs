@@ -783,16 +783,6 @@ impl WebClient {
 
     pub fn set_demo_crowd(&mut self, crowd: u32, varied: bool) { self.demo_crowd = (crowd as usize,varied); }
 
-    /// Brings the player into the world without a picture in between.
-    pub fn finish_world(&mut self, scene: Option<web_sys::Blob>, trace: Option<web_sys::Blob>) -> Result<String,JsValue> {
-        self.begin_world(scene,trace)?;
-        let work=self.loading_world.take().ok_or_else(|| error("no pending load"))?;
-        let (lost,all)=(lost_reads::count(),lost_reads::count_all());
-        let world=work.finish(&mut self.renderer);
-        if lost_reads::count()!=lost || (world.is_err() && lost_reads::count_all()!=all) {return Err(self.refuse_world());}
-        self.arrive(world.map_err(error)?)
-    }
-
     /// Starts to bring the player into the world. `step_world` goes on with it.
     pub fn begin_world(&mut self, scene: Option<web_sys::Blob>, trace: Option<web_sys::Blob>) -> Result<(),JsValue> {
         let (tile,spawn,heading) = self.pending_world.clone().ok_or_else(|| error("no pending load"))?;
@@ -805,7 +795,7 @@ impl WebClient {
     /// Whether the world could not be loaded only because the server refuses some of the files for now. It may be loaded again.
     pub fn world_refused(&self) -> bool {self.world_refused}
 
-    /// Goes on for about so many milliseconds. Returns what `finish_world` does once the player is there.
+    /// Goes on for about so many milliseconds. Returns what the engine says about the world once the player is there.
     pub fn step_world(&mut self, milliseconds: u32) -> Result<Option<String>,JsValue> {
         let work=self.loading_world.as_mut().ok_or_else(|| error("no pending load"))?;
         let step=work.advance_behind(&mut self.renderer,killer_platform::time::Duration::from_millis(milliseconds.into()));

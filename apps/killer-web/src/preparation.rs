@@ -106,7 +106,7 @@ fn write_scene(sink: js_sys::Function, scene: Scene, bank: &TextureBank, consume
 }
 
 pub(crate) fn read_collision_of(client: &mut Client, tile: &str, level: &Arc<Level>) -> Option<PreparedTile> {
-    PreparedTile::read(client, tile, level).inspect_err(|reason| log::warn!("colisão do tile {tile}: {reason}")).ok()
+    PreparedTile::read(client, tile, level).inspect_err(|reason| if !killer_platform::deferred_io::blocked() { log::warn!("colisão do tile {tile}: {reason}"); }).ok()
 }
 
 #[wasm_bindgen]
@@ -134,7 +134,7 @@ pub fn prepare_world(files: &js_sys::Array, settings: &str, tile: &str, scene_si
     complete()?;
     phase("encode")?;
     let mut trace = (!lobby).then(|| TraceBuilder::new(&scene));
-    let scene_hash = write_scene(scene_sink, scene, &bank, |draw| if let Some(trace) = &mut trace { trace.push(draw); })?;
+    let scene_hash = write_scene(scene_sink, scene, &bank, |draw| if let Some(trace) = &mut trace { trace.push(&draw); })?;
     drop(bank);
     phase("trace")?;
     let movement = trace.map(TraceBuilder::build).zip(ground).map(|(trace, ground)| Movement { ground, collision, trace });
@@ -170,7 +170,7 @@ pub fn prepare_neighbour(files: &js_sys::Array, settings: &str, tile: &str, seam
     drop((client, level, beside));
     complete()?;
     let mut trace = TraceBuilder::new(&scene);
-    write_scene(scene_sink, scene, &TextureBank::new(), |draw| trace.push(draw))?;
+    write_scene(scene_sink, scene, &TextureBank::new(), |draw| trace.push(&draw))?;
     Movement { ground, collision, trace: trace.build() }.write(Sink::new(trace_sink)).map_err(error)?;
     complete()?;
     serde_json::to_string(&killer_platform::fs::opened_paths()).map_err(error)

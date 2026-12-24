@@ -3,6 +3,7 @@ use super::{DrawKind, LightmapGroup, MeshDraw, Pass, SectorBounds, Vertex, flat_
 use crate::client::Client;
 use crate::textures::{TextureFormatKind, alpha_map_image};
 use glam::Vec3;
+use killer_platform::{deferred_io, slices};
 use l2_catalog::{BlendFactor, Material};
 use std::collections::HashMap;
 use ue2_level::{LAYER_ALL_UNKNOWN, Terrain, TerrainLayer, TerrainSector};
@@ -327,7 +328,12 @@ pub fn light_vertices(vertices: &mut [Vertex], lights: &[PointLight]) {
 }
 
 pub fn build(client: &mut Client, terrain: &Terrain, zone: u8, sun_affect: bool, intensity: Option<usize>, lights: &[PointLight], seam: &TerrainSeam<'_>) -> Vec<MeshDraw> {
-    let Some(grid) = seamed_grid(client, terrain, seam) else { return Vec::new() };
+    slices::finish(build_in_slices(client, terrain, zone, sun_affect, intensity, lights, seam))
+}
+
+pub async fn build_in_slices(client: &mut Client, terrain: &Terrain, zone: u8, sun_affect: bool, intensity: Option<usize>, lights: &[PointLight], seam: &TerrainSeam<'_>) -> Vec<MeshDraw> {
+    let Some(grid) = client.read_later(|client| seamed_grid(client, terrain, seam)).await else { return Vec::new() };
+    slices::breathe().await;
     if grid.width < 3 || grid.height < 3 {
         return Vec::new();
     }
@@ -341,30 +347,36 @@ pub fn build(client: &mut Client, terrain: &Terrain, zone: u8, sun_affect: bool,
         seam.corner.map(|t| t.native.vertex_colors.as_slice()),
     );
     let visible = seamless_visibility(&terrain.visible_quads, hx, hy);
-    let materials: Vec<Material> = terrain.layers.iter().map(|layer| resolve_material(client, &layer.material)).collect();
+    let materials: Vec<Material> = client.read_later(|client| terrain.layers.iter().map(|layer| resolve_material(client, &layer.material)).collect()).await;
     let layers: Vec<(&TerrainLayer, &Material)> = terrain.layers.iter().zip(&materials).collect();
     let mut alpha_maps: HashMap<String, Option<AlphaMap>> = HashMap::new();
     let mut draws = Vec::new();
     for sector in &terrain.sectors {
+        slices::breathe().await;
         let quads = runtime_quads(sector).map(|quads| quads as usize);
         let columns = quads[0] + 1;
         let rows = quads[1] + 1;
         if sector.offset[0] as usize + quads[0] >= grid.width || sector.offset[1] as usize + quads[1] >= grid.height {
             continue;
         }
-        let mut scanned: HashMap<(usize, u16), bool> = HashMap::new();
-        let is_all = |k: usize, value: u16| -> bool {
-            let cached = sector.layer_all.get(k).copied().unwrap_or(LAYER_ALL_UNKNOWN);
-            if cached != LAYER_ALL_UNKNOWN {
-                return cached == value;
-            }
-            *scanned.entry((k, value)).or_insert_with(|| {
-                let Some(path) = terrain.layers[k].alpha_map.as_deref() else { return false };
-                let map = alpha_maps.entry(path.to_lowercase()).or_insert_with(|| alpha_map(client, path));
-                map.as_ref().is_some_and(|map| sector_all(map, sector, hx, value as u8))
-            })
-        };
-        let passes = sector_passes(&layers, is_all);
+        let passes = client.read_later(|client| {
+            let mut scanned: HashMap<(usize, u16), bool> = HashMap::new();
+            let is_all = |k: usize, value: u16| -> bool {
+                let cached = sector.layer_all.get(k).copied().unwrap_or(LAYER_ALL_UNKNOWN);
+                if cached != LAYER_ALL_UNKNOWN {
+                    return cached == value;
+                }
+                *scanned.entry((k, value)).or_insert_with(|| {
+                    let Some(path) = terrain.layers[k].alpha_map.as_deref() else { return false };
+                    let map = alpha_maps.entry(path.to_lowercase()).or_insert_with(|| alpha_map(client, path));
+                    map.as_ref().is_some_and(|map| sector_all(map, sector, hx, value as u8))
+                })
+            };
+            let passes = sector_passes(&layers, is_all);
+            // What it found missing before its files came must not stay.
+            if deferred_io::blocked() { alpha_maps.retain(|_, map| map.is_some()); }
+            passes
+        }).await;
         let corner = |x: usize, y: usize| grid.position(sector.offset[0] as usize + x, sector.offset[1] as usize + y);
         let location = sector_location(corner(0, 0), corner(quads[0], 0), corner(0, quads[1]));
         for (pass_index, &layer_index) in passes.iter().enumerate() {

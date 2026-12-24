@@ -1,15 +1,15 @@
-//! Brings the player into a map. With a map that the preparation worker made this happens in slices, so that the loading
-//! screen keeps moving; without one it has to be built here, all at once.
+//! Brings the player into a map. It happens in slices, so that the loading screen keeps moving. A map that the
+//! preparation worker didn't make is built here first.
 
 use crate::preparation::Movement;
-use crate::runtime::{Map, Page, Runtime, options::Video};
-use crate::scene_install::{Draws, install_tile};
+use crate::runtime::{Map, Page, Runtime, options::Video, radar_meshes};
+use crate::scene_install::{self, Draws, install_tile};
 use crate::stage::{Stage, Staged};
 use crate::table_cache::SessionTables;
 use killer_assets::client::{Client, DatTables};
 use killer_assets::options::ClientOptions;
 use killer_assets::scene::actor_lighting::LightMap;
-use killer_assets::scene::{Neighbours, Scene, build_scene_with, emitters, sky};
+use killer_assets::scene::{Neighbours, emitters, sky};
 use killer_assets::textures::{BankSource, TextureBank};
 use killer_assets::weather::Weather;
 use killer_platform::{lost_reads, slices};
@@ -41,23 +41,6 @@ pub struct Order {
 
 pub fn load(order: Order) -> Staged<Result<World, String>> {
     Staged::new(async move |stage| run(stage, order).await)
-}
-
-/// Builds the scene of a map nobody has prepared. The renderer has to wait for it.
-async fn build(stage: &Stage, mut client: Client, tile: String, level: Arc<ue2_level::Level>, options: ClientOptions) -> (Client, Scene, Movement) {
-    let mut scene = build_scene_with(&mut client, &level, &options, Neighbours::default());
-    drop(level);
-    let (client, scene) = stage.with(move |renderer| {
-        let mut bank = TextureBank::new();
-        renderer.add_tile(&tile, &scene, &mut BankSource { bank: &mut bank, catalog: client.catalog() });
-        scene.lightmaps = Vec::new();
-        client.catalog().release_files();
-        (client, scene)
-    }).await;
-    let ground = crate::ground::GroundGrid::build(&scene);
-    let (lights, zones) = (scene.lights.clone(), scene.zones.clone());
-    let trace = crate::trace::TraceMesh::from_owned_scene(scene);
-    (client, Scene { lights, zones, ..Default::default() }, Movement { ground, collision: None, trace })
 }
 
 async fn run(stage: Stage, order: Order) -> Result<World, String> {
@@ -104,7 +87,8 @@ async fn run(stage: Stage, order: Order) -> Result<World, String> {
         mark("movement");
     } else {
         mark("scene");
-        (client, scene, movement) = build(&stage, client, main, level.clone(), options.clone()).await;
+        let built = scene_install::build_tile(&stage, client, (&tile_name, &main), &level, &options, Neighbours::default()).await?;
+        (client, scene, movement) = (built.client, built.scene, built.movement);
         mark("upload");
     }
     if movement.collision.is_none() { movement.collision = crate::preparation::read_collision_of(&mut client, &tile_name, &level); }
@@ -120,6 +104,13 @@ async fn run(stage: Stage, order: Order) -> Result<World, String> {
     let lights = LightMap::new_in_slices(&level, &scene.lights).await;
     let tables = lost_reads::spared_in_slices(tables.load_in_slices(&mut client)).await.map_err(|e| e.to_string())?;
     mark("tables");
+    if !stage.with(|renderer| renderer.radar_meshes_loaded()).await {
+        let (meshes, mut bank) = lost_reads::spared_in_slices(client.read_later(radar_meshes)).await;
+        client = stage.with(move |renderer| {
+            renderer.set_radar_meshes(&meshes, &mut BankSource { bank: &mut bank, catalog: client.catalog() });
+            client
+        }).await;
+    }
     let map = Map { level, lights, zones: scene.zones.len(), ground: movement.ground, trace: movement.trace, collision: movement.collision };
     // The interface has a default for everything it may lack, and must not keep the player out.
     let runtime = lost_reads::spared_in_slices(Runtime::new(client, map, device, page, tables.clone())).await?;

@@ -1025,9 +1025,11 @@ impl GameUi {
     }
 
     pub async fn load_in_slices(client: &mut Client, size: (i32,i32), touch_layout: bool) -> Result<GameUi, Box<dyn std::error::Error + Send + Sync>> {
+        client.fetch_system_files(&[LOCALIZATION_INI, WINDOWS_INFO_INI, OPTION_INI, CHAT_FILTER_INI, TTFONTINFO_INI, "l2.ini"]).await;
         let localization = parse_ini(&client.read_system_text(LOCALIZATION_INI)?);
         let fonts = FontSet::from_localization(&localization)
             .ok_or_else(|| AssetError::NotFound(format!("{LOCALIZATION_INI}: language fonts")))?;
+        client.fetch_system_files(&[&fonts.small.1, &fonts.large.1]).await;
         let (small, large, gfx_atlases) = if client.chronicle() == l2_dat::Chronicle::HighFive {
             load_gfx_fonts(client, &localization)?
         } else {
@@ -1059,6 +1061,7 @@ impl GameUi {
         slices::breathe().await;
         let font_table = killer_ui::true_font::TrueFontTable::from_ini(&optional_ini(client, TTFONTINFO_INI));
         ui.zone_title_font = TrueTypeFont::zone_title(&optional_ini(client, TTFONTINFO_INI));
+        client.fetch_system_files(&font_table.files()).await;
         ui.true_fonts = killer_ui::true_font::TrueFonts::load(font_table, |name| client.read_system_file(name).ok());
         slices::breathe().await;
         ui.keys.broadcast.true_fonts = ui.true_fonts.clone();
@@ -1071,7 +1074,9 @@ impl GameUi {
         let runtime = crate::ui_options::GameOptionRuntime::new(option_ini, localization, &system, false, None);
         ui.shortcut.joypad_visible = runtime.state.can_use_joystick != 0 && runtime.state.using_joystick != 0;
         ui.option_game_runtime = Some(runtime);
-        for path in [killer_ui::option::HEADER, killer_ui::option::BACK, killer_ui::option::AUDIO_BACK, killer_ui::option::GAME_BACK] {
+        let pictures = [killer_ui::option::HEADER, killer_ui::option::BACK, killer_ui::option::AUDIO_BACK, killer_ui::option::GAME_BACK];
+        client.fetch(|client| for path in pictures { let _ = client.catalog().try_texture_raw(path); }).await;
+        for path in pictures {
             slices::breathe().await;
             ui.texture_bank.texture(client.catalog(), path);
         }

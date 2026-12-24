@@ -317,6 +317,12 @@ pub struct WalkState {
 }
 
 impl WalkState {
+    /// Takes the plants of a level that somebody has read already.
+    #[cfg(target_arch = "wasm32")]
+    pub fn know_grass(&mut self, level: &Arc<ue2_level::Level>, options: &killer_assets::options::ClientOptions, field: killer_assets::scene::deco::GrassField) {
+        self.grass = Some((Arc::downgrade(level), options.render_deco, field));
+    }
+
     pub fn forget(&mut self, object_id: i32) {
         self.falling.remove(&object_id);
         self.grounded.remove(&object_id);

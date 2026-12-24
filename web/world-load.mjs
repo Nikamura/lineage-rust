@@ -8,10 +8,9 @@ const picture=()=>new Promise(resolve=>{
 });
 
 // Brings the player into the world and returns what the engine says about it, or nothing if `current` turned false meanwhile.
-// Only a prepared map can be loaded in steps.
+// A map that nobody has prepared is built first, also a little for each picture.
 export async function enterWorld(client,prepared,current,next=picture) {
-    if (!prepared) return client.finish_world();
-    client.begin_world(prepared.scene,prepared.trace);
+    client.begin_world(prepared?.scene,prepared?.trace);
     let step=STEP;
     for (;;) {
         const entered=client.step_world(step);

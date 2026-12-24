@@ -249,7 +249,7 @@ impl NeighbourSet {
     }
 }
 
-fn neighbours_of(levels: &[Option<Arc<Level>>; 3]) -> Neighbours<'_> {
+pub fn neighbours_of(levels: &[Option<Arc<Level>>; 3]) -> Neighbours<'_> {
     Neighbours { right: levels[0].as_deref(), top: levels[1].as_deref(), corner: levels[2].as_deref() }
 }
 

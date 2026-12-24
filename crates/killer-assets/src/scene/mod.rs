@@ -20,7 +20,9 @@ use crate::client::Client;
 use crate::options::{ClientOptions, fog_index, range_units};
 use crate::textures::TextureFormatKind;
 use bytemuck::{Pod, Zeroable};
+use killer_platform::slices;
 use l2_catalog::{AlphaOp, BlendFactor, ColorOp, CoordSource, FogMode, Material, Stage, StageSource, TextureRef};
+use std::sync::Arc;
 use ue2_level::{Level, Terrain, ZoneProperties};
 
 #[repr(C)]
@@ -347,15 +349,20 @@ pub fn build_scene(client: &mut Client, level: &Level) -> Scene {
 }
 
 pub fn build_scene_with(client: &mut Client, level: &Level, options: &ClientOptions, neighbours: Neighbours<'_>) -> Scene {
+    slices::finish(build_scene_in_slices(client, level, options, neighbours))
+}
+
+pub async fn build_scene_in_slices(client: &mut Client, level: &Level, options: &ClientOptions, neighbours: Neighbours<'_>) -> Scene {
+    let light_map = Arc::new(actor_lighting::LightMap::new_in_slices(level, &lights::point_lights(&level.lights)).await);
     let mut scene = Scene {
         projectors: Vec::new(),
-        moving: movers::build(client, level, &options.clipping),
-        emitters: emitters::build(client, level, options),
+        moving: movers::build_in_slices(client, level, &options.clipping, light_map.clone()).await,
+        emitters: emitters::build_in_slices(client, level, options).await,
         draws: Vec::new(),
         lightmaps: bsp::lightmap_groups(&level.bsp_render),
         zones: zone_lighting(level),
         lights: lights::point_lights(&level.lights),
-        coronas: if options.coronas { lights::coronas(client, &level.lights) } else { Vec::new() },
+        coronas: if options.coronas { client.read_later(|client| lights::coronas(client, &level.lights)).await } else { Vec::new() },
         bounds_min: [f32::MAX; 3],
         bounds_max: [f32::MIN; 3],
         terrain_range: range_units(options.clipping.terrain),
@@ -369,10 +376,12 @@ pub fn build_scene_with(client: &mut Client, level: &Level, options: &ClientOpti
             scene.lightmaps.push(terrain::intensity_group(terrain, terrain.native.heightmap_x.max(1) as usize, terrain.native.heightmap_y.max(1) as usize));
         }
     }
-    for draw in terrain_draws(client, level, &scene.zones, neighbours) {
+    slices::breathe().await;
+    for draw in terrain_draws_in_slices(client, level, &scene.zones, neighbours).await {
         scene.push(draw);
     }
-    let (draws, mut projectors) = projectors::build_with_states(client, level, neighbours);
+    slices::breathe().await;
+    let (draws, mut projectors) = client.read_later(|client| projectors::build_with_states(client, level, neighbours)).await;
     for projector in &mut projectors {
         for index in &mut projector.draws { *index += scene.draws.len(); }
     }
@@ -380,18 +389,26 @@ pub fn build_scene_with(client: &mut Client, level: &Level, options: &ClientOpti
     for draw in draws {
         scene.push(draw);
     }
-    for draw in decoration_draws(client, level, &scene.zones, options) {
+    slices::breathe().await;
+    let plants = client.read_later(|client| deco::Decoration::read(client, level, &scene.zones, options)).await;
+    for draws in plants {
+        slices::breathe().await;
+        for draw in draws { scene.push(draw); }
+    }
+    for draw in bsp::build_in_slices(client, &level.bsp_tree, &level.bsp_render, &scene.zones).await {
         scene.push(draw);
     }
-    for draw in bsp::build(client, &level.bsp_tree, &level.bsp_render, &scene.zones) {
+    for draw in props::build_in_slices(client, level, &options.clipping, light_map).await {
         scene.push(draw);
     }
-    for draw in props::build(client, level, &options.clipping) {
-        scene.push(draw);
-    }
-    for draw in projectors::build_static_mesh_with_states(client, level, scene.draws.len(), &mut scene.projectors) {
-        scene.push(draw);
-    }
+    slices::breathe().await;
+    let (draws, projectors) = client.read_later(|client| {
+        let mut states = scene.projectors.clone();
+        (projectors::build_static_mesh_with_states(client, level, scene.draws.len(), &mut states), states)
+    }).await;
+    scene.projectors = projectors;
+    for draw in draws { scene.push(draw); }
+    slices::breathe().await;
     if options.shared_sky {
         let zones = scene.zones.clone();
         scene.retain_draws(|draw| !zones.get(usize::from(draw.zone)).is_some_and(|zone| zone.is_sky));
@@ -434,11 +451,15 @@ pub fn decoration_points(client: &mut Client, level: &Level, options: &ClientOpt
 
 /// The terrain draws of a level, stitched to `neighbours`, with the same lightmap indices `build_scene_with` gives them.
 pub fn terrain_draws(client: &mut Client, level: &Level, zones: &[ZoneLighting], neighbours: Neighbours<'_>) -> Vec<MeshDraw> {
+    slices::finish(terrain_draws_in_slices(client, level, zones, neighbours))
+}
+
+pub async fn terrain_draws_in_slices(client: &mut Client, level: &Level, zones: &[ZoneLighting], neighbours: Neighbours<'_>) -> Vec<MeshDraw> {
     let terrain_lights = lights::terrain_lights(&level.lights);
     let mut draws = Vec::new();
     for (terrain, intensity) in terrain_intensity_groups(level) {
         let zone = terrain_zone(level, terrain);
-        draws.extend(terrain::build(client, terrain, zone, sun_affect(zones, zone), intensity, &terrain_lights, &neighbours.terrain_seam()));
+        draws.extend(terrain::build_in_slices(client, terrain, zone, sun_affect(zones, zone), intensity, &terrain_lights, &neighbours.terrain_seam()).await);
     }
     draws.retain(|draw| !draw.indices.is_empty());
     draws

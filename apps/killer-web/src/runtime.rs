@@ -164,6 +164,15 @@ pub struct Runtime {
     collision_ahead: killer_assets::collision::ahead::Ahead,
 }
 
+/// The meshes of the radar with their pictures.
+pub fn radar_meshes(client: &mut Client) -> (Vec<(killer_render::radar::RadarMesh,killer_assets::characters::CharacterMesh)>,TextureBank) {
+    let meshes=killer_render::radar::load_meshes(client);
+    let mut bank=TextureBank::new();
+    for path in meshes.iter().flat_map(|(_,mesh)|&mesh.sections).flat_map(|section|section.material.texture_paths()) {bank.texture(client.catalog(),path);}
+    if meshes.len()<killer_render::radar::RadarMesh::ALL.len() && !killer_platform::deferred_io::blocked() {log::warn!("radar: {} de {} malhas LineageDecos carregadas",meshes.len(),killer_render::radar::RadarMesh::ALL.len());}
+    (meshes,bank)
+}
+
 /// The map the player arrives on.
 pub struct Map {
     pub level: Arc<ue2_level::Level>,
@@ -191,6 +200,7 @@ impl Runtime {
         let Map {level,lights,zones,ground,trace,collision}=map;
         let Page {format,size,scale,spawn,crowd,layout}=page;
         let started = Instant::now();
+        client.fetch_system_files(&["user.ini","option.ini","l2.ini","alaudio.int"]).await;
         let user = killer_ui::ini::parse_ini(&client.read_system_text("user.ini").map_err(|e| e.to_string())?);
         let option = killer_ui::ini::parse_ini(&client.read_system_text("option.ini").map_err(|e| e.to_string())?);
         let system = killer_ui::ini::parse_ini(&client.read_system_text("l2.ini").map_err(|e| e.to_string())?);
@@ -230,6 +240,13 @@ impl Runtime {
             Some(collision)=>shared.collision.install(&level,collision),
             None=>if let Err(error)=shared.collision.tile(&mut client,&killer_assets::tiles::tile_name(anchor.x,anchor.y),&level) {log::warn!("colisão do tile: {error}");}
         }
+        slices::breathe().await;
+        // The player's first frame looks at these.
+        let mut walk_state=crate::walk_world::WalkState::default();
+        let field=client.read_later(|client|killer_assets::scene::decoration_points(client,&level,&options)).await;
+        walk_state.know_grass(&level,&options,field);
+        let view=killer_assets::collision::world::View {name:killer_assets::tiles::tile_name(anchor.x,anchor.y),level:level.clone(),poses:Default::default()};
+        killer_assets::collision::ahead::arrive(&mut client,&mut shared.collision,&[view],anchor).await;
         slices::breathe().await;
         // The first effect must not wait for the scripts, and this reads all it needs of them.
         if let Err(error)=client.trailer_class(crate::landmark::MARK_CLASS) {log::warn!("scripts dos efeitos: {error}");}
@@ -479,10 +496,10 @@ impl Runtime {
         if self.neighbours.reaches(tile) {self.neighbours.postpone(crate::tiles::Job::Load(tile));}
     }
 
-    /// Whether the player's map is better left for later. The worker for the tiles brings it without stopping the picture.
+    /// Whether the player's map is better left for later. The work on the tiles brings it without stopping the picture.
     fn waits_for(&mut self,tile: killer_assets::tiles::TileId) -> bool {
         let now=Instant::now();
-        if self.tile_work.enabled && !self.picture_gone && self.neighbours.expects(tile,now) {
+        if !self.picture_gone && self.neighbours.expects(tile,now) {
             if self.held.as_ref().is_none_or(|held|held.tile!=tile) {self.hold(tile);}
             return true;
         }
@@ -1244,9 +1261,7 @@ impl Runtime {
         renderer.set_ui_size(Some((self.ui.desktop.size.0 as u32,self.ui.desktop.size.1 as u32)));
         renderer.set_ui(&list,&mut BankSource {bank:&mut self.bank,catalog:self.client.catalog()});
         if !renderer.radar_meshes_loaded() {
-            let meshes=killer_render::radar::load_meshes(&mut self.client);
-            if meshes.len()<killer_render::radar::RadarMesh::ALL.len() {log::warn!("radar: {} de {} malhas LineageDecos carregadas",meshes.len(),killer_render::radar::RadarMesh::ALL.len());}
-            let mut bank=TextureBank::new();
+            let (meshes,mut bank)=radar_meshes(&mut self.client);
             renderer.set_radar_meshes(&meshes,&mut BankSource {bank:&mut bank,catalog:self.client.catalog()});
         }
         let steps=if self.ui.radar_visible(&self.world) && !self.ui.keys.hidden {killer_render::radar::radar_steps(&views.radar,|mesh|renderer.radar_mesh_ready(mesh),&mut self.radar_toggle)} else {Vec::new()};
@@ -1265,8 +1280,7 @@ impl Runtime {
         let Some(position)=self.world.me.as_ref().map(|me|me.position) else {return;};
         if self.picture_gone {return;}
         for name in self.neighbours.follow(position) {renderer.remove_tile(&name);}
-        if self.tile_work.enabled {self.advance_tile_work(position,renderer);}
-        else if let Some(job)=self.neighbours.jobs.pop_front() {self.build_tile(job,position,renderer);}
+        self.advance_tile_work(position,renderer);
         let drawn=self.neighbours.drawn(position,self.options.clipping.actor);
         for name in self.neighbours.tiles.keys().chain(std::iter::once(&self.tile)) {
             renderer.set_tile_visible(if name==&self.tile {""}else{name},drawn.contains(name));
@@ -1281,7 +1295,7 @@ impl Runtime {
         self.map_failure=Some(format!("This map can't be loaded: {reason}"));
     }
 
-    /// Builds a tile at once, for a page without a worker for it.
+    /// Builds a tile at once, when bringing it a little at a time has failed.
     fn build_tile(&mut self,job: crate::tiles::Job,position: Vec3,renderer: &mut Renderer) {
         use crate::tiles::Job;
         let root=std::path::Path::new("/client");
@@ -1320,7 +1334,7 @@ impl Runtime {
     fn advance_tile_work(&mut self,position: Vec3,renderer: &mut Renderer) {
         use crate::tile_work::Done;
         if self.neighbours.running.is_none() && let Some(job)=self.neighbours.jobs.pop_front() {
-            self.tile_work.start(&job,&self.neighbours);
+            self.tile_work.start(&job,&self.neighbours,&self.options);
             self.neighbours.running=Some(job);
         }
         match self.tile_work.advance(renderer) {
@@ -1352,7 +1366,7 @@ impl Runtime {
         // Its place was given to others meanwhile.
         if let crate::tiles::Job::Reseam(name)=&job && crate::tile_work::level_of(&self.neighbours,name).is_none() {return;}
         if reason==lost_reads::REFUSED {self.postpone(job,renderer);return;}
-        log::warn!("the worker for map tiles: {reason}");
+        log::warn!("the work on map tiles: {reason}");
         self.build_tile(job,position,renderer);
     }
 

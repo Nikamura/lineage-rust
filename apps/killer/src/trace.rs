@@ -1,4 +1,7 @@
 use glam::Vec3;
+#[cfg(any(test, target_arch = "wasm32"))]
+use killer_platform::blocks::Blocks;
+use killer_platform::slices;
 use std::borrow::Borrow;
 use killer_assets::scene::{DrawKind, Pass, Scene};
 
@@ -29,45 +32,40 @@ pub struct TraceMesh {
 #[cfg(any(test, target_arch = "wasm32"))]
 pub struct TraceBuilder {
     sky: [bool; 256],
-    draws: Vec<TraceDraw>,
+    positions: Blocks<[f32; 3]>,
+    indices: Blocks<u32>,
+    terrain: Blocks<bool>,
 }
 
-#[cfg(any(test, target_arch = "wasm32"))]
-struct TraceDraw {
-    positions: Vec<[f32; 3]>,
-    indices: Vec<u32>,
-    terrain: bool,
-}
-
+/// Takes the draws of a scene one after the other, so that whoever has them can let them go.
 #[cfg(any(test, target_arch = "wasm32"))]
 impl TraceBuilder {
     pub fn new(scene: &Scene) -> Self {
-        Self { sky: std::array::from_fn(|zone| scene.zone(zone as u8).is_sky), draws: Vec::new() }
+        Self { sky: std::array::from_fn(|zone| scene.zone(zone as u8).is_sky), positions: Blocks::default(), indices: Blocks::default(), terrain: Blocks::default() }
     }
 
-    pub fn push(&mut self, draw: killer_assets::scene::MeshDraw) {
-        if matches!(draw.pass, Pass::Translucent | Pass::Projector) || self.sky[draw.zone as usize] { return; }
-        let mut positions = Vec::with_capacity(draw.world_vertex_count());
-        positions.extend(draw.world_vertices().map(|vertex| vertex.position));
-        let indices = if draw.instances.is_empty() { draw.indices } else {
-            let mut indices = Vec::with_capacity(draw.world_index_count());
-            indices.extend(draw.world_indices());
-            indices
-        };
-        self.draws.push(TraceDraw { positions, indices, terrain: draw.kind == DrawKind::Terrain });
+    /// Whether somebody could bump into it.
+    fn solid(&self, draw: &killer_assets::scene::MeshDraw) -> bool {
+        !matches!(draw.pass, Pass::Translucent | Pass::Projector) && !self.sky[draw.zone as usize]
+    }
+
+    pub fn push(&mut self, draw: &killer_assets::scene::MeshDraw) {
+        if !self.solid(draw) { return; }
+        let base = self.positions.len() as u32;
+        self.positions.extend(draw.world_vertices().map(|vertex| vertex.position));
+        self.indices.extend(draw.world_indices().map(|index| base + index));
+        self.terrain.extend(std::iter::repeat_n(draw.kind == DrawKind::Terrain, draw.world_index_count() / 3));
     }
 
     pub fn build(self) -> TraceMesh {
-        let vertex_count = self.draws.iter().map(|draw| draw.positions.len()).sum();
-        let index_count = self.draws.iter().map(|draw| draw.indices.len()).sum();
-        let mut mesh = TraceMesh { positions: Vec::with_capacity(vertex_count), indices: Vec::with_capacity(index_count), terrain: Vec::with_capacity(index_count / 3), nodes: Vec::new() };
-        for TraceDraw { positions, indices, terrain } in self.draws {
-            let base = mesh.positions.len() as u32;
-            mesh.positions.extend(positions);
-            mesh.indices.extend(indices.iter().map(|index| base + index));
-            mesh.terrain.extend(std::iter::repeat_n(terrain, indices.len() / 3));
-        }
-        mesh.build();
+        slices::finish(self.build_in_slices())
+    }
+
+    pub async fn build_in_slices(self) -> TraceMesh {
+        let positions = self.positions.into_vec();
+        slices::breathe().await;
+        let mut mesh = TraceMesh { positions, indices: self.indices.into_vec(), terrain: self.terrain.into_vec(), nodes: Vec::new() };
+        mesh.build_in_slices().await;
         mesh
     }
 }
@@ -156,15 +154,28 @@ impl TraceMesh {
     }
 
     fn build(&mut self) {
+        slices::finish(self.build_in_slices());
+    }
+
+    async fn build_in_slices(&mut self) {
+        /// How many of the small parts are done between two looks at the time.
+        const STEP: usize = 4096;
         let count = self.triangles();
         if count == 0 {
             return;
         }
         self.nodes = Vec::with_capacity(node_count(count));
-        let centroids: Vec<Vec3> = (0..count as u32).map(|t| self.triangle(t).iter().sum::<Vec3>() / 3.0).collect();
+        let mut centroids: Vec<Vec3> = Vec::with_capacity(count);
+        for start in (0..count).step_by(STEP) {
+            slices::breathe().await;
+            centroids.extend((start..count.min(start + STEP)).map(|t| self.triangle(t as u32).iter().sum::<Vec3>() / 3.0));
+        }
         let mut order: Vec<u32> = (0..count as u32).collect();
         let mut pending = vec![(0usize, count, usize::MAX)];
+        let mut done = 0;
         while let Some((start, end, parent)) = pending.pop() {
+            done += end - start;
+            if done >= STEP { done = 0; slices::breathe().await; }
             let index = self.nodes.len() as u32;
             if parent != usize::MAX {
                 self.nodes[parent].right = index;
@@ -195,6 +206,7 @@ impl TraceMesh {
         }
         drop(centroids);
         for start in 0..count {
+            if start % STEP == 0 { slices::breathe().await; }
             if order[start] as usize == start { continue; }
             let first = [self.indices[start * 3], self.indices[start * 3 + 1], self.indices[start * 3 + 2]];
             let terrain = self.terrain[start];
@@ -362,7 +374,7 @@ mod tests {
         let scene = Scene { draws: vec![draw.clone()], ..Default::default() };
         let actual = TraceMesh::from_scene(&scene);
         let mut builder = TraceBuilder::new(&scene);
-        builder.push(draw.clone());
+        builder.push(&draw);
         let consumed = builder.build();
         let vertices = draw.world_vertices().collect();
         let indices = draw.world_indices().collect();
@@ -460,7 +472,7 @@ mod tests {
         let scene = Scene { draws, zones: vec![ZoneLighting::default(), ZoneLighting { is_sky: true, ..Default::default() }], ..Default::default() };
         let expected = TraceMesh::from_scene(&scene);
         let mut builder = TraceBuilder::new(&scene);
-        killer_assets::cache::encode_consuming(std::io::sink(), &killer_assets::cache::SourceStamp { size: 0, hash: 0 }, scene, &[], &[], |draw| builder.push(draw)).unwrap();
+        killer_assets::cache::encode_consuming(std::io::sink(), &killer_assets::cache::SourceStamp { size: 0, hash: 0 }, scene, &[], &[], |draw| builder.push(&draw)).unwrap();
         let actual = builder.build();
         assert_eq!(actual.positions, expected.positions);
         assert_eq!(actual.indices, expected.indices);
