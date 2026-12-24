@@ -7723,6 +7723,15 @@ mod tests {
         keys.mouse_up(Some((SYSMENU_WINDOW, 20, 260)), &mut desktop, &mut bar, &world);
         assert!(keys.take_commands().is_empty());
         assert_eq!(keys.dialogs, vec![Dialog::SystemMenu { restart: false }]);
+        // The words "Restart" and "Exit Game" do the same as their icons, also from one to the other.
+        keys.dialogs.clear();
+        assert!(keys.mouse_down(SYSMENU_WINDOW, 60, 230, &mut desktop));
+        keys.mouse_up(Some((SYSMENU_WINDOW, 20, 222)), &mut desktop, &mut bar, &world);
+        assert_eq!(keys.dialogs, vec![Dialog::SystemMenu { restart: true }]);
+        keys.dialogs.clear();
+        assert!(keys.mouse_down(SYSMENU_WINDOW, 60, 270, &mut desktop));
+        keys.mouse_up(Some((SYSMENU_WINDOW, 60, 270)), &mut desktop, &mut bar, &world);
+        assert_eq!(keys.dialogs, vec![Dialog::SystemMenu { restart: false }]);
         keys.system_menu_restart(&mut desktop);
         assert!(!desktop.window(SYSMENU_WINDOW).unwrap().visible);
         alt(&mut keys, &mut desktop, &mut bar, &world, 0x4b);
