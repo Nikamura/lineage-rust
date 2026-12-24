@@ -74,8 +74,10 @@ pub struct PartyView {
     pub members: Vec<PartyMemberView>,
     pub show_buffs: bool,
     pub loot_rule: i32,
-    /// Several columns, on a phone. They leave no room for the members' buffs.
+    /// The columns on a phone.
     pub columns: Option<Columns>,
+    /// Something else stands where the members' buffs would be.
+    pub no_buffs: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -108,7 +110,7 @@ impl PartyView {
         if self.members.is_empty() {
             return None;
         }
-        if self.columns.is_none() && BUFF_BUTTON_RECT.contains(x, y) {
+        if !self.no_buffs && BUFF_BUTTON_RECT.contains(x, y) {
             return Some(PartyHit::BuffButton);
         }
         if grip(self.height()).contains(x, y) {
@@ -189,8 +191,8 @@ pub fn paint_party(list: &mut DrawList, x: i32, y: i32, width: i32, view: &Party
     }
     let (w, h) = view.size(width);
     FrameCtrl::new(FrameMode::VerticalGrip).paint(list, x, y, w, h, font, alpha);
-    let show_buffs = view.show_buffs && view.columns.is_none();
-    if view.columns.is_none() {
+    let show_buffs = view.show_buffs && !view.no_buffs;
+    if !view.no_buffs {
         let button = if show_buffs { BUFF_BUTTON_DOWN } else { BUFF_BUTTON };
         let Rect { x: bx, y: by, w: bw, h: bh } = BUFF_BUTTON_RECT;
         list.draw_texture(x + bx, y + by, bw, bh, 0, 0, bw, bh, button, 1.0);
@@ -338,6 +340,7 @@ mod tests {
             show_buffs: false,
             loot_rule: 0,
             columns: None,
+            no_buffs: false,
         }
     }
 
@@ -483,6 +486,7 @@ mod tests {
         view.members[0].class_id = 88;
         view.show_buffs = true;
         view.columns = Some(Columns::fit(8, (400, 150)));
+        view.no_buffs = true;
         assert_eq!((view.size(PARTY_WIDTH), view.height()), ((312, 138), 138));
         let quads = painted(&view);
         let bars: Vec<_> = with_texture(&quads, HP_BAR_BACK).iter().map(|quad| view.hit(quad.x as i32 + 20, quad.y as i32, PARTY_WIDTH)).collect();

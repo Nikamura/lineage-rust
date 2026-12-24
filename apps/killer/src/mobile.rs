@@ -277,86 +277,99 @@ impl Layout {
     }
 
     /// The own pet, the party and the opponents of a duel. They stand in one column under the status and the buffs while there
-    /// is room above the stick. What doesn't fit goes into several columns, in landscape on both sides of the own character: the
-    /// party left, the opponents right. The Target button finds none of them, so each one needs a place to tap.
+    /// is room above the stick and beside the own character. What doesn't fit goes into columns on both sides of the own
+    /// character: the party left, the opponents right. The Target button finds none of them, so each one needs a place to tap.
     fn arrange_bars(self, ui: &mut GameUi, units: f32, (x, y): (i32, i32)) {
         use killer_ui::duel::{self, Columns};
-        use killer_ui::party::{CELL_STEP, CELL_X, PARTY_WIDTH};
+        use killer_ui::party::{BUFF_ICON, BUFFS_PER_ROW, CELL_STEP, PARTY_WIDTH};
+        use killer_ui::pet_status::PET_STATUS_SIZE;
+        // Narrower columns are hard to hit with a finger.
+        const NARROWEST: i32 = 40;
         let shown = |id| ui.desktop.window(id).filter(|w| w.visible).map_or(0, |w| w.rect.h);
         let count = if shown(Id::PARTY_STATUS) > 0 { ui.party_cache.members.len().min(killer_ui::party::MAX_MEMBERS) } else { 0 };
         let opponents = ui.keys.duel.view.opponents.len().min(duel::MAX_ROWS);
+        let pet = shown(Id::PET_STATUS).max(shown(Id::SUMMONED_STATUS));
         let px = |points: f32| (points * units) as i32;
-        let under_target = px(self.target().bottom()) + 5;
+        let (target, middle) = (self.target(), self.safe.center());
+        let under_target = px(target.bottom()) + 2;
         let stick = px(self.stick().y - STICK_REACH);
+        let (left, right) = (px(middle.x - 24.), px(middle.x + 24.));
 
-        let pet_at = (x, y + shown(Id::STATUS) + shown(Id::ABNORMAL_STATUS) + 9);
-        let mut top = pet_at.1 + shown(Id::PET_STATUS).max(shown(Id::SUMMONED_STATUS));
+        let stacked = y + shown(Id::STATUS) + shown(Id::ABNORMAL_STATUS) + 9;
+        let clear = stacked.max(under_target);
+        let pet_at = (x, if self.portrait() && stacked + pet > px(target.top()) { clear } else { stacked });
+        let mut top = pet_at.1 + pet;
         if self.portrait() {
-            top = top.max(under_target);
+            top = top.max(clear);
         }
+        // In portrait one column of the full width reaches the own character.
+        let end = if self.portrait() { stick.min(px(middle.y - 60.)) } else { stick };
         let single = |n: usize| n as i32 * CELL_STEP;
-        let below = top.max(under_target);
-        let (mut party_at, mut party) = ((x, top), None);
+        // The columns of a room, and where they start. Of several rooms the one with the widest columns is taken.
+        let fit = |n: usize, rooms: &[(i32, i32, i32, i32)]| {
+            let fits = rooms.iter().filter(|(_, top, _, bottom)| bottom - top >= CELL_STEP);
+            let fits = fits.map(|&(left, top, right, bottom)| ((left, top, right), Columns::fit(n, (right - left, bottom - top))));
+            fits.rev().max_by_key(|(_, columns)| columns.width).unwrap_or(((x, top, x + PARTY_WIDTH), Columns::default()))
+        };
+
         let (mut duel_at, mut duel) = ((x, top + single(count)), Columns::default());
-        if top + single(count + opponents) > stick {
-            // The columns of a room, and where they start. Of several rooms the one with the widest columns is taken.
-            let fit = |n: usize, rooms: &[(i32, i32, i32, i32)]| {
-                let fits = rooms.iter().filter(|(_, top, _, bottom)| bottom - top >= CELL_STEP);
-                let fits = fits.map(|&(left, top, right, bottom)| ((left, top, right), Columns::fit(n, (right - left, bottom - top))));
-                fits.rev().max_by_key(|(_, columns)| columns.width).unwrap_or(((x, top, x + PARTY_WIDTH), Columns::default()))
-            };
-            let (party_room, duel_room);
-            if self.portrait() {
-                let right = px(self.safe.right() - GAP);
-                let rows = ((stick - top) / CELL_STEP).max(1) as usize;
-                let (own, all) = (count.div_ceil(rows) as i32, (count.div_ceil(rows) + opponents.div_ceil(rows)) as i32);
-                let split = if opponents == 0 { right } else { x + CELL_X + (right - x - 2 * CELL_X - 4) * own / all };
-                party_room = vec![(x, top, split, stick)];
-                duel_room = vec![(if count > 0 { split + 4 } else { x }, top, right, stick)];
+        let edge = if self.portrait() { px(self.safe.right() - GAP) } else { px(self.dock().left() - GAP) };
+        let slots = px(self.shortcuts().top() - GAP);
+        if opponents > 0 && top + single(count + opponents) > end {
+            let radar = ui.desktop.window(Id::RADAR).filter(|w| w.visible).map_or((0, 0), |w| (w.rect.w, w.rect.h));
+            let buttons = Button::ALL.map(|b| self.action(b));
+            let over = buttons.iter().map(|(at, radius)| px(at.y - radius - GAP)).min().unwrap_or(slots);
+            let beside = buttons.iter().map(|(at, radius)| px(at.x - radius - GAP)).min().unwrap_or(edge);
+            let ((_, top, right), columns) = if self.portrait() {
+                fit(opponents, &[(right, clear, edge, stick)])
             } else {
-                // The own character stands in the middle.
-                let (left, right) = (px(self.safe.center().x - 24.), px(self.safe.center().x + 24.));
-                let slots = px(self.shortcuts().top() - GAP);
-                let radar = ui.desktop.window(Id::RADAR).filter(|w| w.visible).map_or((0, 0), |w| (w.rect.w, w.rect.h));
-                let edge = px(self.dock().left() - GAP);
-                let buttons = Button::ALL.map(|b| self.action(b));
-                let over = buttons.iter().map(|(at, radius)| px(at.y - radius - GAP)).min().unwrap_or(slots);
-                let beside = buttons.iter().map(|(at, radius)| px(at.x - radius - GAP)).min().unwrap_or(edge);
-                let mut beside_stick = px(self.stick().x + STICK_REACH) + 1;
-                if top > pet_at.1 {
-                    beside_stick = beside_stick.max(x + killer_ui::pet_status::PET_STATUS_SIZE.0 + 4);
-                }
-                party_room = vec![(x, below, left, stick), (beside_stick, pet_at.1.max(under_target), left, slots)];
-                duel_room = vec![
+                fit(opponents, &[
                     (right, under_target.max(y + radar.1 + 4), edge, over.min(slots)),
                     (right, under_target, beside.min(edge - radar.0 - 4), slots),
-                ];
-            }
-            if top + single(count) > stick {
-                let ((left, top, _), columns) = fit(count, &party_room);
-                (party_at, party) = ((left, top), Some(columns));
-            }
-            let ((left, top, right), columns) = fit(opponents, &duel_room);
-            duel = columns;
-            duel_at = (if self.portrait() { left } else { right - columns.size(opponents).0 }, top);
-            if self.portrait() && party.is_none() && count > 0 {
-                duel_at.0 = duel_at.0.max(x + PARTY_WIDTH + 4);
-            }
+                ])
+            };
+            (duel_at, duel) = ((right - columns.size(opponents).0, top), columns);
         }
-        ui.party_cache.columns = party;
+        let (mut party_at, mut party) = ((x, top), None);
+        if top + single(count) > end {
+            let beside_pet = if pet > 0 { x + PET_STATUS_SIZE.0 + 4 } else { 0 };
+            let mut rooms = vec![(x, top.max(under_target), left, stick)];
+            if !self.portrait() {
+                rooms.push(((px(self.stick().x + STICK_REACH) + 1).max(beside_pet), clear, left, slots));
+            } else if opponents == 0 && pet > 0 {
+                rooms.push((right.max(beside_pet), clear, edge, stick));
+            }
+            let mut found = fit(count, &rooms);
+            if self.portrait() && found.1.width < NARROWEST {
+                // No other way: over the own character, up to the opponents.
+                found = fit(count, &[(x, top, if opponents > 0 { duel_at.0 - 4 } else { edge }, stick)]);
+            }
+            let ((left, top, _), columns) = found;
+            (party_at, party) = ((left, top), Some(columns));
+        }
         ui.keys.duel.view.columns = duel;
+        ui.party_cache.columns = party;
         let party_size = party.map_or((PARTY_WIDTH, single(count)), |columns| columns.size(count));
+        let duel_size = ui.keys.duel.view.size();
+        // The buffs of the members and of the pet stand right of their rows, if nobody else is there.
+        let icons = BUFFS_PER_ROW as i32 * BUFF_ICON;
+        let free = |(x, y): (i32, i32), h: i32, (at, size): ((i32, i32), (i32, i32))| {
+            size.1 == 0 || x + icons <= at.0 || at.0 + size.0 <= x || y + h <= at.1 || at.1 + size.1 <= y
+        };
+        let duel_rect = (duel_at, if opponents > 0 { duel_size } else { (0, 0) });
+        ui.party_cache.no_buffs = party.is_some_and(|columns| columns.rows < count)
+            || !free((party_at.0 + party_size.0, party_at.1), party_size.1, duel_rect);
+        let pet_side = (pet_at.0 + PET_STATUS_SIZE.0, pet_at.1);
+        ui.pet_no_buffs = [(party_at, party_size), duel_rect].into_iter().any(|rect| !free(pet_side, pet, rect));
         for (id, at, size) in [
-            (Id::PET_STATUS, pet_at, None),
-            (Id::SUMMONED_STATUS, pet_at, None),
-            (Id::PARTY_STATUS, party_at, Some(party_size)),
-            (duel::WINDOW_ID, duel_at, Some(ui.keys.duel.view.size())),
+            (Id::PET_STATUS, pet_at, PET_STATUS_SIZE),
+            (Id::SUMMONED_STATUS, pet_at, PET_STATUS_SIZE),
+            (Id::PARTY_STATUS, party_at, party_size),
+            (duel::WINDOW_ID, duel_at, duel_size),
         ] {
             let Some(window) = ui.desktop.window_mut(id) else { continue };
             (window.rect.x, window.rect.y) = at;
-            if let Some(size) = size {
-                (window.rect.w, window.rect.h) = size;
-            }
+            (window.rect.w, window.rect.h) = size;
         }
     }
 
@@ -1563,50 +1576,72 @@ mod tests {
             Layout::browser((390, 844), 1., [0.; 4]),
             Layout::browser((360, 640), 1., [0.; 4]),
         ] {
+            let mut ui = fixture_ui((1024, 768));
             for (own, count) in (0..=8).flat_map(|own| [0, 1, 2, 4, 9].map(|count| (own, count))) {
-                for (buffs, pet) in [((0, 0), false), ((0, 0), true), ((252, 50), false), ((312, 34), true), ((312, 94), false), ((312, 94), true)] {
-                    let mut ui = fixture_ui((1024, 768));
-                    ui.party_cache.members = (1..=own).map(member).collect();
-                    ui.keys.duel.view.opponents = (101..=100 + count).map(member).collect();
-                    let (duel, all) = (killer_ui::duel::WINDOW_ID, killer_ui::party::PARTY_WIDTH);
-                    for (id, w, h) in [(Id::PARTY_STATUS, all, own * 46), (duel, all, count * 46), (Id::ABNORMAL_STATUS, buffs.0, buffs.1), (Id::PET_STATUS, 172, 46 * pet as i32)] {
-                        let window = ui.desktop.window_mut(id).unwrap();
-                        window.visible = h > 0;
-                        (window.rect.w, window.rect.h) = (w, h);
-                    }
-                    let scale = layout.scale(Some(&ui), None);
-                    layout.arrange(&mut ui, scale, false);
-                    let units = layout.density / scale;
-                    let case = format!("{:?} own {own} opponents {count} buffs {buffs:?} pet {pet}", layout.safe);
-                    let rects: Vec<_> = [Id::PARTY_STATUS, duel, Id::ABNORMAL_STATUS, Id::STATUS, Id::PET_STATUS, Id::RADAR]
-                        .iter()
-                        .filter_map(|id| ui.desktop.window(*id).filter(|w| w.visible).map(|w| (*id, w.rect)))
-                        .collect();
-                    let mut found = std::collections::BTreeMap::new();
-                    for &(id, rect) in rects.iter().filter(|(id, _)| [Id::PARTY_STATUS, duel].contains(id)) {
-                        for (px, py) in (0..rect.h).step_by(6).flat_map(|py| (0..rect.w).step_by(2).map(move |px| (px, py))) {
-                            let hit = if id == duel {
-                                ui.keys.duel.view.row_at(px, py).map(|member| member.object_id)
-                            } else {
-                                match ui.party_cache.hit(px, py, rect.w) {
-                                    Some(PartyHit::Member(index)) => Some(ui.party_cache.members[index].object_id),
-                                    _ => None,
-                                }
-                            };
-                            let Some(hit) = hit else { continue };
-                            let p = pos2((rect.x + px) as f32, (rect.y + py) as f32) / units;
-                            let free = layout.hit(p, false, false).is_none() && p.distance(layout.stick()) > STICK_REACH;
-                            let covered = rects.iter().find(|(other, r)| *other != id && r.contains(rect.x + px, rect.y + py));
-                            assert!(layout.safe.contains(p) && free && covered.is_none() && !layout.target().contains(p), "{case} {rect:?} {p} {covered:?}");
-                            let middle = (p.x - layout.safe.center().x).abs() < 20.;
-                            assert!(layout.portrait() || !middle, "{case} {rect:?} covers the own character");
-                            let across = found.entry(hit).or_insert((p.x, p.x));
-                            *across = (across.0.min(p.x), across.1.max(p.x));
+                for (buffs, pet) in [((0, 0), false), ((0, 0), true), ((252, 50), false), ((312, 64), true), ((312, 94), false), ((312, 94), true)] {
+                    for chat in [false, true] {
+                        ui.party_cache.members = (1..=own).map(member).collect();
+                        ui.keys.duel.view.opponents = (101..=100 + count).map(member).collect();
+                        let (duel, all) = (killer_ui::duel::WINDOW_ID, killer_ui::party::PARTY_WIDTH);
+                        for (id, w, h) in [(Id::PARTY_STATUS, all, own * 46), (duel, all, count * 46), (Id::ABNORMAL_STATUS, buffs.0, buffs.1), (Id::PET_STATUS, 172, 46 * pet as i32)] {
+                            let window = ui.desktop.window_mut(id).unwrap();
+                            window.visible = h > 0;
+                            (window.rect.w, window.rect.h) = (w, h);
                         }
+                        // Each picture takes its scale from the windows as the one before left them.
+                        let mut scale = 0.;
+                        for _ in 0..2 {
+                            scale = layout.scale(Some(&ui), None);
+                            layout.arrange(&mut ui, scale, chat);
+                        }
+                        let units = layout.density / scale;
+                        let case = format!("{:?} own {own} opponents {count} buffs {buffs:?} pet {pet} chat {chat}", layout.safe);
+                        let rects: Vec<_> = [Id::PARTY_STATUS, duel, Id::ABNORMAL_STATUS, Id::STATUS, Id::PET_STATUS, Id::RADAR]
+                            .iter()
+                            .filter_map(|id| ui.desktop.window(*id).filter(|w| w.visible).map(|w| (*id, w.rect)))
+                            .collect();
+                        let pet_rect = ui.desktop.window(Id::PET_STATUS).unwrap().rect;
+                        let corners = [(0, 0), (pet_rect.w, 0), (0, pet_rect.h), (pet_rect.w, pet_rect.h)];
+                        for (dx, dy) in corners.into_iter().filter(|_| pet) {
+                            let p = pos2((pet_rect.x + dx) as f32, (pet_rect.y + dy) as f32) / units;
+                            assert!(!layout.target().contains(p), "{case}: the pet {pet_rect:?} lies in the target card");
+                        }
+                        let icons = killer_ui::window::Rect::new(pet_rect.x + pet_rect.w, pet_rect.y, 160, pet_rect.h);
+                        let icons_shown = pet && !ui.pet_no_buffs;
+                        // The only place where the own character may be covered: the smallest phone with seven or eight members, opponents and a pet.
+                        let crowded = layout.safe.width() <= 360. && own >= 7 && count > 0 && pet;
+                        let mut over_middle = false;
+                        let mut found = std::collections::BTreeMap::new();
+                        for &(id, rect) in rects.iter().filter(|(id, _)| [Id::PARTY_STATUS, duel].contains(id)) {
+                            for (px, py) in (0..rect.h).step_by(6).flat_map(|py| (0..rect.w).step_by(2).map(move |px| (px, py))) {
+                                let hit = if id == duel {
+                                    ui.keys.duel.view.row_at(px, py).map(|member| member.object_id)
+                                } else {
+                                    match ui.party_cache.hit(px, py, rect.w) {
+                                        Some(PartyHit::Member(index)) => Some(ui.party_cache.members[index].object_id),
+                                        _ => None,
+                                    }
+                                };
+                                let Some(hit) = hit else { continue };
+                                let (at_x, at_y) = (rect.x + px, rect.y + py);
+                                let p = pos2(at_x as f32, at_y as f32) / units;
+                                let free = layout.hit(p, false, false).is_none() && p.distance(layout.stick()) > STICK_REACH;
+                                let covered = rects.iter().find(|(other, r)| *other != id && r.contains(at_x, at_y));
+                                assert!(layout.safe.contains(p) && free && covered.is_none() && !layout.target().contains(p), "{case} {rect:?} {p} {covered:?}");
+                                assert!(!icons_shown || !icons.contains(at_x, at_y), "{case} {rect:?} under the buffs of the pet");
+                                let from_middle = p - layout.safe.center();
+                                let middle = from_middle.x.abs() < 20. && (!layout.portrait() || from_middle.y.abs() < 55.);
+                                assert!(crowded || !middle, "{case} {rect:?} covers the own character");
+                                over_middle |= middle;
+                                let across = found.entry(hit).or_insert((p.x, p.x));
+                                *across = (across.0.min(p.x), across.1.max(p.x));
+                            }
+                        }
+                        assert!(chat || over_middle == crowded, "{case}: the exception is no longer needed");
+                        assert_eq!(found.len() as i32, own + count, "{case}");
+                        let narrowest = found.values().map(|(from, to)| to - from).fold(f32::MAX, f32::min);
+                        assert!(narrowest >= 28., "{case}: {narrowest} points are too narrow for a finger");
                     }
-                    assert_eq!(found.len() as i32, own + count, "{case}");
-                    let narrowest = found.values().map(|(from, to)| to - from).fold(f32::MAX, f32::min);
-                    assert!(narrowest >= 28., "{case}: {narrowest} points are too narrow for a finger");
                 }
             }
         }
