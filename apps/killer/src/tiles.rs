@@ -58,6 +58,9 @@ pub struct NeighbourSet {
     pub tiles: HashMap<String, NeighbourTile>,
     pub jobs: std::collections::VecDeque<Job>,
     pub running: Option<Job>,
+    /// When that began.
+    #[cfg(any(target_arch = "wasm32", test))]
+    began: Instant,
     /// Tiles whose load failed: `AdjustTerrain` drops any request that names one.
     pub failed: std::collections::HashSet<TileId>,
     /// Jobs whose files the server refused, and when to try again. A tile stays here until it is loaded.
@@ -76,10 +79,13 @@ const POSTPONED: Duration = Duration::from_secs(10);
 /// How long after that a tile may take before nobody counts on it any more.
 #[cfg(any(target_arch = "wasm32", test))]
 const EXPECTED: Duration = Duration::from_secs(90);
+/// How long somebody waits for the tile they are on while it is being built, before it is read at once after all.
+#[cfg(any(target_arch = "wasm32", test))]
+pub const COMING: Duration = Duration::from_secs(60);
 
 impl NeighbourSet {
     pub fn new(main: TileId, main_level: Arc<Level>) -> Self {
-        Self { window: TileWindow::new(main), main_level, tiles: HashMap::new(), jobs: std::collections::VecDeque::new(), running: None, failed: std::collections::HashSet::new(), postponed: Vec::new() }
+        Self { window: TileWindow::new(main), main_level, tiles: HashMap::new(), jobs: std::collections::VecDeque::new(), running: None, #[cfg(any(target_arch = "wasm32", test))] began: Instant::now(), failed: std::collections::HashSet::new(), postponed: Vec::new() }
     }
 
     pub fn is_loaded(&self, tile: TileId) -> bool {
@@ -159,7 +165,8 @@ impl NeighbourSet {
     /// Whether a tile that was postponed is still to be loaded beside the others.
     #[cfg(any(target_arch = "wasm32", test))]
     pub fn expects(&self, tile: TileId, now: Instant) -> bool {
-        self.postponed_until(tile).is_some_and(|again| self.running == Some(Job::Load(tile)) || now < again + EXPECTED)
+        let until = |again| if self.running == Some(Job::Load(tile)) { self.began + COMING } else { again + EXPECTED };
+        self.postponed_until(tile).is_some_and(|again| now < until(again))
     }
 
     /// Whether the work on the tiles will bring this one, where somebody is already. While other work goes on it goes to
@@ -174,6 +181,12 @@ impl NeighbourSet {
         if let Some(at) = queued { self.jobs.remove(at); }
         self.jobs.push_front(load);
         true
+    }
+
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub fn begin(&mut self, job: Job) {
+        self.running = Some(job);
+        self.began = Instant::now();
     }
 
     /// The next job that still has something to work on: a tile may leave before its ground had its turn.
@@ -423,6 +436,12 @@ mod tests {
         set.postponed[0].0 = Instant::now();
         set.follow(at_west);
         assert!(set.jobs.pop_front() == Some(Job::Load(west)));
+        set.postponed[0].0 = Instant::now() - 2 * EXPECTED;
+        assert!(!set.expects(west, Instant::now()));
+        set.begin(Job::Load(west));
+        assert!(set.expects(west, Instant::now()), "however long ago it was refused, it is on its way");
+        assert!(!set.expects(west, Instant::now() + COMING), "but one that hangs keeps nobody");
+        set.running = None;
         set.attach(tile("21_22"), at_west);
         assert!(set.postponed.is_empty());
         set.postpone(Job::Load(north));

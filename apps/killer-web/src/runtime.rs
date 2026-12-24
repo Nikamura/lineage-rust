@@ -47,8 +47,6 @@ const WINDOWS_SAVE_SECONDS: f32 = 5.0;
 const HELD_TEXT: &str = "The server can't send the map around you right now. It appears as soon as the server does.";
 /// How long the first pause before asking again for the player's map is. The next ones grow up to six times that.
 const HELD_PAUSE: Duration = Duration::from_secs(10);
-/// How long somebody waits for the tile they are on while it is being built, before it is read at once after all.
-const COMING: Duration = Duration::from_secs(60);
 
 /// The map the player is on, which can't be shown yet.
 struct Held {
@@ -510,7 +508,7 @@ impl Runtime {
         let refused=self.held.as_ref().filter(|held|held.tile==tile && held.tries>0);
         if let Some(held)=refused {return now<held.again;}
         if self.picture_gone || !self.neighbours.brings(tile) {return false;}
-        if self.held.as_ref().is_none_or(|held|held.tile!=tile) {self.held=Some(Held {tile,tries:0,again:now+COMING});}
+        if self.held.as_ref().is_none_or(|held|held.tile!=tile) {self.held=Some(Held {tile,tries:0,again:now+crate::tiles::COMING});}
         self.world.still=true;
         self.held.as_ref().is_some_and(|held|now<held.again)
     }
@@ -832,7 +830,7 @@ impl Runtime {
                 UiCommand::Net(killer_world::NetCommand::AutoSoulShot {item_id,enable}) if !self.online && self.layout.is_some()=>{
                     self.world.apply_world(&killer_world::WorldEvent::AutoSoulShot(l2_net::game::AutoSoulShot {values:[item_id,i32::from(enable)]}));
                 }
-                UiCommand::Net(command) if self.held.is_some() && command.tells_place()=>{},
+                UiCommand::Net(command) if self.world.still && command.tells_place()=>{},
                 UiCommand::Net(command)=>{self.ferries.heed(&command);outgoing.push(command);}
                 UiCommand::ServerTransfer {..}=>outgoing.push(killer_world::NetCommand::Logout),
                 UiCommand::ReplayRecord(_)=>{},
@@ -932,8 +930,9 @@ impl Runtime {
         }
         self.world.still=self.held.is_some();
         self.world.tick(dt);
+        self.stop_at_the_edge();
         // Without the ground everybody would fall.
-        if !before.is_empty() && self.held.is_none() {
+        if !before.is_empty() && !self.world.still {
             let origin=self.world.me.as_ref().map_or(Vec3::ZERO,|me|me.position);
             let view=crate::items::GeometryView {neighbours:&self.neighbours,lighting:&self.lights,bsp_tree:&self.level.bsp_tree,zones:self.zones};
             let views=crate::items::views(&view,Some(renderer),origin);
@@ -952,6 +951,7 @@ impl Runtime {
             self.cache.set_foot_volumes(&self.walk_state.foot);
             self.cache.set_swim_ticks(&self.walk_state.swim);
             if let Some(error)=error && self.walk_warned.insert(error.clone()) {log::warn!("física de andar: {error}");}
+            self.stop_at_the_edge();
         }
         if let Some(action)=self.ui.tick_dialog(&mut self.world,Some(&self.tables),Instant::now()) {self.action(action);}
         self.ui.tick_tutorial(Instant::now());
@@ -1298,6 +1298,11 @@ impl Runtime {
         }
     }
 
+    /// Whoever has just left the loaded map neither falls nor tells the server so. The next frame sees to their map.
+    fn stop_at_the_edge(&mut self) {
+        if self.world.me.as_ref().is_some_and(|me|!self.covers(me.position)) {self.world.still=true;}
+    }
+
     /// The player's map is missing or broken for good, so waiting won't help. The page ends the game and says why.
     fn no_map(&mut self,reason: String) {
         log::error!("the map the player is on: {reason}");
@@ -1345,7 +1350,7 @@ impl Runtime {
     fn advance_tile_work(&mut self,position: Vec3,renderer: &mut Renderer) {
         use crate::tile_work::Done;
         while self.neighbours.running.is_none() && let Some(job)=self.neighbours.next_job() {
-            if self.tile_work.start(&job,&self.neighbours,&self.options) {self.neighbours.running=Some(job);}
+            if self.tile_work.start(&job,&self.neighbours,&self.options) {self.neighbours.begin(job);}
         }
         match self.tile_work.advance(renderer) {
             Poll::Pending=>return,

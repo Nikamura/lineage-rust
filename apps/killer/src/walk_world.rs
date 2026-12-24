@@ -490,18 +490,21 @@ pub fn walk_entities(client: &mut Client, resources: &mut Resources, state: &mut
         walker.head_in_water = head.l2_water;
         let mut grass = false;
         if world_me == Some(object_id) && let Some(view) = views.first() {
-            let fresh = state.grass.as_ref().is_some_and(|(level, deco, _)| *deco == options.render_deco && level.upgrade().is_some_and(|level| Arc::ptr_eq(&level, &view.level)));
+            let mut fresh = state.grass.as_ref().is_some_and(|(level, deco, _)| *deco == options.render_deco && level.upgrade().is_some_and(|level| Arc::ptr_eq(&level, &view.level)));
             // Until its files are there the steps sound as they do without grass.
             if !fresh && state.grass_files.as_ref().is_none_or(killer_platform::deferred_io::ready) {
                 match sweep.client.attempt(|client| killer_assets::scene::decoration_points(client, &view.level, options)) {
-                    Ok(field) => (state.grass, state.grass_files) = (Some((Arc::downgrade(&view.level), options.render_deco, field)), None),
+                    Ok(field) => {
+                        (state.grass, state.grass_files) = (Some((Arc::downgrade(&view.level), options.render_deco, field)), None);
+                        fresh = true;
+                    }
                     Err(missing) => {
                         state.grass_files = Some(missing);
                         killer_platform::deferred_io::dispatch();
                     }
                 }
             }
-            grass = state.grass.as_ref().is_some_and(|(_, _, field)| field.count_within(from.x, from.y, killer_assets::scene::deco::GrassField::RADIUS) > 1);
+            grass = fresh && state.grass.as_ref().is_some_and(|(_, _, field)| field.count_within(from.x, from.y, killer_assets::scene::deco::GrassField::RADIUS) > 1);
         }
         state.foot.insert(object_id, FootVolume { grass, water: foot.l2_water, step: foot.l2_step, step_sound_id: foot.step_sound_id });
         let mut remaining = dt;
