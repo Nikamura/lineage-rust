@@ -3,7 +3,7 @@ use killer_platform::time::Instant;
 
 use glam::Vec3;
 use l2_net::game::packets::{
-    ATTRIBUTE_CURRENT_CP, ATTRIBUTE_CURRENT_HP, ATTRIBUTE_CURRENT_MP, ATTRIBUTE_EXP, ATTRIBUTE_LEVEL, ATTRIBUTE_MAX_CP,
+    ATTRIBUTE_CURRENT_CP, ATTRIBUTE_CURRENT_HP, ATTRIBUTE_CURRENT_MP, ATTRIBUTE_EXP, ATTRIBUTE_LEVEL, ATTRIBUTE_MAX_CP, ATTRIBUTE_TARGET_HP, ATTRIBUTE_TARGET_MAX_HP,
     ATTRIBUTE_MAX_HP, ATTRIBUTE_MAX_MP, PAPERDOLL_SLOTS, VISIBLE_EQUIP_SLOTS,
 };
 use l2_net::game::{
@@ -1188,6 +1188,8 @@ pub struct World {
     pub spawn_sequence: u64,
     pub clock: Option<GameClock>,
     pub target: Option<i32>,
+    /// HP and max HP of the player who is the target, for a viewer. Whoever plays is never told.
+    pub target_hp: Option<(i32, i32)>,
     pub etc_status: Option<EtcStatusUpdate>,
     pub buffs: Vec<Buff>,
     pub buffs_at: Option<Instant>,
@@ -1527,6 +1529,12 @@ impl World {
                 }
             }
             WorldEvent::StatusUpdate(s) => {
+                if self.spectating && self.target == Some(s.object_id) {
+                    let value = |wanted| s.attributes.iter().find(|(id, _)| *id == wanted).map(|(_, value)| *value);
+                    if let (Some(hp), Some(max)) = (value(ATTRIBUTE_TARGET_HP), value(ATTRIBUTE_TARGET_MAX_HP)) {
+                        self.target_hp = (max > 0).then_some((hp, max));
+                    }
+                }
                 if self.is_me(s.object_id) {
                     for (id, value) in &s.attributes {
                         self.stats.apply(*id, *value);
@@ -1611,7 +1619,7 @@ impl World {
             }
             WorldEvent::TargetSelected(t) => {
                 if self.is_me(t.object_id) {
-                    self.target = Some(t.target_id);
+                    self.take_target(t.target_id);
                 } else {
                     self.update(t.object_id, |e| e.target = Some(t.target_id));
                 }
@@ -1703,7 +1711,7 @@ impl World {
             WorldEvent::SkillCoolTime(cool) => self.cooldowns = cool.entries.clone(),
             WorldEvent::NpcHtmlMessage(html) => self.npc_html = Some(html.clone()),
             WorldEvent::MyTargetSelected(t) => {
-                self.target = Some(t.object_id);
+                self.take_target(t.object_id);
                 self.target_color = Some(t.color);
             }
             WorldEvent::Attack(a) => {
@@ -2678,6 +2686,14 @@ impl World {
         self.me.as_ref().filter(|me| me.object_id == object_id).or_else(|| self.entities.get(&object_id))
     }
 
+    /// The HP of another target, or of this one before it was lost, says nothing about this one.
+    fn take_target(&mut self, object_id: i32) {
+        if self.target != Some(object_id) {
+            self.target_hp = None;
+        }
+        self.target = Some(object_id);
+    }
+
     pub fn select(&mut self, object_id: i32) -> bool {
         if self.entity(object_id).is_none() && self.static_target(object_id).is_none() {
             return false;
@@ -2685,7 +2701,7 @@ impl World {
         if self.target != Some(object_id) {
             self.target_color = None;
         }
-        self.target = Some(object_id);
+        self.take_target(object_id);
         true
     }
 
@@ -3093,7 +3109,7 @@ mod tests {
     use super::*;
     use l2_net::game::packets::PAPERDOLL_SLOTS;
     use l2_net::game::packets::{
-        ATTRIBUTE_CURRENT_CP, ATTRIBUTE_CURRENT_HP, ATTRIBUTE_CURRENT_MP, ATTRIBUTE_MAX_HP, ATTRIBUTE_MAX_MP,
+        ATTRIBUTE_CURRENT_CP, ATTRIBUTE_CURRENT_HP, ATTRIBUTE_CURRENT_MP, ATTRIBUTE_MAX_HP, ATTRIBUTE_MAX_MP, ATTRIBUTE_TARGET_HP, ATTRIBUTE_TARGET_MAX_HP,
     };
     use l2_net::game::{
         Buff, EtcStatusUpdate, Macro, MagicEffectIcons, MagicSkillCanceled, MagicSkillLaunched, MagicSkillUse,
@@ -3722,6 +3738,40 @@ mod tests {
         assert_eq!(p.collision_height, 23.0);
         assert!(p.sitting && !p.running);
         assert_eq!(world.entities.len(), 2);
+    }
+
+    #[test]
+    fn only_a_viewer_learns_the_hp_of_a_targeted_player() {
+        let told = |id, hp, max| {
+            WorldEvent::StatusUpdate(StatusUpdate { object_id: id, attributes: vec![(ATTRIBUTE_TARGET_MAX_HP, max), (ATTRIBUTE_TARGET_HP, hp)] })
+        };
+        let chosen = |id| WorldEvent::MyTargetSelected(l2_net::game::MyTargetSelected { object_id: id, color: 0 });
+        let mut world = World { spectating: true, ..World::default() };
+        world.apply_world(&chosen(1));
+        assert_eq!(world.target_hp, None);
+        world.apply_world(&told(1, 80, 100));
+        assert_eq!(world.target_hp, Some((80, 100)));
+        world.apply_world(&chosen(1));
+        world.apply_world(&told(2, 5, 50));
+        assert_eq!(world.target_hp, Some((80, 100)), "the same target again, and somebody else's HP");
+        world.apply_world(&WorldEvent::StatusUpdate(StatusUpdate { object_id: 1, attributes: vec![(ATTRIBUTE_CURRENT_HP, 7), (ATTRIBUTE_MAX_HP, 9)] }));
+        assert_eq!(world.target_hp, Some((80, 100)), "what an older server sends");
+        world.apply_world(&told(1, 0, 100));
+        assert_eq!(world.target_hp, Some((0, 100)), "dead");
+        world.apply_world(&chosen(2));
+        assert_eq!(world.target_hp, None, "another target");
+        world.apply_world(&told(2, 5, 50));
+        world.apply_world(&told(2, 0, 0));
+        assert_eq!(world.target_hp, None, "taken back");
+        world.apply_world(&told(2, 5, 50));
+        world.apply_world(&WorldEvent::DeleteObject(DeleteObject { object_id: 2 }));
+        world.apply_world(&chosen(2));
+        assert_eq!(world.target_hp, None, "gone and back");
+
+        let mut playing = World::default();
+        playing.apply_world(&chosen(1));
+        playing.apply_world(&told(1, 80, 100));
+        assert_eq!(playing.target_hp, None);
     }
 
     #[test]

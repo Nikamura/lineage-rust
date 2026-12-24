@@ -290,6 +290,12 @@ read every three minutes while players can have names. A server without the list
 then. The player can switch them off with "Flags" on the Game page of the options. `scripts/flags.sh` makes the picture of
 all flags.
 
+## Health of a targeted player
+
+The game never shows the HP of a player outside your party. While watching (`?watch=`), the target window has an HP bar
+for them if the stream says how much they have: a `StatusUpdate` with the attributes `0x5401` (HP) and `0x5402` (max HP),
+0 of 0 to take it back. Without them, as from an older server, there is no bar.
+
 ## Project layout
 
 ```
