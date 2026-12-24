@@ -13,6 +13,7 @@ use crate::color::{Argb, TEXT};
 use crate::combo::ComboBox;
 use crate::draw::DrawList;
 use crate::font::BitmapFont;
+use crate::frame_contract::FrameHit;
 
 use crate::party_room::RoomData;
 use crate::window::{Rect, WindowId};
@@ -28,12 +29,86 @@ pub const ICON: crate::child_contract::ChildContract = controls::CHILD_3C;
 pub const LIST_RECT: Rect = layout::RECT_F4;
 pub const LOCATION_RECT: Rect = layout::RECT_EC;
 pub const LEVEL_RECT: Rect = layout::RECT_F0;
-pub const CLOSE_RECT: Rect = Rect::new(577, 3, 15, 15);
 pub const MINIMIZE_RECT: Rect = Rect::new(560, 3, 15, 15);
 pub const HEADER_HEIGHT: i32 = 19;
 pub const ROW_HEIGHT: i32 = 17;
 pub const ROW_CAPACITY: usize = 15;
 pub const VISIBLE_ROWS: usize = 15;
+/// Where the parts of the window are. Interlude's window is narrower and higher than C4's, like its background.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Layout {
+    pub size: (i32, i32),
+    back: crate::background_contract::BackgroundContract,
+    frame: crate::frame_contract::FrameContract,
+    pub list: Rect,
+    pub location: Rect,
+    pub level: Rect,
+    filters_y: i32,
+    pub columns: [i32; 6],
+    pub visible_rows: usize,
+    capacity: usize,
+    pub buttons: [Rect; 5],
+    pub waiting: Rect,
+    /// The sentence that one now waits for a room, which C4 has no text for.
+    standby: (i32, i32),
+}
+
+pub static C4: Layout = Layout {
+    size: SIZE,
+    back: background::MATCH_BACK,
+    frame: frame_controls::FRAME_114,
+    list: LIST_RECT,
+    location: LOCATION_RECT,
+    level: LEVEL_RECT,
+    filters_y: 54,
+    columns: COLUMN_WIDTHS,
+    visible_rows: VISIBLE_ROWS,
+    capacity: ROW_CAPACITY,
+    buttons: BUTTON_RECTS,
+    waiting: WAITING_RECT,
+    standby: (15, 366),
+};
+
+/// `PartyMatchWnd` in Interlude's `Interface.xdat`.
+pub static INTERLUDE: Layout = Layout {
+    size: (550, 486),
+    back: crate::background_contract::BackgroundContract {
+        rect: [0, 20, 550, 466],
+        uv_bits: [0, 0, 550f32.to_bits(), 466f32.to_bits()],
+        clip_proof: crate::background_contract::ClipProof::Contained([0, 0, 550, 486]),
+        ..background::MATCH_BACK
+    },
+    frame: crate::frame_contract::FrameContract { rect: Rect::new(0, 0, 550, 20), ..frame_controls::FRAME_114 },
+    list: Rect::new(7, 69, 535, 304),
+    location: Rect::new(84, 42, 90, 17),
+    level: Rect::new(264, 42, 90, 17),
+    filters_y: 44,
+    columns: [36, 208, 110, 90, 50, 45],
+    visible_rows: 16,
+    capacity: 100,
+    buttons: [
+        Rect::new(208, 400, 64, 21),
+        Rect::new(278, 400, 64, 21),
+        Rect::new(369, 40, 76, 23),
+        Rect::new(380, 455, 76, 23),
+        Rect::new(460, 455, 76, 23),
+    ],
+    waiting: Rect::new(300, 455, 76, 23),
+    standby: (15, 379),
+};
+
+pub fn layout() -> &'static Layout {
+    if crate::minimap::interlude() { &INTERLUDE } else { &C4 }
+}
+
+impl Layout {
+    pub fn grip(&self) -> Rect {
+        self.frame.rect
+    }
+}
+
+pub const STANDBY_SYSSTRING: u32 = 1439;
+const STANDBY_COLOR: Argb = Argb(0xffaf9779);
 pub const TIMER_ID: u32 = 0x1f8;
 pub const TIMER_MS: u32 = 5000;
 pub const COLUMN_WIDTHS: [i32; 6] = [34, 240, 100, 98, 72, 41];
@@ -66,6 +141,7 @@ pub struct Labels {
     pub columns: [String; 6],
     pub buttons: [String; 5],
     pub waiting: String,
+    pub standby: String,
 }
 
 impl Labels {
@@ -79,6 +155,7 @@ impl Labels {
             columns: COLUMN_SYSSTRINGS.map(text),
             buttons: BUTTON_SYSSTRINGS.map(text),
             waiting: text(WAITING_SYSSTRING),
+            standby: text(STANDBY_SYSSTRING),
         }
     }
 }
@@ -112,21 +189,21 @@ pub enum Action {
 }
 
 pub fn create_levels(level: Option<i32>) -> (i32, i32) {
-    match level {
-        None => (1, 78),
-        Some(level) if level <= 5 => (1, level.wrapping_add(5)),
-        Some(level) if level <= 73 => (level - 5, level + 5),
-        Some(level) => (level - 5, 78),
-    }
+    levels_around(level, crate::party_room::top_level())
 }
 
-pub fn grip() -> Rect {
-    Rect::new(0, 0, SIZE.0, 20)
+fn levels_around(level: Option<i32>, top: i32) -> (i32, i32) {
+    match level {
+        None => (1, top),
+        Some(level) if level <= 5 => (1, level.wrapping_add(5)),
+        Some(level) => (level - 5, level.saturating_add(5).min(top)),
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MatchView {
     pub id: WindowId,
+    layout: &'static Layout,
     pub page: i32,
     pub labels: Labels,
     pub rooms: Vec<RoomData>,
@@ -144,8 +221,14 @@ pub struct MatchView {
 
 impl MatchView {
     pub fn new(labels: Labels, text_height: i32) -> Self {
+        Self::with_layout(labels, text_height, layout())
+    }
+
+    fn with_layout(labels: Labels, text_height: i32, layout: &'static Layout) -> Self {
         let mut location = ComboBox::from_contract(&controls::CHILD_EC, labels.locations.to_vec(), text_height);
         let mut level = ComboBox::from_contract(&controls::CHILD_F0, labels.levels.to_vec(), text_height);
+        location.rect = layout.location;
+        level.rect = layout.level;
         location.selected = 1;
         level.selected = 1;
         let buttons = std::array::from_fn(|index| {
@@ -154,12 +237,13 @@ impl MatchView {
             } else {
                 ("L2UI_CH3.Button.Btn1_normal", "L2UI_CH3.Button.Btn1_normalOn")
             };
-            TextButton::new(BUTTON_RECTS[index], normal, down, &labels.buttons[index])
+            TextButton::new(layout.buttons[index], normal, down, &labels.buttons[index])
         });
-        let mut waiting = TextButton::new(WAITING_RECT, "L2UI_CH3.Button.Btn1_normal", "L2UI_CH3.Button.Btn1_normalOn", &labels.waiting);
+        let mut waiting = TextButton::new(layout.waiting, "L2UI_CH3.Button.Btn1_normal", "L2UI_CH3.Button.Btn1_normalOn", &labels.waiting);
         waiting.enabled = !labels.waiting.is_empty();
         Self {
             id: WINDOW_ID,
+            layout,
             page: 0,
             labels,
             rooms: Vec::new(),
@@ -186,7 +270,7 @@ impl MatchView {
 
     pub fn append(&mut self, page: i32, rooms: &[RoomData]) {
         self.page = page;
-        self.rooms.extend(rooms.iter().take(ROW_CAPACITY.saturating_sub(self.rooms.len())).cloned());
+        self.rooms.extend(rooms.iter().take(self.layout.capacity.saturating_sub(self.rooms.len())).cloned());
     }
 
     pub fn receive(&mut self, page: i32, rooms: &[RoomData]) {
@@ -247,22 +331,31 @@ impl MatchView {
         Some(action)
     }
 
+    pub fn close_lists(&mut self) {
+        self.location.lose_focus();
+        self.level.lose_focus();
+    }
+
+    /// Whether an open list is at this place, inside the window or not.
+    pub fn open_list_at(&self, x: i32, y: i32) -> bool {
+        [&self.location, &self.level].into_iter().any(|combo| combo.open && combo.expanded_rect().contains(x, y))
+    }
+
     pub fn hit(&self, x: i32, y: i32) -> Option<Hit> {
         for (combo, hit) in [(&self.location, Hit::Location), (&self.level, Hit::Level)] {
             if combo.open && combo.expanded_rect().contains(x, y) {
                 return Some(hit);
             }
         }
-        if CLOSE_RECT.contains(x, y) {
-            return Some(Hit::Close);
+        match self.layout.frame.hit(&self.frame(), (0, 0), (x, y)) {
+            Some(FrameHit::Close) => return Some(Hit::Close),
+            Some(FrameHit::Minimize) => return Some(Hit::Minimize),
+            _ => {}
         }
-        if MINIMIZE_RECT.contains(x, y) {
-            return Some(Hit::Minimize);
-        }
-        if LOCATION_RECT.contains(x, y) {
+        if self.layout.location.contains(x, y) {
             return Some(Hit::Location);
         }
-        if LEVEL_RECT.contains(x, y) {
+        if self.layout.level.contains(x, y) {
             return Some(Hit::Level);
         }
         for (index, button) in self.buttons.iter().enumerate() {
@@ -273,10 +366,10 @@ impl MatchView {
         if self.waiting.enabled && self.waiting.contains(x, y) {
             return Some(Hit::Waiting);
         }
-        if LIST_RECT.contains(x, y) {
-            if y < LIST_RECT.y + HEADER_HEIGHT {
-                let mut right = LIST_RECT.x;
-                return COLUMN_WIDTHS
+        if self.layout.list.contains(x, y) {
+            if y < self.layout.list.y + HEADER_HEIGHT {
+                let mut right = self.layout.list.x;
+                return self.layout.columns
                     .iter()
                     .position(|width| {
                         right += width;
@@ -284,8 +377,8 @@ impl MatchView {
                     })
                     .map(Hit::Header);
             }
-            let index = self.first_row + ((y - LIST_RECT.y - HEADER_HEIGHT) / ROW_HEIGHT) as usize;
-            if index < self.rooms.len() && index < self.first_row + VISIBLE_ROWS {
+            let index = self.first_row + ((y - self.layout.list.y - HEADER_HEIGHT) / ROW_HEIGHT) as usize;
+            if index < self.rooms.len() && index < self.first_row + self.layout.visible_rows {
                 return Some(Hit::Row(index));
             }
         }
@@ -314,7 +407,7 @@ impl MatchView {
                 self.selected = Some(index);
                 self.hovered = Some(index);
             }
-            _ if LIST_RECT.contains(x, y) && y >= LIST_RECT.y + HEADER_HEIGHT => {
+            _ if self.layout.list.contains(x, y) && y >= self.layout.list.y + HEADER_HEIGHT => {
                 self.selected = None;
                 self.hovered = None;
             }
@@ -358,11 +451,11 @@ impl MatchView {
     pub fn wheel(&mut self, delta: i32) {
         let steps = i32::from(delta as i16) / 120;
         self.first_row =
-            (self.first_row as i32 - steps).clamp(0, self.rooms.len().saturating_sub(VISIBLE_ROWS) as i32) as usize;
+            (self.first_row as i32 - steps).clamp(0, self.rooms.len().saturating_sub(self.layout.visible_rows) as i32) as usize;
     }
 
     pub fn sort(&mut self, column: usize) {
-        if column >= COLUMN_WIDTHS.len() {
+        if column >= self.layout.columns.len() {
             return;
         }
         let mut rows: Vec<_> = std::mem::take(&mut self.rooms).into_iter().enumerate().collect();
@@ -398,22 +491,22 @@ impl MatchView {
     }
 
     pub fn paint(&self, list: &mut DrawList, x: i32, y: i32, font: &BitmapFont, alpha: f32) {
-        if background::MATCH_BACK.paint(list, (x, y), alpha).is_err() {
+        if self.layout.back.paint(list, (x, y), alpha).is_err() {
             return;
         }
-        let contract = frame_controls::FRAME_114;
-        let frame = contract.build(|_| self.labels.title.clone());
-        contract.paint(&frame, list, (x, y), font, alpha);
+        self.layout.frame.paint(&self.frame(), list, (x, y), font, alpha);
         for (index, right) in [80, 260].into_iter().enumerate() {
             list.draw_text(
                 x + right - font.measure(&self.labels.filters[index]) as i32,
-                y + 54,
+                y + self.layout.filters_y,
                 TEXT,
                 &self.labels.filters[index],
                 font,
             );
         }
         self.paint_list(list, x, y, font);
+        let (standby_x, standby_y) = self.layout.standby;
+        list.draw_text(x + standby_x, y + standby_y, STANDBY_COLOR, &self.labels.standby, font);
         for (index, button) in self.buttons.iter().enumerate() {
             button.paint(list, x, y, self.pressed == Some(BUTTON_HITS[index]), font);
         }
@@ -424,14 +517,18 @@ impl MatchView {
         self.level.paint(list, (x, y), font, self.level.open, self.pressed == Some(Hit::Level));
     }
 
+    fn frame(&self) -> crate::frame::FrameCtrl {
+        self.layout.frame.build(|_| self.labels.title.clone())
+    }
+
     fn paint_list(&self, list: &mut DrawList, x: i32, y: i32, font: &BitmapFont) {
         let mut body = DrawList { capture_text: list.capture_text, transparent: list.transparent, ..Default::default() };
-        let (x, y) = (x + LIST_RECT.x, y + LIST_RECT.y);
-        for row in (1..=VISIBLE_ROWS).step_by(2) {
+        let (x, y) = (x + self.layout.list.x, y + self.layout.list.y);
+        for row in (1..=self.layout.visible_rows).step_by(2) {
             body.draw_texture(
                 x,
                 y + HEADER_HEIGHT + row as i32 * ROW_HEIGHT - 1,
-                LIST_RECT.w,
+                self.layout.list.w,
                 ROW_HEIGHT,
                 0,
                 0,
@@ -441,13 +538,13 @@ impl MatchView {
                 1.0,
             );
         }
-        for (row, room) in self.rooms.iter().enumerate().skip(self.first_row).take(VISIBLE_ROWS) {
+        for (row, room) in self.rooms.iter().enumerate().skip(self.first_row).take(self.layout.visible_rows) {
             let row_y = y + HEADER_HEIGHT + (row - self.first_row) as i32 * ROW_HEIGHT;
             if self.selected == Some(row) {
                 body.draw_texture(
                     x + 1,
                     row_y - 1,
-                    LIST_RECT.w - 32,
+                    self.layout.list.w - 32,
                     ROW_HEIGHT,
                     0,
                     0,
@@ -457,7 +554,7 @@ impl MatchView {
                     1.0,
                 );
                 body.draw_texture(
-                    x + LIST_RECT.w - 31,
+                    x + self.layout.list.w - 31,
                     row_y - 1,
                     32,
                     ROW_HEIGHT,
@@ -470,7 +567,7 @@ impl MatchView {
                 );
             }
             let mut column_x = x;
-            for (column, width) in COLUMN_WIDTHS.into_iter().enumerate() {
+            for (column, width) in self.layout.columns.into_iter().enumerate() {
                 let mut cell = DrawList { capture_text: list.capture_text, transparent: list.transparent, ..Default::default() };
                 cell.draw_text(column_x + 10, row_y + 3, TEXT, &self.cell(room, column), font);
                 body.append_clipped(cell, Rect::new(column_x, row_y + 2, width, 15));
@@ -478,7 +575,7 @@ impl MatchView {
             }
         }
         let mut column_x = x;
-        for (column, width) in COLUMN_WIDTHS.into_iter().enumerate() {
+        for (column, width) in self.layout.columns.into_iter().enumerate() {
             let mut header = DrawList { capture_text: list.capture_text, transparent: list.transparent, ..Default::default() };
             let textures = if self.pressed == Some(Hit::Header(column)) { TAB_DOWN } else { TAB };
             header.slices3_h(
@@ -502,7 +599,7 @@ impl MatchView {
             body.append_clipped(header, Rect::new(column_x, y, width, HEADER_HEIGHT));
             column_x += width;
         }
-        list.append_clipped(body, Rect::new(x, y, LIST_RECT.w, LIST_RECT.h));
+        list.append_clipped(body, Rect::new(x, y, self.layout.list.w, self.layout.list.h));
     }
 }
 
@@ -524,6 +621,25 @@ mod tests {
             assert_eq!((combo.indent, combo.row_height), (5, 17));
             assert_eq!(combo.hovered, -1);
         }
+    }
+
+    #[test]
+    fn interlude_has_its_own_places_and_shows_more_rooms_than_c4() {
+        let mut v = MatchView::with_layout(Labels::from_sysstrings(|id| Some(format!("s{id}"))), 13, &INTERLUDE);
+        for (rect, hit) in INTERLUDE.buttons.into_iter().zip(BUTTON_HITS).chain([
+            (INTERLUDE.waiting, Hit::Waiting), (INTERLUDE.location, Hit::Location), (INTERLUDE.level, Hit::Level),
+            (Rect::new(527, 3, 15, 15), Hit::Close), (Rect::new(510, 3, 15, 15), Hit::Minimize),
+        ]) {
+            assert_eq!(v.hit(rect.x + rect.w / 2, rect.y + rect.h / 2), Some(hit));
+            assert!(rect.x + rect.w <= 550 && rect.y + rect.h <= 486, "{hit:?}");
+        }
+        v.receive(1, &(0..40).map(room).collect::<Vec<_>>());
+        assert_eq!(v.rooms.len(), 40);
+        assert_eq!(v.hit(8, 69 + 19 + 15 * 17), Some(Hit::Row(15)));
+        assert_eq!(v.hit(8, 69 + 19 + 16 * 17), None);
+        v.wheel(-120 * 100);
+        assert_eq!(v.hit(8, 69 + 19 + 15 * 17), Some(Hit::Row(39)));
+        assert_eq!(v.hit(7 + 36 + 1, 70), Some(Hit::Header(1)));
     }
 
     fn view() -> MatchView {
@@ -627,6 +743,9 @@ mod tests {
             (99, (94, 78)),
         ] {
             assert_eq!(create_levels(Some(level)), expected);
+        }
+        for (level, expected) in [(None, (1, 80)), (Some(74), (69, 79)), (Some(75), (70, 80)), (Some(80), (75, 80))] {
+            assert_eq!(levels_around(level, 80), expected);
         }
     }
 
