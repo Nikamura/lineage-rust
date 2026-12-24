@@ -104,6 +104,8 @@ pub struct WebClient {
     in_use: u32,
     show_interface: bool,
     direct: bool,
+    /// Of the world before, for the next one. A viewer's windows stay where they put them on every channel.
+    viewer: crate::viewer::Viewer,
     validate: crate::pace::ValidatePacer,
     previous_time: Option<f32>,
     demo_crowd: (usize,bool),
@@ -209,7 +211,10 @@ impl WebClient {
 
     pub fn remote_stats(&self) -> String {
         let (requests, bytes, ms) = killer_platform::fs::remote_stats();
-        serde_json::json!({"requests": requests, "bytes": bytes, "ms": ms}).to_string()
+        let mut withheld = self.network.withheld.0.clone();
+        for (name, count) in self.runtime.iter().flat_map(|runtime| &runtime.withheld.0) {*withheld.entry(name.clone()).or_default() += count;}
+        // Points of the page the interface is laid out in, and what `scripts/viewer_check.mjs` asks for.
+        serde_json::json!({"requests": requests, "bytes": bytes, "ms": ms, "withheld": withheld, "scale": self.scale, "interface": self.runtime.as_ref().map(|runtime| runtime.ui.desktop.size)}).to_string()
     }
 
     pub fn waits_for_files(&self) -> bool { killer_platform::fs::waiting() }
@@ -387,6 +392,16 @@ impl WebClient {
         if let Some(runtime)=&mut self.runtime {runtime.show_interface=show;}
     }
 
+    /// Where a viewer put the windows, kept by the page apart from the settings of the game.
+    pub fn viewer_layout(&self) -> String {self.runtime.as_ref().map_or(&self.viewer,|runtime|&runtime.viewer).to_text()}
+
+    pub fn viewer_layout_revision(&self) -> u32 {self.runtime.as_ref().map_or(&self.viewer,|runtime|&runtime.viewer).revision()}
+
+    pub fn restore_viewer_layout(&mut self,text: &str) {
+        self.viewer=crate::viewer::Viewer::from_text(text);
+        if let Some(runtime)=&mut self.runtime {runtime.viewer=self.viewer.clone();}
+    }
+
     /// The camera cuts between shots by itself while watching.
     pub fn direct(&mut self,on: bool) {
         self.direct=on;
@@ -488,10 +503,10 @@ impl WebClient {
                 if teleported && !runtime.world.teleport_announce {runtime.teleported();}
                 if entering && matches!(event,killer_world::session::SessionEvent::UserInfo(_)) {
                     if runtime.world.still {runtime.place_owed=true;}
-                    else if let Some(me)=&runtime.world.me {
+                    else if !self.network.spectating && let Some(me)=&runtime.world.me {
                         self.network.command(killer_world::NetCommand::Validate {position:me.position.to_array().map(|v|v as i32),heading:me.heading}).map_err(error)?;
                     }
-                    self.network.command(killer_world::NetCommand::Appearing).map_err(error)?;
+                    if !self.network.spectating {self.network.command(killer_world::NetCommand::Appearing).map_err(error)?;}
                 }
                 if let Some(action)=runtime.world.pending_client_action.take() && let Some(command)=runtime.world.client_action(action,runtime.ui.keys.shift) {runtime.world.requests.push(command);}
                 for command in runtime.world.take_requests() {self.network.command(command).map_err(error)?;}
@@ -549,7 +564,8 @@ impl WebClient {
     /// Ctrl+V or Cmd+V pressed in the world. A focused text field waits for the paste event that the browser sends next.
     /// Otherwise V does what it does in the game, and that paste goes nowhere, even if the key opened the chat line.
     pub fn paste_key(&mut self, text: &str, vk: u32, alt: bool, pressed: bool, repeat: bool) {
-        if self.runtime.as_mut().is_some_and(|runtime| !runtime.spectating && runtime.ui.takes_paste()) {
+        if self.runtime.as_ref().is_some_and(|runtime| runtime.spectating) { return; }
+        if self.runtime.as_mut().is_some_and(|runtime| runtime.ui.takes_paste()) {
             self.paste_refused = false;
             return;
         }
@@ -655,7 +671,7 @@ impl WebClient {
             free_camera: FreeCamera { position: Vec3::new(81000.0,146000.0,-2200.0), yaw: direction.y.atan2(direction.x), pitch: direction.z.asin() },
             movement: Movement::default(),
             touch_input: Default::default(), runtime: None, lobby:None, lobby_ui, boot_lobby:crate::lobby::Lobby::new(Default::default()), lobby_ui_enabled:true, paste_refused:false, lobby_shift:false, lobby_actions:Vec::new(), table_cache:Default::default(), audio_enabled:false, parked_audio:None, entry_events:Default::default(), loading_stats:String::new(), background_loading:false, pending_world:None,loading_world:None,world_refused:false,tile_worker:false, recast:false, loading_art:false, progress:None, pending_events:Vec::new(), render_ms:0.0,hud_ms:0.0,render_frames:0,scale: scale.max(0.1), click: Default::default(), ui_drag: false, right_pressed_at: None,
-            show_interface:false,direct:false,network: Default::default(),returning:None,login:None,unjudged:0,in_use:0,
+            show_interface:false,direct:false,viewer:Default::default(),network: Default::default(),returning:None,login:None,unjudged:0,in_use:0,
             validate: Default::default(),
             camera: Camera { eye: Vec3::new(81000.0,146000.0,-2200.0), target: Vec3::new(83400.0,148000.0,-3400.0),
                 fov_x_deg: 60.0, near: 10.0, far: 60000.0 }, previous_time: None, demo_crowd: (0,false) })
@@ -838,6 +854,7 @@ impl WebClient {
     fn world_order(&mut self, name: &str, spawn: Option<(Vec3,i32)>, prepared: Option<crate::world_load::Prepared>) -> crate::world_load::Order {
         if let Some(mut lobby)=self.lobby.take() {lobby.release(&mut self.renderer);self.parked_audio=Some(lobby.audio);}
         if let Some(mut runtime)=self.runtime.take() {
+            self.viewer=std::mem::take(&mut runtime.viewer);
             if std::mem::take(&mut self.recast) {
                 runtime.audio.stop();
                 self.renderer.clear();
@@ -884,6 +901,7 @@ impl WebClient {
         if let Some(console)=&mut runtime.audio.console {console.state_38=6;}
         runtime.audio.set_available(self.audio_enabled);
         runtime.tile_work.enabled=self.tile_worker;
+        runtime.viewer=self.viewer.clone();
         self.loading_stats=stats.to_string();
         self.runtime=Some(runtime);
         Ok(())
@@ -934,10 +952,11 @@ impl WebClient {
             return;
         };
         if runtime.spectating {
-            if kind=="move" && buttons & 3 != 0 {runtime.camera_rest=10.0;runtime.orbit.drag(dx,dy);}
+            let picture=runtime.viewer_pointer(kind,x,y,button);
+            if picture && kind=="move" && buttons & 3 != 0 {runtime.camera_rest=10.0;runtime.orbit.drag(dx,dy);}
             return;
         }
-        if kind=="leave" {runtime.cursor=None;return;}
+        if kind=="leave" {runtime.cursor=None;runtime.ui.pointer_left();return;}
         runtime.cursor=Some((x,y));
         match kind {
             "down" => {
@@ -991,10 +1010,10 @@ impl WebClient {
             return;
         }
         if self.runtime.is_none() && self.lobby_ui_enabled {self.lobby_ui.input.wheel(ticks);return;}
-        if let Some(runtime) = &mut self.runtime && (runtime.spectating || !runtime.ui.wheel_over(x,y,ticks,&runtime.chat)) {
+        if let Some(runtime) = &mut self.runtime && !(if runtime.spectating {runtime.viewer_wheel(x,y,ticks)} else {runtime.ui.wheel_over(x,y,ticks,&runtime.chat)}) {
             if runtime.spectating {runtime.camera_rest=10.0;}
             runtime.orbit.wheel(ticks,runtime.world.me.as_ref().map(|me|me.collision_radius));
-            if let Some(command)=runtime.ui.tutorial.fire(killer_ui::tutorial::EVENT_ZOOM) {runtime.ui.keys.send(command);}
+            if !runtime.spectating && let Some(command)=runtime.ui.tutorial.fire(killer_ui::tutorial::EVENT_ZOOM) {runtime.ui.keys.send(command);}
         }
     }
 
@@ -1010,7 +1029,10 @@ impl WebClient {
         }
         if self.runtime.is_none() && self.lobby_ui_enabled {self.lobby_ui.input.keyboard(text,vk,alt,pressed,repeat);return;}
         let Some(runtime) = &mut self.runtime else {return};
-        if runtime.spectating {return;}
+        if runtime.spectating {
+            if pressed && !repeat {runtime.viewer_key(vk);}
+            return;
+        }
         runtime.ui.keys.alt=alt;
         if vk==0x11 {runtime.ui.keys.ctrl=pressed;}
         if vk==0x10 {runtime.ui.keys.shift=pressed;runtime.ui.shift_changed(pressed);}
@@ -1041,7 +1063,9 @@ impl WebClient {
         runtime.action(action);
     }
 
-    pub fn resize(&mut self, width: u32, height: u32) {
+    /// `scale` is the density of the screen, which another monitor or the zoom of the browser changes.
+    pub fn resize(&mut self, width: u32, height: u32, scale: f32) {
+        self.scale = scale.max(0.1);
         self.config.width = width.max(1);
         self.config.height = height.max(1);
         self.surface.configure(self.renderer.device(), &self.config);
@@ -1069,7 +1093,7 @@ impl WebClient {
             if runtime.online && runtime.world.me.is_some() {
                 for command in commands {self.network.command(command).map_err(error)?;}
             }
-            if runtime.online && !runtime.world.still && let Some(me)=&runtime.world.me && self.validate.poll(dt,crate::pace::moved(runtime.carried_to,Some(me.position))) {
+            if runtime.online && !runtime.spectating && !runtime.world.still && let Some(me)=&runtime.world.me && self.validate.poll(dt,crate::pace::moved(runtime.carried_to,Some(me.position))) {
                 self.network.command(crate::ferries::validate_command(&runtime.world,me.position.to_array().map(|v|v as i32),me.heading)).map_err(error)?;
             }
         }

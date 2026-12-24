@@ -219,7 +219,7 @@ test('the time for a refused file starts with the first refusal and stops once t
 test('a map that can never be shown leads back to the login screen with the reason',()=>{
     const {state,messages,run}=worker();
     run(`
-        client.frame=()=>{};client.settings_revision=()=>0;client.game_cursor_request=()=>'0';client.crest_request=()=>undefined;client.audio_commands=()=>[];
+        client.frame=()=>{};client.settings_revision=()=>0;client.viewer_layout_revision=()=>0;client.game_cursor_request=()=>'0';client.crest_request=()=>undefined;client.audio_commands=()=>[];
         client.preferences=()=>'';client.saved_login=()=>'';client.frame_limit=()=>0;client.lobby_actions=()=>'[]';
         client.map_failure=()=>{const reason=state.reason;state.reason=undefined;return reason;};
         beginFrames('');state.nextFrame(1000);
@@ -260,7 +260,7 @@ test('lobby frames keep rendering during background preparation without reenteri
     const {state,run}=worker();
     run(`
         client.frame=()=>{state.frames=(state.frames||0)+1;state.inFrame=false;};
-        client.settings_revision=()=>0;
+        client.settings_revision=()=>0;client.viewer_layout_revision=()=>0;
         client.game_cursor_request=()=>'0';
         client.crest_request=()=>undefined;client.audio_commands=()=>[];
         client.preferences=()=>'';
@@ -283,7 +283,7 @@ test('a chosen frame limit is kept and leaves out frames of the screen',()=>{
         state.frames=0;
         state.limit=0;
         client.frame=()=>{state.frames++;};
-        client.settings_revision=()=>0;
+        client.settings_revision=()=>0;client.viewer_layout_revision=()=>0;
         client.game_cursor_request=()=>'0';
         client.crest_request=()=>undefined;client.audio_commands=()=>[];
         client.preferences=()=>'';
@@ -692,4 +692,53 @@ test('a chosen crest file reaches the client with the kind that was asked for',(
         handle({type:'crestFile',kind:'insignia',bytes:new Uint8Array(12)});
     `);
     assert.deepEqual(Array.from(state.crest),['insignia',12]);
+});
+
+test('where a viewer put the windows leaves the worker apart from the settings of the game they play',()=>{
+    const {messages,state,run}=worker();
+    run(`
+        client.frame=()=>{};client.settings_revision=()=>0;client.game_cursor_request=()=>'0';client.crest_request=()=>undefined;client.audio_commands=()=>[];
+        client.preferences=()=>'';client.saved_login=()=>'';client.frame_limit=()=>0;client.stats=()=>'{}';client.lobby_stage=()=>'';client.lobby_command=()=>'';client.take_command=()=>'';
+        state.revision=0;client.viewer_layout_revision=()=>state.revision;client.viewer_layout=()=>'small place 12 left 5 top 7';
+        beginFrames('');
+    `);
+    const step=time=>{const frame=state.nextFrame;state.nextFrame=undefined;frame(time);};
+    step(0);step(20);
+    assert.equal(messages.filter(message=>message.type==='viewerLayout').length,0);
+    state.revision=1;
+    step(40);step(60);
+    assert.deepEqual(messages.filter(message=>message.type==='viewerLayout').map(message=>message.text),['small place 12 left 5 top 7']);
+    assert.equal(messages.filter(message=>message.type==='settings').length,0);
+});
+
+test('a new density of the screen reaches the engine with the size, for a viewer and for a player',()=>{
+    for (const watching of ['','{name:"Somebody",abort:new AbortController()}']) {
+        const {state,run}=worker();
+        run(`canvas={};client.resize=(...size)=>{state.size=size;};${watching && `watching=${watching};`}`.replace('new AbortController()','{}'));
+        run('onmessage({data:{type:"resize",width:1600,height:900,scale:1.5}})');
+        assert.deepEqual([...state.size],[1600,900,1.5]);
+    }
+});
+
+test('the last size of the page while the engine is made is applied once it is there, for a viewer and for a player',async()=>{
+    for (const watch of ['','Somebody']) {
+        const messages=[],calls=[];
+        let made;
+        const engine={create:(canvas,scale)=>{calls.push(['create',scale]);return new Promise(resolve=>{made=()=>resolve(new Proxy({resize:(...size)=>calls.push(['resize',...size]),compiling:()=>false},{get:(target,key)=>key==='then'?undefined:target[key] ?? (()=>0)}));});}};
+        const context=vm.createContext({clearTimeout(){},setTimeout(){},postMessage:message=>messages.push(message),console:{error(){},warn(){}},WebAssembly,URL,performance:{now:()=>0},FramePacer,TileBuilder,enterWorld,requestAnimationFrame(){},
+            loadEngine:async()=>({default:async()=>{},WebClient:engine,set_chronicle:()=>true,report_refusals(){}})});
+        vm.runInContext(source.replace(/await import\(/,'await loadEngine(')+'\ncompiled=async()=>({});',context);
+        const send=data=>{context.message={data};vm.runInContext('onmessage(message)',context);};
+        const canvas={width:800,height:600};
+        send({type:'start',canvas,scale:1,watch,preferences:'',settings:'{}'});
+        while (!made) await new Promise(resolve=>setImmediate(resolve));
+        send({type:'resize',width:900,height:700,scale:1});
+        send({type:'resize',width:1600,height:1200,scale:2});
+        assert.deepEqual(calls,[['create',1]]);
+        made();
+        for (let i=0;i<20 && !messages.some(message=>message.type==='engineReady');i++) await new Promise(resolve=>setImmediate(resolve));
+        assert.deepEqual(messages.filter(message=>message.type==='error'),[]);
+        assert.deepEqual(calls,[['create',1],['resize',1600,1200,2]]);
+        assert.deepEqual([canvas.width,canvas.height],[1600,1200]);
+    }
 });

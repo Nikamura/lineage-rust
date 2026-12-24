@@ -320,6 +320,9 @@ C4 client --> l2-crypto --> ue2-package / ue2-assets / ue2-level --> l2-catalog 
 ```sh
 cargo test --workspace
 cargo clippy --workspace --all-targets
+node --test web/*.test.mjs
+# A viewer sends nothing, and picture and mouse match at every density. Needs Chromium, a served build with game files and two channels.
+node scripts/viewer_check.mjs http://localhost:8000/ FirstChannel SecondChannel
 ```
 
 The renderer's tests draw on the graphics card. `Headless` opens it once per process and shares it, so they can run in

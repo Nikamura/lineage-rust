@@ -6,7 +6,7 @@ import shutil
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-FILES = ["index.html", "main.js", "worker.js", "prepare-worker.js", "audio.mjs", "folder.mjs", "frame-pacer.mjs", "hud-style.mjs",
+FILES = ["index.html", "main.js", "worker.js", "prepare-worker.js", "audio.mjs", "folder.mjs", "frame-pacer.mjs", "hud-style.mjs", "page-state.mjs",
          "loading.mjs", "pointer.mjs", "paste-key.mjs", "touch-keyboard.mjs", "preparation-cache.mjs", "remote.mjs", "prefetch.mjs", "upgrade.mjs", "tile-builder.mjs", "world-load.mjs", "preload.json", "preload-lobby.json"]
 PACKAGE = ["killer_web.js", "killer_web_bg.wasm"]
 

@@ -53,6 +53,8 @@ mod zone_music;
 mod ui;
 mod ui2d;
 #[cfg(test)]
+mod viewer;
+#[cfg(test)]
 mod board_capture;
 mod ui_keys;
 mod ui_key_routes;

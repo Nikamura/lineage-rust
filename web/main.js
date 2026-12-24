@@ -6,7 +6,7 @@ import {config} from './config.mjs';
 import {BrowserAudio} from './audio.mjs';
 import {PointerDelta,TouchPointers,CursorBank,mobileControls,textTarget} from './pointer.mjs';
 import {isPasteShortcut} from './paste-key.mjs';
-import {withStyle} from './hud-style.mjs';
+import {savedState,keepState,pictureSize,followPicture} from './page-state.mjs';
 import {LoadingModel,LoadingView,LOBBY_STAGES,WORLD_STAGES,WATCH_STAGES} from './loading.mjs';
 import {attachTouchKeyboard,touchDevice} from './touch-keyboard.mjs';
 const canvas = document.querySelector('#game');
@@ -74,6 +74,7 @@ const mode=new URLSearchParams(location.search).get('mode');
 // ?watch=Name shows somebody else's game instead of the login screen. The page around it (the website's /tv/) may change the channel.
 let watching=new URLSearchParams(location.search).get('watch') || '';
 const spectator=Boolean(watching);
+const storage=()=>localStorage;
 const FIRST_STAGES=spectator?WATCH_STAGES:LOBBY_STAGES;
 const feed=new URL(config.feed || '/live-api/tv/stream',location.href).href;
 const controls=document.querySelector('#controls');
@@ -136,18 +137,11 @@ function boot() {
         return false;
     }
     booted = true;
-    canvas.width = Math.max(1, Math.round(innerWidth * devicePixelRatio));
-    canvas.height = Math.max(1, Math.round(innerHeight * devicePixelRatio));
+    const {width,height,scale} = pictureSize(window);
+    canvas.width = width;
+    canvas.height = height;
     const surface = canvas.transferControlToOffscreen();
-    let preferences = '';
-    let settings = '{}';
-    let login = '';
-    let frameLimit = 0;
-    try { frameLimit = Number(localStorage.getItem('killer.frame-limit')) || 0; } catch {}
-    if (!spectator) try { login = localStorage.getItem('killer.login') || ''; } catch {}
-    try { preferences = localStorage.getItem('killer.hud') || ''; settings = localStorage.getItem('killer.settings') || '{}'; } catch {warn('Could not read the preferences saved in this browser.');}
-    preferences = withStyle(preferences, document.querySelector('#hud-style').value);
-    try { localStorage.setItem('killer.hud', preferences); } catch {}
+    const saved = savedState(storage,spectator,document.querySelector('#hud-style').value,warn);
     const chronicle = new URLSearchParams(location.search).get('chronicle') || config.chronicle || '';
     mobile=!spectator && mobileControls(controls.value);
     if (mobile) {
@@ -157,7 +151,7 @@ function boot() {
         safe.style.cssText='position:fixed;visibility:hidden;pointer-events:none;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)';
         document.body.append(safe);
     }
-    worker.postMessage({ type: 'start', ...viewSettings(), canvas: surface, mode, watch: watching, feed, crowd, varied, scale: devicePixelRatio, preferences, settings, login, chronicle, frameLimit, active: windowActive() }, [surface]);
+    worker.postMessage({ type: 'start', ...viewSettings(), canvas: surface, mode, watch: watching, feed, crowd, varied, scale, ...saved, chronicle, active: windowActive() }, [surface]);
     return true;
 }
 function start(files,trusted=false,streaming=false) {
@@ -283,25 +277,14 @@ worker.addEventListener('message', ({ data }) => {
         else crestInput.click();
     } else if (data.type === 'audio') {
         for (const [command,encoded] of data.commands) audio.command(command,encoded);
-    } else if (spectator && ['preferences','settings','login'].includes(data.type)) {
-        // The viewer's own game keeps its settings.
+    } else if (keepState(storage,spectator,data,warn)) {
+        // Kept in this browser.
     } else if (data.type === 'onAir' || data.type === 'offAir') {
         const text={offline:`${data.name} is offline. This picks up again when they return.`,full:'Every seat is taken. Trying again shortly.',lost:'Signal lost. Tuning in again…'}[data.reason];
         if (text) {hideLoading(false);showing();}
         status.hidden=!text;
         status.textContent=text || '';
         tell({type:data.type,name:data.name,reason:data.reason});
-    } else if (data.type === 'preferences' || data.type === 'settings') {
-        try { localStorage.setItem(data.type === 'settings' ? 'killer.settings' : 'killer.hud', data.text); }
-        catch {warn('Could not save preferences in this browser.');}
-    } else if (data.type === 'frameLimit') {
-        // Not among the settings, whose text decides whether a prepared map can be used again.
-        try { localStorage.setItem('killer.frame-limit', String(data.value)); }
-        catch {warn('Could not save preferences in this browser.');}
-    } else if (data.type === 'login') {
-        // The account and password of the last login that reached the server list.
-        try { if (data.text) localStorage.setItem('killer.login', data.text); else localStorage.removeItem('killer.login'); }
-        catch {warn('Could not save the login in this browser.');}
     } else if (data.type === 'preparationStats') {
         console.info('Preparation',JSON.stringify(data));
     } else if (data.type === 'loadingStats') {
@@ -453,8 +436,8 @@ if (window.showDirectoryPicker) savedFolder().then(handle=>{
     if (!handle || started) return;
     remembered=handle;reuse.textContent=`Continue with ${handle.name}`;reuse.hidden=false;
 }).catch(()=>warn('Could not restore the previous folder. Select the folder again.'));
-addEventListener('resize', () => {
-    if (booted) worker.postMessage({ type: 'resize', ...viewSettings(), width: Math.max(1, Math.round(innerWidth * devicePixelRatio)), height: Math.max(1, Math.round(innerHeight * devicePixelRatio)) });
+followPicture(window, () => {
+    if (booted) worker.postMessage({ type: 'resize', ...viewSettings(), ...pictureSize(window) });
 });
 const keys = new Set();
 const movement = () => worker.postMessage({ type: 'movement', values: [keys.has('KeyW'), keys.has('KeyS'), keys.has('KeyA'), keys.has('KeyD'), keys.has('ShiftLeft') || keys.has('ShiftRight'), keys.has('KeyQ'), keys.has('KeyE')] });
@@ -496,6 +479,8 @@ for (const kind of ['down','move','up','cancel','leave']) canvas.addEventListene
         if (ready) touchPointers.update(kind,event);
         return;
     }
+    // A finger that lifts leaves the picture as well. What it tapped stays named until the next tap.
+    if (spectator && kind==='leave' && event.pointerType==='touch') return;
     const [dx,dy]=pointerDelta.update(kind,event.offsetX,event.offsetY);
     if (ready) worker.postMessage({type:'pointer',values:[kind,event.offsetX,event.offsetY,dx,dy,event.buttons,event.button]});
 });

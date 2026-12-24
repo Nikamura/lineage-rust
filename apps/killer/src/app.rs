@@ -2714,7 +2714,11 @@ impl App {
 
     fn input(&mut self, event: WindowEvent) {
         match event {
-            WindowEvent::CursorLeft { .. } => { self.cursor = None; self.last_cursor = None; }
+            WindowEvent::CursorLeft { .. } => {
+                self.cursor = None;
+                self.last_cursor = None;
+                if let Some(ui) = &mut self.game_ui { ui.pointer_left(); }
+            }
             WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Middle, .. } => {
                 let heading = self.world.me.as_ref().map(|me| me.heading);
                 if let (Some(view), Some(heading)) = (self.world_view.as_mut(), heading)

@@ -591,7 +591,7 @@ pub fn party_view(world: &World, tables: Option<&DatTables>) -> PartyView {
                 .unwrap_or_default(),
         })
         .collect();
-    PartyView { members, show_buffs: false, loot_rule: world.party.loot_distribution, columns: None, no_buffs: false }
+    PartyView { members, show_buffs: false, loot_rule: world.party.loot_distribution, columns: None, no_buffs: false, hovered: None }
 }
 
 pub fn radar_view(world: &World, camera: (i32, i32)) -> RadarView {
@@ -897,6 +897,10 @@ pub struct GameUi {
     restart_pressed: Option<usize>,
     pub keys: KeyWindows,
     pub(crate) cursor: (i32, i32),
+    /// The mouse has left the picture.
+    pointer_gone: bool,
+    /// Somebody else plays and this one only watches. `viewer.rs` places the windows and heeds the mouse.
+    pub viewer: bool,
     last_left_press: Option<(Instant, (i32, i32))>,
     pub target_clicked: bool,
     pub status_clicked: bool,
@@ -907,7 +911,7 @@ pub struct GameUi {
     target_labels: [String; 4],
     rotate_pressed: bool,
     pad_pressed: bool,
-    status_resize: crate::ui_status_resize::StatusResize,
+    pub(crate) status_resize: crate::ui_status_resize::StatusResize,
     page_pressed: Option<PageButton>,
     link_pressed: Option<String>,
     menu_pressed: Option<MenuButton>,
@@ -1296,6 +1300,8 @@ impl GameUi {
             restart_pressed: None,
             keys,
             cursor: (0, 0),
+            pointer_gone: false,
+            viewer: false,
             last_left_press: None,
             target_clicked: false,
             status_clicked: false,
@@ -2261,6 +2267,10 @@ impl GameUi {
                     self.tutorial.quest_button.paint_quest(list, x, y, self.tutorial.quest_pressed && hovered, hovered, self.alpha);
                 }
                 WindowId::ABNORMAL_STATUS => paint_abnormal(list, x, y, &views.abnormal, &self.small, self.alpha),
+                WindowId::MENU if self.viewer => {
+                    let open = self.desktop.window(WindowId::INVENTORY).is_some_and(|window| window.visible);
+                    menu::paint_bag(list, x, y, open, &self.small, self.alpha);
+                }
                 WindowId::MENU => paint_menu(list, x, y, self.menu_pressed, &self.small, self.alpha),
                 WindowId::DIALOG | WindowId::DIALOG_BOTTOM => {
                     if let Some(dialog) = [self.dialog.as_ref(), self.parked_dialog.as_ref()].into_iter().flatten().find(|d| d.window == window.id) {
@@ -3986,6 +3996,7 @@ impl GameUi {
 
     pub fn mouse_move(&mut self, x: i32, y: i32) -> bool {
         self.cursor = (x, y);
+        self.pointer_gone = false;
         if let Some(interlude) = self.interlude.as_mut().filter(|interlude| interlude.enabled && interlude.generic_drag.is_some()) {
             interlude.drag_generic(x, y);
             return true;
@@ -4099,6 +4110,7 @@ impl GameUi {
         let over = if dragging { None } else { self.window_under(x, y) };
         self.keys.hover(over, &self.shortcut);
         if let Some((WindowId::CHAT, lx, ly)) = over
+            && !self.chat.read_only
             && (if self.shortcut.modern.is_some() {crate::ui_modern::chat_option_rect(self.chat.height)}else{self.chat.option_rect()}).contains(lx, ly)
             && !self.chat.option_tooltip.is_empty()
         {
@@ -4106,6 +4118,7 @@ impl GameUi {
         }
         if let Some((WindowId::CHAT, lx, ly)) = over
             && self.shortcut.modern.is_none()
+            && !self.chat.read_only
             && self.chat.messenger_rect().contains(lx, ly)
             && !self.chat.messenger_tooltip.is_empty()
         {
@@ -4403,7 +4416,22 @@ impl GameUi {
 
     /// The party in the columns it has on this screen.
     fn arranged_party(&self, views: &WorldViews) -> PartyView {
-        PartyView { columns: self.party_cache.columns, no_buffs: self.party_cache.no_buffs, ..views.party.clone() }
+        PartyView { columns: self.party_cache.columns, no_buffs: self.party_cache.no_buffs, hovered: self.hovered_member(), ..views.party.clone() }
+    }
+
+    /// The member of the party under the mouse, or tapped last on a phone.
+    pub(crate) fn hovered_member(&self) -> Option<usize> {
+        if self.pointer_gone {
+            return None;
+        }
+        let (id, x, y) = self.window_under(self.cursor.0, self.cursor.1).filter(|(id, _, _)| *id == WindowId::PARTY_STATUS)?;
+        let width = self.desktop.window(id)?.rect.w;
+        (0..self.party_cache.members.len()).find(|index| self.party_cache.cell(*index, width).is_some_and(|cell| cell.contains(x, y)))
+    }
+
+    /// The mouse has left the picture, and nothing is under it any more.
+    pub fn pointer_left(&mut self) {
+        self.pointer_gone = true;
     }
 
     fn party_hit_at(&self, rect: Rect, x: i32, y: i32) -> Option<PartyHit> {
@@ -4426,6 +4454,7 @@ impl GameUi {
             loot_rule: 0,
             columns,
             no_buffs: self.party_cache.no_buffs,
+            hovered: None,
         };
         probe.hit(x - rect.x, y - rect.y, rect.w)
     }

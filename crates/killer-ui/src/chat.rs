@@ -207,6 +207,8 @@ pub enum FilterHit {
     Cancel,
 }
 
+const CHAT_ANNOUNCEMENT: i32 = 10;
+const CHAT_CRITICAL_ANNOUNCEMENT: i32 = 18;
 pub const SYSTEM_GROUP_BROADCAST: u32 = 2;
 pub const SYSTEM_GROUP_DAMAGE: u32 = 3;
 pub const SYSTEM_GROUP_PETITION: u32 = 6;
@@ -612,6 +614,8 @@ pub struct ChatView {
     pub input_drag: bool,
     pub lists: [Vec<ChatEntry>; 5],
     pub prefiltered: bool,
+    /// Somebody only watches: no line to write in and none of its buttons.
+    pub read_only: bool,
 }
 
 pub const LIST_CAPACITY: usize = 200;
@@ -667,6 +671,7 @@ impl ChatView {
             input_drag: false,
             lists: Default::default(),
             prefiltered: false,
+            read_only: false,
         }
     }
 
@@ -704,11 +709,16 @@ impl ChatView {
     }
 
     pub fn visible_lines(&self) -> usize {
-        ((self.height - CHAT_FOOTER - LIST_BOTTOM_INSET) / CHAT_LINE).max(0) as usize
+        ((self.list_height() - LIST_BOTTOM_INSET) / CHAT_LINE).max(0) as usize
+    }
+
+    /// The tabs and the line to write in. Whoever only watches has no such line.
+    pub fn footer(&self) -> i32 {
+        if self.read_only { TAB_SIZE.1 } else { CHAT_FOOTER }
     }
 
     pub fn list_height(&self) -> i32 {
-        self.height - CHAT_FOOTER
+        self.height - self.footer()
     }
 
     pub fn offset(&self) -> usize {
@@ -741,6 +751,11 @@ impl ChatView {
         true
     }
 
+    pub fn scroll_release(&mut self) {
+        self.scroll_pressed = None;
+        self.scroll_grab = None;
+    }
+
     pub fn scroll_drag_to(&mut self, y: i32) -> bool {
         let Some(grab) = self.scroll_grab else { return false };
         self.settle();
@@ -751,11 +766,25 @@ impl ChatView {
     }
 
     pub fn background_rows(&self) -> i32 {
-        ((self.height - CHAT_HEADER - CHAT_BELOW - CHAT_FOOTER) / CHAT_LINE).max(0)
+        ((self.list_height() - CHAT_HEADER - CHAT_BELOW) / CHAT_LINE).max(0)
     }
 
     pub fn size(&self) -> (i32, i32) {
         (CHAT_WIDTH, self.height)
+    }
+
+    /// Whether no tab has a line.
+    pub fn is_silent(&self) -> bool {
+        self.lists.iter().all(Vec::is_empty)
+    }
+
+    /// The tab to open for somebody who hasn't picked one: where someone spoke, else where the messages of the system are.
+    pub fn liveliest_tab(&self) -> Option<usize> {
+        // Announcements come from the server, and every tab shows them.
+        let spoken = |entry: &ChatEntry| ![CHAT_SYSTEM, CHAT_ANNOUNCEMENT, CHAT_CRITICAL_ANNOUNCEMENT].contains(&entry.kind);
+        let log = |entry: &ChatEntry| entry.kind == CHAT_SYSTEM && ![SYSTEM_GROUP_BROADCAST, SYSTEM_GROUP_PETITION].contains(&entry.group);
+        let first = |wanted: &dyn Fn(&ChatEntry) -> bool| self.lists.iter().position(|list| list.iter().any(wanted));
+        first(&spoken).or_else(|| first(&log)).or_else(|| first(&|_| true))
     }
 
     pub fn select_tab(&mut self, tab: usize) {
@@ -868,7 +897,7 @@ impl ChatView {
     }
 
     pub fn tab_at(&self, x: i32, y: i32) -> Option<usize> {
-        let footer_y = self.height - CHAT_FOOTER;
+        let footer_y = self.list_height();
         if y < footer_y || y >= footer_y + TAB_SIZE.1 {
             return None;
         }
@@ -1134,16 +1163,32 @@ impl ChatView {
             .collect()
     }
 
+    fn paint_controls(&self, list: &mut DrawList, x: i32, y: i32) {
+        let icon_y = y + self.height - IME_BOTTOM_INSET;
+        list.draw_texture(x + IME_X, icon_y, IME_SIZE, IME_SIZE, 0, 0, IME_SIZE, IME_SIZE, CHATTING_IME_EN, 1.0);
+        let option = self.option_rect();
+        let option_texture = if self.filter_open { CHATTING_OPTION_DOWN } else { CHATTING_OPTION };
+        list.draw_texture(x + option.x, y + option.y, option.w, option.h, 0, 0, option.w, option.h, option_texture, 1.0);
+        let messenger = self.messenger_rect();
+        list.draw_texture(x + messenger.x, y + messenger.y, messenger.w, messenger.h, 0, 0, messenger.w, messenger.h, MESSENGER_NORMAL, 1.0);
+    }
+
     pub fn paint(&self, list: &mut DrawList, x: i32, y: i32, lines: &[ChatEntry], font: &BitmapFont, alpha: f32) {
-        let below_y = y + self.height - CHAT_FOOTER - CHAT_BELOW;
-        let footer_y = y + self.height - CHAT_FOOTER;
+        let footer_y = y + self.list_height();
+        let below_y = footer_y - CHAT_BELOW;
         list.draw_texture(x, y, CHAT_WIDTH, CHAT_HEADER, 0, 0, CHAT_WIDTH, CHAT_HEADER, CHATTING_BACK2, alpha);
         for i in 0..self.background_rows() {
             let row_y = y + CHAT_HEADER + CHAT_LINE * i;
             list.draw_texture(x, row_y, CHAT_WIDTH, CHAT_LINE, 0, 0, CHAT_WIDTH, CHAT_LINE, CHATTING_BACK3, alpha);
         }
+        let rest_y = y + CHAT_HEADER + CHAT_LINE * self.background_rows();
+        if self.read_only && rest_y < below_y {
+            // Without the line to write in the height is no whole number of rows any more.
+            list.draw_texture(x, rest_y, CHAT_WIDTH, below_y - rest_y, 0, 0, CHAT_WIDTH, below_y - rest_y, CHATTING_BACK3, alpha);
+        }
         list.draw_texture(x, below_y, CHAT_WIDTH, CHAT_BELOW, 0, 0, CHAT_WIDTH, CHAT_BELOW, CHATTING_BACK4, alpha);
-        list.draw_texture(x, footer_y, CHAT_WIDTH, CHAT_FOOTER, 0, 0, CHAT_WIDTH, CHAT_FOOTER, CHATTING_BACK1, alpha);
+        let footer = self.footer();
+        list.draw_texture(x, footer_y, CHAT_WIDTH, footer, 0, 0, CHAT_WIDTH, footer, CHATTING_BACK1, alpha);
 
         let (gw, gh) = SIZE_CONTROL_SIZE;
         list.draw_texture(x + SIZE_CONTROL_POS.0, y + SIZE_CONTROL_POS.1, gw, gh, 0, 0, gw, gh, CHATTING_SIZE_CONTROL, 1.0);
@@ -1160,14 +1205,9 @@ impl ChatView {
                 list.draw_texture(x + tab_x, footer_y, tw, th, 0, 0, tw, th, CHATTING_TAB_SPLIT, 1.0);
             }
         }
-        let icon_y = y + self.height - IME_BOTTOM_INSET;
-        list.draw_texture(x + IME_X, icon_y, IME_SIZE, IME_SIZE, 0, 0, IME_SIZE, IME_SIZE, CHATTING_IME_EN, 1.0);
-        let option = self.option_rect();
-        let option_texture = if self.filter_open { CHATTING_OPTION_DOWN } else { CHATTING_OPTION };
-        list.draw_texture(x + option.x, y + option.y, option.w, option.h, 0, 0, option.w, option.h, option_texture, 1.0);
-        let messenger = self.messenger_rect();
-        list.draw_texture(x + messenger.x, y + messenger.y, messenger.w, messenger.h, 0, 0, messenger.w, messenger.h, MESSENGER_NORMAL, 1.0);
-
+        if !self.read_only {
+            self.paint_controls(list, x, y);
+        }
         let empty = self.detached[self.active_tab.min(4)];
         let rows = if empty { std::sync::Arc::new(Vec::new()) } else { self.cached_rows(lines, font) };
         let visible = self.visible_lines();
@@ -1185,6 +1225,9 @@ impl ChatView {
         }
         crate::list_scroll::paint(list, x, y, self.list_height(), crate::list_scroll::ListScrollState { total: rows.len(), visible, offset, pressed: self.scroll_pressed });
 
+        if self.read_only {
+            return;
+        }
         let input_x = x + INPUT_X + INPUT_TEXT_INSET;
         let input_y = y + self.height - INPUT_BOTTOM_INSET + INPUT_TEXT_INSET;
         let input_width = INPUT_WIDTH - INPUT_TEXT_INSET;

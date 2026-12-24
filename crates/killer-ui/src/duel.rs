@@ -4,7 +4,7 @@
 use crate::draw::DrawList;
 use crate::font::BitmapFont;
 use crate::frame::{FrameCtrl, FrameMode};
-use crate::party::{CELL_HEIGHT, CELL_STEP, CELL_X, CLICK_RIGHT_INSET, PartyMemberView, paint_member};
+use crate::party::{CELL_HEIGHT, CELL_STEP, CELL_X, CLICK_RIGHT_INSET, ClassLabel, PartyMemberView, paint_member};
 use crate::window::{Rect, WindowId};
 
 pub const WINDOW_ID: WindowId = WindowId(0x10000 + 90);
@@ -82,7 +82,7 @@ impl DuelView {
         FrameCtrl::new(FrameMode::VerticalGrip).paint(list, x, y, w, h, font, alpha);
         for (index, member) in self.opponents.iter().take(MAX_ROWS).enumerate() {
             let cell = self.columns.cell(index);
-            paint_member(list, x + cell.x, y + cell.y, cell.w, member, false, font, alpha);
+            paint_member(list, x + cell.x, y + cell.y, cell.w, member, ClassLabel::Always, false, font, alpha);
         }
     }
 }

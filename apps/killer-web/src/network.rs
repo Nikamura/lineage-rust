@@ -37,6 +37,16 @@ pub enum WayBack {
     NotYet,
 }
 
+/// The names of the commands that were held back, and how often.
+#[derive(Default)]
+pub struct Withheld(pub std::collections::BTreeMap<String,u32>);
+
+impl Withheld {
+    pub fn note(&mut self, command: &impl std::fmt::Debug) {
+        *self.0.entry(format!("{command:?}").split([' ','{','(']).next().unwrap_or_default().into()).or_default()+=1;
+    }
+}
+
 #[derive(Default)]
 pub struct Network {
     login: Option<Login>,
@@ -52,6 +62,8 @@ pub struct Network {
     pub disconnect_pending: bool,
     /// Watching somebody else play (`Game::replaying`).
     pub spectating: bool,
+    /// Commands that something made for the server while watching. None has left (`command`), and none should be made.
+    pub withheld: Withheld,
     refused: Option<Refused>,
     server: Option<u8>,
     character: Option<String>,
@@ -196,6 +208,8 @@ impl Network {
     }
 
     pub fn command(&mut self,command: NetCommand) -> Result<(),String> {
+        // Whoever watches has nobody to tell anything.
+        if self.spectating {self.withheld.note(&command);return Ok(());}
         if matches!(command,NetCommand::Restart | NetCommand::Logout | NetCommand::Shutdown) {self.leaving=true;}
         if let Some(game)=&mut self.game && let Some(bytes)=game.command(command)? {self.outgoing.push(bytes);}
         Ok(())
@@ -229,6 +243,17 @@ mod tests {
         list.extend(7777u32.to_le_bytes());
         list.extend([0,1,3,0,9,0,u8::from(online),0,0,0,0,0]);
         answer(network,&list).unwrap();
+    }
+
+    #[test]
+    fn a_viewer_tells_the_server_nothing() {
+        let mut network=Network::default();
+        network.spectate();
+        for command in [NetCommand::Appearing,NetCommand::TargetUnselect,NetCommand::RequestItemList,NetCommand::Validate {position:[1,2,3],heading:0},NetCommand::Logout] {
+            network.command(command).unwrap();
+        }
+        assert!(network.drain().is_empty() && !network.leaving);
+        assert!(network.withheld.0.keys().eq(["Appearing","Logout","RequestItemList","TargetUnselect","Validate"]));
     }
 
     #[test]

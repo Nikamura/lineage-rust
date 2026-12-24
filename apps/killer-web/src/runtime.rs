@@ -140,6 +140,12 @@ pub struct Runtime {
     console_mark: crate::ui_olympiad::ConsoleMark,
     pub online: bool,
     pub spectating: bool,
+    /// Where a viewer has the windows and what they opened.
+    pub viewer: crate::viewer::Viewer,
+    /// Pixels of the picture for a point of the page. `scale` is less for a viewer with a small picture.
+    page_scale: f32,
+    /// What the interface wanted done while watching.
+    pub withheld: crate::network::Withheld,
     /// A viewer sees the world and its names, and the windows only on request.
     pub show_interface: bool,
     /// Seconds until the camera may turn by itself again, after the viewer turned it.
@@ -262,7 +268,7 @@ impl Runtime {
         let abnormal=crate::abnormal_host::AbnormalStates::prepared(&mut client);
         slices::breathe().await;
         Ok(Self { layout,mobile:Default::default(),joystick:Default::default(),joystick_sent:None,surface_size:size,client,audio,audio_frame:None,audio_time:0.0,world,ui,orbit,ground,trace,tables,cache:{let mut cache=CharacterCache::default();cache.set_sound_config(sound_config);cache},items:Default::default(),fences:Default::default(),ferries:Default::default(),carried_to:None,ship_requests:Vec::new(),sound_bank:Default::default(),interface_sounds:Default::default(),shakes:Default::default(),fade:Default::default(),fade_shown:false,effects:Default::default(),flying_classes:Default::default(),abnormal,shared,walk_warned:Default::default(),walk_state,marks:Default::default(),level,zones,neighbours,held:None,place_owed:false,map_failure:None,picture_gone:false,moving_trace:Default::default(),options,video:None,labels:Vec::new(),lights,display,
-            bank:TextureBank::new(),radar_toggle:false,binds,modern,context:egui::Context::default(),painter:egui_wgpu::Renderer::new(&device,format,Default::default()),chat:Vec::new(),crest_request:None,scale,tile:killer_assets::tiles::tile_name(anchor.x,anchor.y),online:spawn.is_some(),spectating:false,show_interface:false,camera_rest:0.0,camera_turn:0.0,camera_check:0.0,director:None,disconnect_accepted:false,leave_requested:false,exit_requested:false,keyboard_moving:false,walk_keys:Default::default(),keyboard_sent:None,turn_keys:0.0,cursor:None,hovered:None,loading_profile:[setup_ms,ui_ms-setup_ms,started.elapsed().as_secs_f64()*1000.0-ui_ms],profile:[0.0;4],profile_frames:0,load_worst:0.0,load_total:0.0,loads:0,inflight:Default::default(),item_queue:Default::default(),texture_queue:Default::default(),grass_queue:Default::default(),tile_work:Default::default(),collision_ahead:Default::default(),banks_age:0.0,zone_music:Default::default(),music_zone:None,music_times,fishing_host:Default::default(),fishing_target:None,appendix:Default::default(),windows_age:0.0,unseen_age:0.0,windows_saved:None,console_mark:Default::default() })
+            bank:TextureBank::new(),radar_toggle:false,binds,modern,context:egui::Context::default(),painter:egui_wgpu::Renderer::new(&device,format,Default::default()),chat:Vec::new(),crest_request:None,scale,page_scale:scale,withheld:Default::default(),viewer:Default::default(),tile:killer_assets::tiles::tile_name(anchor.x,anchor.y),online:spawn.is_some(),spectating:false,show_interface:false,camera_rest:0.0,camera_turn:0.0,camera_check:0.0,director:None,disconnect_accepted:false,leave_requested:false,exit_requested:false,keyboard_moving:false,walk_keys:Default::default(),keyboard_sent:None,turn_keys:0.0,cursor:None,hovered:None,loading_profile:[setup_ms,ui_ms-setup_ms,started.elapsed().as_secs_f64()*1000.0-ui_ms],profile:[0.0;4],profile_frames:0,load_worst:0.0,load_total:0.0,loads:0,inflight:Default::default(),item_queue:Default::default(),texture_queue:Default::default(),grass_queue:Default::default(),tile_work:Default::default(),collision_ahead:Default::default(),banks_age:0.0,zone_music:Default::default(),music_zone:None,music_times,fishing_host:Default::default(),fishing_target:None,appendix:Default::default(),windows_age:0.0,unseen_age:0.0,windows_saved:None,console_mark:Default::default() })
     }
 
     pub fn ground_diagnostic(&self) -> Option<serde_json::Value> {
@@ -566,7 +572,42 @@ impl Runtime {
         if let Some(video)=&mut self.video {video.resize(size);}
         self.surface_size = size;
         self.scale = scale;
+        self.page_scale = scale;
         self.ui.resized(((size.0 as f32 / scale) as i32,(size.1 as f32 / scale) as i32));
+    }
+
+    /// A small picture has a smaller interface.
+    fn fit_viewer(&mut self) {
+        if !self.show_interface {
+            if self.scale!=self.page_scale {self.resize(self.surface_size,self.page_scale);}
+            return;
+        }
+        let (scale,size)=crate::viewer::fit(self.surface_size,self.page_scale);
+        if scale==self.scale && size==self.ui.desktop.size {return;}
+        self.scale=scale;
+        self.ui.resized(size);
+    }
+
+    /// From points of the page to those of the interface.
+    fn viewer_point(&self,x: f32,y: f32) -> (i32,i32) {
+        let ratio=self.page_scale/self.scale;
+        ((x*ratio) as i32,(y*ratio) as i32)
+    }
+
+    /// Whether what a viewer does with the mouse is meant for the picture instead of a window.
+    pub fn viewer_pointer(&mut self,kind: &str,x: f32,y: f32,button: i32) -> bool {
+        if !self.show_interface {return true;}
+        let (x,y)=self.viewer_point(x,y);
+        self.viewer.pointer(&mut self.ui,kind,x,y,button)
+    }
+
+    pub fn viewer_wheel(&mut self,x: i32,y: i32,ticks: f32) -> bool {
+        let (x,y)=self.viewer_point(x as f32,y as f32);
+        self.show_interface && self.viewer.wheel(&mut self.ui,x,y,ticks)
+    }
+
+    pub fn viewer_key(&mut self,vk: u32) {
+        if self.show_interface {self.viewer.key(vk);}
     }
 
     pub fn direct(&mut self,on: bool) {
@@ -842,6 +883,11 @@ impl Runtime {
         use crate::ui_keys::UiCommand;
         let mut outgoing=Vec::new();
         for command in self.ui.take_commands() {
+            // A viewer hears and reads what the interface has to say. It does nothing for them.
+            if self.spectating && !matches!(command,UiCommand::InterfaceSound(_) | UiCommand::InterfaceSoundNamed(_) | UiCommand::SystemMessage(_) | UiCommand::ColoredSystemMessage {..} | UiCommand::Log(_)) {
+                if let UiCommand::Net(command)=&command {self.withheld.note(command);} else {self.withheld.note(&command);}
+                continue;
+            }
             match command {
                 UiCommand::Net(killer_world::NetCommand::AutoSoulShot {item_id,enable}) if !self.online && self.layout.is_some()=>{
                     self.world.apply_world(&killer_world::WorldEvent::AutoSoulShot(l2_net::game::AutoSoulShot {values:[item_id,i32::from(enable)]}));
@@ -1212,6 +1258,7 @@ impl Runtime {
         self.profile[2]+=started.elapsed().as_secs_f64()*1000.0;
         let started=Instant::now();
         self.modern.sync(&mut self.ui);
+        if self.spectating {self.fit_viewer();}
         self.sync_video_page();
         self.ui.sync_windows(&self.world,Some(&self.tables),Instant::now());
         if let Some(layout)=self.layout {
@@ -1275,8 +1322,12 @@ impl Runtime {
         } else if self.fishing_target.take().is_some() {
             renderer.clear_ui_external_texture(killer_ui::fishing::VIEWPORT_TEXTURE);
         }
+        if self.spectating {
+            self.viewer.arrange(&mut self.ui,target.is_some());
+            self.ui.keys.hidden = !self.show_interface;
+            if let Some(radar)=self.ui.desktop.window(killer_ui::window::WindowId::RADAR) {renderer.set_radar_origin((radar.rect.x.max(0) as u32,radar.rect.y.max(0) as u32));}
+        }
         self.ui.desktop.raise_newly_shown();
-        if self.spectating {self.ui.keys.hidden=!self.show_interface;}
         let mut list = self.ui.frame(&self.world,&self.labels,&self.chat,target.as_ref(),&views);
         if let Some(layout)=self.layout {
             let anchor=self.world.targeted().and_then(|e| {
