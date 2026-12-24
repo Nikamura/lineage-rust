@@ -383,6 +383,7 @@ impl Session {
             l2_net::game::OP_EX_PACKET if in_world && l2_net::game::read_ex_subopcode(body).ok() == Some(il::EX_CURSED_WEAPON_LOCATION) => {
                 world(il::read_ex_cursed_weapon_location(body).map(WorldEvent::CursedWeaponLocation))
             }
+            l2_net::game::OP_EX_PACKET if in_world => return crate::interlude_ex::read(body).map(world),
             _ => return None,
         })
     }

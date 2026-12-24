@@ -857,6 +857,7 @@ pub struct GameUi {
     pub zone_title_font: Option<TrueTypeFont>,
     pub true_fonts: killer_ui::true_font::TrueFonts,
     pub zone_title: Option<(ZoneTitleView, Instant)>,
+    pub screen_message: Option<killer_ui::screen_message::ScreenMessageView>,
     zone_tracker: zone_title::ZoneTracker,
     zone_clock: Option<Instant>,
     html_clock: Option<(Instant, u32)>,
@@ -1248,6 +1249,7 @@ impl GameUi {
             zone_title_font: None,
             true_fonts: Default::default(),
             zone_title: None,
+            screen_message: None,
             zone_tracker: Default::default(),
             zone_clock: None,
             html_clock: None,
@@ -1879,7 +1881,27 @@ impl GameUi {
         }
     }
 
+    /// A message in the middle of the screen takes the place of the one before it.
+    fn show_screen_message(&mut self, message: &l2_net::game::interlude_screen::ScreenMessage) {
+        let text = match &message.system {
+            Some((id, args)) => system_text(self.html_tables.as_deref(), *id as u32, args),
+            None => message.text.clone(),
+        };
+        self.screen_message = Some(killer_ui::screen_message::ScreenMessageView::new(
+            &text, message.position, message.size, message.effect, message.time_ms, message.fade,
+        ));
+    }
+
+    fn paint_screen_message(&self, list: &mut DrawList) {
+        if let Some(message) = &self.screen_message {
+            message.paint(list, self.desktop.size, if message.is_small() { &self.small } else { &self.large });
+        }
+    }
+
     pub fn tick_edit_boxes(&mut self, now: Instant) {
+        if self.screen_message.as_mut().is_some_and(|message| !message.tick(now)) {
+            self.screen_message = None;
+        }
         self.tick_html_forms(now);
         self.keys.multisell.tick(now);
         self.keys.manor_setting.tick(now);
@@ -2089,6 +2111,7 @@ impl GameUi {
         if self.shortcut.modern.is_none() && let Some(window) = self.desktop.window(WindowId::CHAT).filter(|w| w.visible) {
             self.chat.paint_filter(&mut list, window.rect.x, window.rect.y, &self.small);
         }
+        self.paint_screen_message(&mut list);
         let party_tip = self.desktop.window(WindowId::MAP_COVER).filter(|window| window.visible).and_then(|_| {
             let (name, (lx, ly)) = self.keys.minimap.party_tooltip()?;
             let tip = killer_ui::tooltip::Tooltip { name, compact: true, anchor: Some((WindowId::MAP_COVER, (lx, ly))), ..Default::default() };
@@ -2585,6 +2608,9 @@ impl GameUi {
         self.keys.messenger.world_event(event, world, &mut self.desktop, &self.small);
         if let (killer_world::WorldEvent::BossRecord(record), Some(interlude)) = (event, self.interlude.as_mut()) {
             interlude.script_event(crate::ui_interlude::EVENT_RAID_RECORD, &crate::interlude_script::events::raid_record_param(record));
+        }
+        if let killer_world::WorldEvent::ScreenMessage(message) = event {
+            self.show_screen_message(message);
         }
         if let killer_world::WorldEvent::ShowBoard(board) = event {
             self.show_board(board.as_ref().map(|board| (board.links.as_slice(), board.html.as_str())));
@@ -6720,6 +6746,29 @@ pub(crate) mod tests {
         ).unwrap();
         assert!(!hidden.desktop.window(WindowId::SYSTEM_MSG).unwrap().visible);
         assert_eq!(hidden.desktop.window(WindowId::SYSTEM_MSG).unwrap().rect, Rect::new(0, 720 - 187 - 130, 348, 125));
+    }
+
+    #[test]
+    fn a_screen_message_shows_for_its_time_and_a_new_one_takes_its_place() {
+        use l2_net::game::interlude_screen::ScreenMessage;
+        let mut ui = game_ui((1280, 720));
+        let large = |ui: &GameUi| ui.frame(&world(), &[], &[], None, &WorldViews::default()).quads.iter().filter(|q| q.texture == "L2Font-e.LargeFont-e").count();
+        let before = large(&ui);
+        let show = |ui: &mut GameUi, text: &str| {
+            let message = ScreenMessage { text: text.into(), position: 2, time_ms: 3000, ..Default::default() };
+            ui.world_event(&killer_world::WorldEvent::ScreenMessage(message), &world());
+        };
+        let now = Instant::now();
+        show(&mut ui, "Five");
+        ui.tick_edit_boxes(now);
+        // every letter has its shadow
+        assert_eq!(large(&ui), before + 8);
+        show(&mut ui, "Go");
+        ui.tick_edit_boxes(now + Duration::from_secs(2));
+        assert_eq!(large(&ui), before + 4);
+        ui.tick_edit_boxes(now + Duration::from_secs(5));
+        assert_eq!(large(&ui), before);
+        assert!(ui.screen_message.is_none());
     }
 
     #[test]
