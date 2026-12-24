@@ -57,6 +57,9 @@ const CHAT_FILTER_INI: &str = "chatfilter.ini";
 const TTFONTINFO_INI: &str = "ttfontinfo.ini";
 pub const PARTY_INVITE_SYSMSG: [u32; 5] = [572, 573, 967, 968, 969];
 pub const PLEDGE_INVITE_SYSMSG: u32 = 67;
+/// `HandleDuelAskStart` of the Interlude interface.
+pub const DUEL_SYSMSG: u32 = 1938;
+pub const PARTY_DUEL_SYSMSG: u32 = 1939;
 /// "Are you sure you wish to delete the macro?" — `pushl $0x33c` em `0x100a9b47`.
 pub const DELETE_MACRO_SYSMSG: u32 = 0x33c;
 pub const ALLIANCE_INVITE_SYSMSG: u32 = 527;
@@ -177,6 +180,7 @@ pub enum DialogAnswer {
     ManorSetting,
     JoinPledge,
     JoinParty,
+    Duel { party: bool },
     JoinAlliance,
     Confirm { message_id: i32, requester: i32 },
     Notice,
@@ -233,6 +237,10 @@ impl ActiveDialog {
     }
 }
 
+/// The server forgets a challenge after 15 seconds and keeps one request for each player, whatever it is about. A later answer
+/// would go to the next one who asks something, so there is none from here on.
+const DUEL_ANSWER_LIMIT_MS: i32 = 13_000;
+
 pub const OLYMPIAD_MAX_SKILL_ID: i32 = 1999;
 pub const OLYMPIAD_USE_SYSMSG: u32 = 46;
 pub const OLYMPIAD_AVOIDED_SYSMSG: u32 = 42;
@@ -279,6 +287,10 @@ pub fn dialog_request(
                 .map_or_else(String::new, |id| system_text(tables, *id, &[text(&ask.requestor_name)]));
             let view = DialogView::new(DialogKind::YesNo, &message);
             (typed(view, DIALOG_TYPE_PARTY), DialogAnswer::JoinParty, WindowId::DIALOG_BOTTOM)
+        }
+        Dialog::Duel { challenger, party, .. } => {
+            let message = system_text(tables, if *party { PARTY_DUEL_SYSMSG } else { DUEL_SYSMSG }, &[text(challenger)]);
+            (DialogView::new(DialogKind::YesNo, &message), DialogAnswer::Duel { party: *party }, WindowId::DIALOG_BOTTOM)
         }
         Dialog::JoinPledge(ask) => {
             let args = [text(&name_of(ask.requestor_id)), text(&ask.pledge_name)];
@@ -651,7 +663,7 @@ impl GameUi {
         if let Some(answer) = self.death_answer.take() {
             return Some(answer);
         }
-        if let Some(timed_out) = self.dialog_timed_out(now) {
+        if let Some(timed_out) = self.dialog_timed_out(now, !world.dialogs.pending.is_empty()) {
             return Some(timed_out);
         }
         let replaceable = self.dialog.as_ref().is_some_and(|d| {
@@ -672,7 +684,9 @@ impl GameUi {
                 None
             };
             if let Some(replaced) = replaced {
-                let keeps_silent = matches!(replaced.answer, DialogAnswer::Confirm { message_id: CONFIRM_NOT_CANCELLED_SYSMSG, .. });
+                // A "no" to a challenge could reach whoever asked after it.
+                let keeps_silent =
+                    matches!(replaced.answer, DialogAnswer::Confirm { message_id: CONFIRM_NOT_CANCELLED_SYSMSG, .. } | DialogAnswer::Duel { .. });
                 return (!keeps_silent).then_some(KeyAction::Dialog(replaced.answer, false));
             }
         }
@@ -1466,6 +1480,10 @@ impl GameUi {
         let (mut view, answer, window) = dialog_request(dialog, world, tables);
         view.timer_elapsed_ms = (!matches!(dialog, Dialog::AllianceWar { start: false, .. })).then_some(0);
         self.show_dialog_view(view, answer, window, now);
+        // The time runs from the question, also when it had to wait for another dialog.
+        if let (Dialog::Duel { asked, .. }, Some(active)) = (dialog, self.dialog.as_mut()) {
+            active.opened = *asked;
+        }
     }
 
     fn show_dialog_view(&mut self, mut view: DialogView, answer: DialogAnswer, window: WindowId, now: Instant) {
@@ -1565,6 +1583,11 @@ impl GameUi {
     }
 
     fn finish_dialog(&mut self, accept: bool) -> KeyAction {
+        // A click on a question that ran out, before the next frame takes it away.
+        if self.dialog.as_ref().is_some_and(|d| matches!(d.answer, DialogAnswer::Duel { .. }) && d.elapsed_ms(Instant::now()) >= DUEL_ANSWER_LIMIT_MS) {
+            self.close_dialog();
+            return KeyAction::Consumed;
+        }
         if accept
             && let Some(dialog) = self.dialog.as_mut()
             && dialog.answer == DialogAnswer::PetName
@@ -1726,20 +1749,24 @@ impl GameUi {
         }
     }
 
-    pub fn dialog_timed_out(&mut self, now: Instant) -> Option<KeyAction> {
+    /// `newer`: another question is already waiting.
+    pub fn dialog_timed_out(&mut self, now: Instant, newer: bool) -> Option<KeyAction> {
+        let refusal = |dialog: ActiveDialog| {
+            let silent = matches!(dialog.answer, DialogAnswer::Duel { .. }) && (newer || dialog.elapsed_ms(now) >= DUEL_ANSWER_LIMIT_MS);
+            (!silent).then_some(KeyAction::Dialog(dialog.answer, false))
+        };
         let expired = |dialog: &ActiveDialog| dialog.view.timer_elapsed_ms.is_some() && dialog.elapsed_ms(now) >= dialog::TIMER_TOTAL_MS;
         if self.parked_dialog.as_ref().is_some_and(expired) {
             let dialog = self.parked_dialog.take()?;
             if let Some(w) = self.desktop.window_mut(dialog.window) {
                 w.visible = false;
             }
-            return Some(KeyAction::Dialog(dialog.answer, false));
+            return refusal(dialog);
         }
         if !self.dialog.as_ref().is_some_and(expired) {
             return None;
         }
-        let dialog = self.close_dialog()?;
-        Some(KeyAction::Dialog(dialog.answer, false))
+        refusal(self.close_dialog()?)
     }
 
     fn html_link_message_at(&self, id: WindowId, x: i32, y: i32) -> Option<String> {
@@ -2302,6 +2329,7 @@ impl GameUi {
     }
 
     pub fn sync_windows(&mut self, world: &World, tables: Option<&DatTables>, now: killer_platform::time::Instant) {
+        self.keys.duel.sync(world, &mut self.desktop);
         self.keys.target_skills = match world.targeted().map(|entity| &entity.kind) {
             Some(EntityKind::Npc { npc_id, .. }) if self.target_expanded => npc_skills(tables, *npc_id).into_iter().map(|(id, _)| id).collect(),
             _ => Vec::new(),
@@ -2379,6 +2407,7 @@ impl GameUi {
             self.keys.party_looting = runtime.console_looting;
         }
         self.keys.sync(world, tables, &mut self.shortcut, now);
+        self.keys.sync_refine(tables, &self.desktop, now);
         if let (Some(tables), Some(me)) = (tables, world.me.as_ref()) {
             self.update_zone(tables, (me.position.x, me.position.y, me.position.z), now);
         }
@@ -5076,6 +5105,7 @@ pub fn dialog_command(answer: DialogAnswer, accept: bool) -> Option<NetCommand> 
         }
         DialogAnswer::JoinPledge => NetCommand::AnswerJoinPledge { accept },
         DialogAnswer::JoinParty => NetCommand::AnswerJoinParty { accept },
+        DialogAnswer::Duel { party } => NetCommand::Duel(l2_net::game::interlude_duel::DuelRequest::Answer { party, accept }),
         DialogAnswer::JoinAlliance => NetCommand::AnswerJoinAlly { accept },
         DialogAnswer::JoinMpcc => NetCommand::ExAcceptJoinMpcc { accept },
         DialogAnswer::Confirm { message_id, requester } => NetCommand::DlgAnswer { message_id, answer: i32::from(accept), requester },
@@ -5199,6 +5229,60 @@ pub(crate) fn fixture_ui(size: (i32, i32)) -> GameUi {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    #[test]
+    fn a_challenge_that_ran_out_is_not_answered_to_the_next_challenger() {
+        let mut ui = game_ui((1024, 768));
+        let mut world = World::default();
+        let start = Instant::now();
+        let ask = |name: &str, asked| Dialog::Duel { challenger: name.into(), party: false, asked };
+        let after = |seconds| start + Duration::from_secs(seconds);
+        let no = Some(KeyAction::Dialog(DialogAnswer::Duel { party: false }, false));
+
+        world.dialogs.push(ask("Anna", start));
+        assert_eq!(ui.tick_dialog(&mut world, None, start), None);
+        assert_eq!(ui.tick_dialog(&mut world, None, after(10)), no, "in time");
+        assert!(ui.dialog.is_none());
+
+        // The page slept, and Clara asked meanwhile.
+        world.dialogs.push(ask("Anna", start));
+        ui.tick_dialog(&mut world, None, start);
+        world.dialogs.push(ask("Clara", after(20)));
+        for _ in 0..3 {
+            assert_eq!(ui.tick_dialog(&mut world, None, after(20)), None);
+        }
+        assert_eq!(ui.dialog.as_ref().map(|dialog| dialog.opened), Some(after(20)));
+        assert_eq!(ui.tick_dialog(&mut world, None, after(29)), None);
+        assert_eq!(ui.tick_dialog(&mut world, None, after(30)), no);
+
+        // Too late, with nobody else in sight yet.
+        world.dialogs.push(ask("Anna", start));
+        ui.tick_dialog(&mut world, None, start);
+        assert_eq!(ui.tick_dialog(&mut world, None, after(16)), None);
+        assert!(ui.dialog.is_none());
+
+        // Clara asks while Anna's question still stands.
+        world.dialogs.push(ask("Anna", start));
+        ui.tick_dialog(&mut world, None, start);
+        world.dialogs.push(ask("Clara", after(5)));
+        for _ in 0..3 {
+            assert_eq!(ui.tick_dialog(&mut world, None, after(5)), None);
+        }
+        assert_eq!(ui.dialog.as_ref().map(|dialog| dialog.opened), Some(after(5)));
+    }
+
+    #[test]
+    fn a_click_on_a_challenge_that_ran_out_sends_nothing() {
+        let mut ui = game_ui((1024, 768));
+        let mut world = World::default();
+        for (age, expected) in [(0, KeyAction::Dialog(DialogAnswer::Duel { party: true }, true)), (14, KeyAction::Consumed)] {
+            let Some(asked) = Instant::now().checked_sub(Duration::from_secs(age)) else { return };
+            world.dialogs.push(Dialog::Duel { challenger: "Anna".into(), party: true, asked });
+            ui.tick_dialog(&mut world, None, asked);
+            assert_eq!(ui.finish_dialog(true), expected);
+            assert!(ui.dialog.is_none());
+        }
+    }
+
     #[test]
     fn a_restored_shortcut_bar_keeps_its_saved_corner_and_one_grown_in_place_keeps_its_bottom() {
         let mut shortcut = ShortcutView::new(false);
@@ -6054,16 +6138,16 @@ pub(crate) mod tests {
         use killer_ui::window_owner::{WindowOwner, WindowParent};
         assert_eq!(ui.desktop.window(WindowId::SYSTEM_MSG).unwrap().owner, Some(WindowOwner { parent: WindowParent::Window(WindowId::CHAT), slot: 0x1a0 }));
         assert_eq!(ui.desktop.window(WindowId::OPTION).unwrap().owner, Some(WindowOwner { parent: WindowParent::SecondaryRoot, slot: 0xf4 }));
-        assert_eq!(ui.desktop.windows.iter().filter(|w| w.owner.is_some_and(|owner| owner.parent == WindowParent::PrimaryRoot)).count(), 92);
+        assert_eq!(ui.desktop.windows.iter().filter(|w| w.owner.is_some_and(|owner| owner.parent == WindowParent::PrimaryRoot)).count(), 94);
         let virtual_root = killer_ui::window_owner::VIRTUAL_ROOT_CHILDREN;
         assert!(ui.desktop.windows.iter().all(|w| w.owner.is_some() || virtual_root.contains(&w.id)));
         assert!(ui.desktop.windows.iter().all(|w| w.registration.is_some() || virtual_root.contains(&w.id)));
         let instances: std::collections::HashSet<_> = ui.desktop.windows.iter().map(Window::instance).collect();
-        assert_eq!(instances.len(), 109);
+        assert_eq!(instances.len(), 111);
         for window in &ui.desktop.windows {
             assert_eq!(ui.desktop.instance(&window.instance()).unwrap().id, window.id);
         }
-        assert_eq!(ui.window_registry.manager.count, 99);
+        assert_eq!(ui.window_registry.manager.count, 101);
         assert_eq!(ui.window_registry.manager.roots.len(), 5);
         for window in ui.desktop.windows.iter().filter(|window| !virtual_root.contains(&window.id)) {
             let instance = window.instance();
@@ -6088,7 +6172,7 @@ pub(crate) mod tests {
             calls.push(ui.desktop.instance(instance).unwrap().registration.unwrap().call_address);
             node = primary.children.next(current);
         }
-        assert_eq!(calls.len(), 92);
+        assert_eq!(calls.len(), 94);
         assert!(calls.windows(2).all(|pair| pair[0] < pair[1]));
     }
 
@@ -8675,6 +8759,7 @@ pub(crate) mod tests {
             body_part: 0,
             enchant: 0,
             custom_type2: 0,
+            augmentation: 0,
         };
         world.inventory.items = vec![item(1, false, 0), item(2, true, 0), item(3, false, 3), item(4, false, 0)];
         world.windows.chosen_item_id = Some(729);
@@ -9127,15 +9212,15 @@ pub(crate) mod tests {
         world.inventory.items = vec![
             l2_net::game::InventoryItem {
                 type1: 0, object_id: 501, item_id: 100, count: 1, type2: 0, custom_type1: 0,
-                equipped: false, body_part: 0, enchant: 3, custom_type2: 0,
+                equipped: false, body_part: 0, enchant: 3, custom_type2: 0, augmentation: 0,
             },
             l2_net::game::InventoryItem {
                 type1: 0, object_id: 502, item_id: 101, count: 1, type2: 0, custom_type1: 0,
-                equipped: false, body_part: 0, enchant: 0, custom_type2: 0,
+                equipped: false, body_part: 0, enchant: 0, custom_type2: 0, augmentation: 0,
             },
             l2_net::game::InventoryItem {
                 type1: 0, object_id: 503, item_id: 102, count: 1, type2: 0, custom_type1: 0,
-                equipped: false, body_part: 0, enchant: 0, custom_type2: 0,
+                equipped: false, body_part: 0, enchant: 0, custom_type2: 0, augmentation: 0,
             },
         ];
 
@@ -9194,7 +9279,7 @@ pub(crate) mod tests {
         let mut world = World { me: Some(me()), ..Default::default() };
         world.inventory.items = vec![l2_net::game::InventoryItem {
             type1: 0, object_id: 900, item_id: 200, count: 1, type2: 0, custom_type1: 0,
-            equipped: true, body_part: l2_net::game::packets::BODY_PART_LR_HAND, enchant: 0, custom_type2: 0,
+            equipped: true, body_part: l2_net::game::packets::BODY_PART_LR_HAND, enchant: 0, custom_type2: 0, augmentation: 0,
         }];
         let event = killer_world::WorldEvent::ChooseInventoryItem(l2_net::game::packets::ChooseInventoryItem { item_id: 729 });
         world.apply_world(&event);
@@ -9217,7 +9302,7 @@ pub(crate) mod tests {
         let mut world = World { me: Some(me()), ..Default::default() };
         world.inventory.items = vec![l2_net::game::InventoryItem {
             type1: 0, object_id: 900, item_id: 200, count: 1, type2: 0, custom_type1: 0,
-            equipped: false, body_part: 0, enchant: 4, custom_type2: 0,
+            equipped: false, body_part: 0, enchant: 4, custom_type2: 0, augmentation: 0,
         }];
         let event = killer_world::WorldEvent::ChooseInventoryItem(l2_net::game::packets::ChooseInventoryItem { item_id: 729 });
         world.apply_world(&event);

@@ -15,7 +15,7 @@ pub const SOLID_ALPHA: f32 = 2.0;
 pub fn is_solid(id: WindowId) -> bool {
     let overlay = matches!(id, WindowId::PET_STATUS | WindowId::SUMMONED_STATUS | WindowId::SYSTEM_MSG | WindowId::ZONE_TITLE | WindowId::OBSERVER
         | WindowId::OLYMPIAD_CONTROL | WindowId::OLYMPIAD_PLAYER_1 | WindowId::OLYMPIAD_PLAYER_2 | WindowId::OLYMPIAD_ABNORMAL_1
-        | WindowId::OLYMPIAD_ABNORMAL_2 | WindowId::OLYMPIAD_TARGET | WindowId::BROADCAST_OBSERVER | WindowId::BROADCAST_GM_MSG
+        | WindowId::OLYMPIAD_ABNORMAL_2 | WindowId::OLYMPIAD_TARGET | crate::duel::WINDOW_ID | WindowId::BROADCAST_OBSERVER | WindowId::BROADCAST_GM_MSG
         | WindowId::BROADCAST_SPECIAL_MSG | WindowId::BROADCAST_TOP | WindowId::BROADCAST_PLAYER_0 | WindowId::BROADCAST_PLAYER_1
         | WindowId::BROADCAST_PARTY_0 | WindowId::BROADCAST_PARTY_1 | WindowId::BROADCAST_MSG);
     !overlay && crate::chat::ChatView::split_tab_of(id.0).is_none()

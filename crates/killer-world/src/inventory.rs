@@ -73,6 +73,7 @@ mod tests {
             body_part,
             enchant: 0,
             custom_type2: 0,
+            augmentation: 0,
         }
     }
 

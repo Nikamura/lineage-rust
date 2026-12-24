@@ -172,7 +172,7 @@ mod tests {
     }
 
     fn stock(object_id: i32, item_id: i32) -> InventoryItem {
-        InventoryItem { type1: 4, object_id, item_id, count: 5, type2: 4, custom_type1: 0, equipped: false, body_part: 0, enchant: 0, custom_type2: 0 }
+        InventoryItem { type1: 4, object_id, item_id, count: 5, type2: 4, custom_type1: 0, equipped: false, body_part: 0, enchant: 0, custom_type2: 0, augmentation: 0 }
     }
 
     #[test]

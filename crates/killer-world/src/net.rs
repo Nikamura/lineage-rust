@@ -196,6 +196,8 @@ pub enum NetCommand {
     BossRecord,
     CursedWeaponList,
     CursedWeaponLocation,
+    Duel(l2_net::game::interlude_duel::DuelRequest),
+    Refine(l2_net::game::interlude_refine::RefineRequest),
     FriendInvite { name: String },
     AnswerFriendInvite { accept: bool },
     FriendList,
@@ -297,6 +299,8 @@ pub fn encode_for(chronicle: l2_dat::Chronicle, command: &NetCommand) -> Option<
             NetCommand::JoinPartyRoomAt { room_id, location } => {
                 return Some(l2_net::game::interlude::request_join_party_room(*room_id, *location));
             }
+            NetCommand::Duel(request) => return Some(request.to_bytes()),
+            NetCommand::Refine(request) => return Some(request.to_bytes()),
             _ => {}
         }
     }
@@ -640,8 +644,9 @@ pub fn encode(command: &NetCommand) -> Option<Vec<u8>> {
         NetCommand::PreviewItem { header, list_id, items } => Some(request_preview_item(*header, *list_id, items)),
         NetCommand::SendFriendMsg { message, receiver } => Some(request_send_friend_msg(message, receiver)),
         NetCommand::ShowMinimap => Some(request_show_minimap()),
-        // Cursed weapons came with Interlude; C4 has no such request.
-        NetCommand::BossRecord | NetCommand::CursedWeaponList | NetCommand::CursedWeaponLocation => None,
+        // Cursed weapons, duels and augmentation came with Interlude; C4 has no such request.
+        NetCommand::BossRecord | NetCommand::CursedWeaponList | NetCommand::CursedWeaponLocation | NetCommand::Duel(_)
+        | NetCommand::Refine(_) => None,
         NetCommand::FriendInvite { name } => Some(request_friend_invite(name)),
         NetCommand::AnswerFriendInvite { accept } => Some(request_answer_friend_invite(*accept)),
         NetCommand::FriendList => Some(request_friend_list()),

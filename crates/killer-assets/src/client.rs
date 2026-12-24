@@ -94,6 +94,7 @@ pub struct DatTables {
     pub mobskillanimgrp: HashMap<(u32, u32), String>,
     pub actions: Vec<Action>,
     pub commandname: HashMap<String, u32>,
+    pub optiondata: HashMap<u32, l2_dat::optiondata::OptionData>,
     pub soulshot: crate::shots::SoulShotData,
     pub musicinfo: HashMap<u32, Vec<String>>,
     pub entereventgrp: HashMap<u32, l2_dat::entereventgrp::EnterEvent>,
@@ -780,6 +781,10 @@ impl Client {
             mobskillanimgrp: mobskillanimgrp::by_npc_skill(self.table("mobskillanimgrp.dat", mobskillanimgrp::read).await?),
             actions: self.table(&language.table_name("actionname"), actionname::read).await?,
             commandname: commandname::by_name(self.table(&language.table_name("commandname"), commandname::read).await?),
+            optiondata: match self.chronicle {
+                l2_dat::Chronicle::Interlude => self.table(&language.table_name("optiondata_client"), l2_dat::optiondata::read).await.unwrap_or_default(),
+                _ => HashMap::new(),
+            },
             soulshot: crate::shots::SoulShotData::parse(&self.read_later(|client| client.read_system_text("soulshot.int")).await.unwrap_or_default()),
             obscene: self.table_as(&language.table_name("obscene"), l2_dat::obscene::read_as).await.unwrap_or_default(),
             musicinfo: self.table("musicinfo.dat", l2_dat::musicinfo::read).await.map(|rows| rows.into_iter().map(|row| (row.id, row.titles)).collect()).unwrap_or_default(),

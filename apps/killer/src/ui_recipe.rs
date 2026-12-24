@@ -656,6 +656,7 @@ mod tests {
             body_part: 0,
             enchant: 0,
             custom_type2: 0,
+            augmentation: 0,
         }
     }
 

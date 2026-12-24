@@ -58,7 +58,7 @@ pub fn world_cursor(world: &World, hovered: Option<(i32, u64)>, force: bool) -> 
             || surrendered(target.clan_id, target.surrender_war_id)
         { Request::Normal } else { Request::Resource(1) };
     }
-    if force || (!target.dead && target.auto_attack) { return Request::Resource(1); }
+    if force || (!target.dead && (target.auto_attack || world.duel.is_opponent(id))) { return Request::Resource(1); }
     if (!target.dead && !target.auto_attack && matches!(target.kind, EntityKind::Npc { .. }))
         || matches!(target.store_type, 1 | 3 | 5 | 8)
     { return Request::Resource(2); }
