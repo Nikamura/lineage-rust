@@ -181,6 +181,8 @@ pub struct UserSocial {
     pub hero: bool,
     pub relation: i32,
     pub pledge_rights: [bool; 4],
+    /// Interlude: every right of the player's rank, one bit each.
+    pub clan_rights: i32,
 }
 
 impl UserInfoHead {
@@ -429,6 +431,7 @@ pub fn read_user_info_head(body: &[u8]) -> Result<UserInfoHead> {
         hero,
         relation,
         pledge_rights: if clan_id > 0 { pledge_rights_from_block(&privileges) } else { [false; 4] },
+        clan_rights: 0,
     };
     Ok(UserInfoHead {
         abnormal_effect,

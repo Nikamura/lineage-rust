@@ -60,6 +60,8 @@ pub struct PetStatusView {
     pub third: ThirdBar,
     pub buffs: Vec<Option<String>>,
     pub show_buffs: bool,
+    /// Something else stands where the buffs would be, on a phone.
+    pub no_buffs: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -138,9 +140,11 @@ pub fn paint_pet_status_sized(list: &mut DrawList, x: i32, y: i32, w: i32, view:
         SMALLWINDOW_BACK3_EX,
         alpha,
     );
-    let button = if view.show_buffs { PET_BUTTON_DOWN } else { PET_BUTTON };
-    let Rect { x: bx, y: by, w: bw, h: bh } = PET_BUTTON_RECT;
-    list.draw_texture(x + bx, y + by, bw, bh, 0, 0, bw, bh, button, 1.0);
+    if !view.no_buffs {
+        let button = if view.show_buffs { PET_BUTTON_DOWN } else { PET_BUTTON };
+        let Rect { x: bx, y: by, w: bw, h: bh } = PET_BUTTON_RECT;
+        list.draw_texture(x + bx, y + by, bw, bh, 0, 0, bw, bh, button, 1.0);
+    }
 
     let bar_w = w - BAR_RIGHT_INSET;
     if !view.name.is_empty() {
@@ -168,7 +172,7 @@ pub fn paint_pet_status_sized(list: &mut DrawList, x: i32, y: i32, w: i32, view:
             SUMMON_TIME_BAR.paint(list, x + BAR_X, y + THIRD_BAR_Y, bar_w, BAR_VH, max - remaining, max);
         }
     }
-    if view.show_buffs {
+    if view.show_buffs && !view.no_buffs {
         for (index, icon) in view.buffs.iter().enumerate().take(MAX_BUFF_ICONS) {
             let (Some(icon), Some((ix, iy))) = (icon, buff_icon_pos_sized(index, w)) else { continue };
             list.draw_texture(
@@ -216,6 +220,7 @@ mod tests {
             third: ThirdBar::Fed { fed: 25, max_fed: 100 },
             buffs: vec![Some("Icon.skill1204".into()), None, Some("Icon.skill1040".into())],
             show_buffs: false,
+            no_buffs: false,
         }
     }
 

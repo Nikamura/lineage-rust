@@ -50,13 +50,17 @@ pub enum Command {
     Listener {position: [f32;3],front: [f32;3],up: [f32;3]},
     Position {id: u32,position: [f32;3],pitch: f32},
     Stop(u32),
+    /// Everything at once, whatever its own volume.
+    Silence(bool),
     Gain { id: u32, value: f32 },
 }
 
 pub struct Audio {
     pub console: Option<lobby::LobbyConsole>,
     intro_started: bool,
+    /// The volumes the player has chosen. "Mute all sounds" leaves them alone.
     pub config: InitConfig,
+    muted: bool,
     sources: Vec<Option<Voice>>,
     arriving: Vec<Arriving>,
     commands: Vec<Command>,
@@ -70,7 +74,7 @@ pub struct Audio {
 
 impl Audio {
     pub fn new(config: InitConfig, channels: i32) -> Self {
-        Self {console:None,intro_started:false,config,sources:(0..channels.clamp(0,32)).map(|_|None).collect(),arriving:Vec::new(),commands:Vec::new(),next:0,available:false,previous_time:0.0,listener:Vec3::ZERO,spatial_config:None,controller:music_state::MusicController::Lineage {field_a34:0,flags_a38:0}}
+        Self {console:None,intro_started:false,config,muted:false,sources:(0..channels.clamp(0,32)).map(|_|None).collect(),arriving:Vec::new(),commands:Vec::new(),next:0,available:false,previous_time:0.0,listener:Vec3::ZERO,spatial_config:None,controller:music_state::MusicController::Lineage {field_a34:0,flags_a38:0}}
     }
 
     pub fn inherit(&mut self, mut previous: Self, reset_lobby: bool) {
@@ -306,6 +310,14 @@ impl Audio {
         }
     }
 
+    /// Sounds go on without being heard, so that all of them are back at once.
+    pub fn set_muted(&mut self,muted: bool) {
+        self.muted=muted;
+        self.commands.push(Command::Silence(muted));
+    }
+
+    pub fn muted(&self) -> bool {self.muted}
+
     pub fn stop_channel(&mut self,channel: killer_ui::option_audio::AudioChannel) {
         for slot in &mut self.sources {
             if slot.as_ref().is_some_and(|source|source.identity.matches_channel(channel))
@@ -495,6 +507,22 @@ mod tests {
         audio.set_available(false);
         assert!(!audio.audible());
         assert_eq!(audio.interface(vec![6],Some(frame())),0);
+    }
+    #[test]
+    fn mute_silences_everything_and_leaves_the_volumes_alone() {
+        let mut audio=audio(2);
+        assert_eq!(audio.interface(vec![1],Some(frame())),1);
+        audio.drain();
+        let volumes=audio.config.volumes.ui_values();
+        audio.set_muted(true);
+        assert!(matches!(&audio.drain()[..],[Command::Silence(true)]));
+        assert_eq!(audio.config.volumes.ui_values(),volumes);
+        let mut world=Audio::new(audio.config,2);
+        world.inherit(audio,false);
+        assert!(world.muted());
+        world.set_muted(false);
+        assert!(matches!(&world.drain()[..],[Command::Silence(false)]));
+        assert_eq!(world.sources.iter().flatten().count(),1,"what was playing goes on");
     }
     #[test]
     fn reserved_slots_and_zero_volume_do_not_play() {

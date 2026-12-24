@@ -2,6 +2,7 @@ use crate::abnormal::{BuffIcon, DEBUFF_OVERLAY, SKILL_ICON_TEXELS};
 use crate::classes::known_class_name;
 use crate::color::{BUTTON_TEXT, TEXT};
 use crate::draw::DrawList;
+use crate::duel::Columns;
 use crate::font::BitmapFont;
 use crate::frame::{FrameCtrl, FrameMode};
 use crate::status::{ellipsize, fill_width};
@@ -73,6 +74,10 @@ pub struct PartyView {
     pub members: Vec<PartyMemberView>,
     pub show_buffs: bool,
     pub loot_rule: i32,
+    /// The columns on a phone.
+    pub columns: Option<Columns>,
+    /// Something else stands where the members' buffs would be.
+    pub no_buffs: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -84,23 +89,28 @@ pub enum PartyHit {
 
 impl PartyView {
     pub fn height(&self) -> i32 {
-        self.members.len().min(MAX_MEMBERS) as i32 * CELL_STEP
+        let count = self.members.len().min(MAX_MEMBERS);
+        self.columns.map_or(count as i32 * CELL_STEP, |columns| columns.size(count).1)
     }
 
     pub fn size(&self, width: i32) -> (i32, i32) {
-        (width.clamp(PARTY_WIDTH, PARTY_MAX_WIDTH), self.height())
+        match self.columns {
+            Some(columns) => columns.size(self.members.len().min(MAX_MEMBERS)),
+            None => (width.clamp(PARTY_WIDTH, PARTY_MAX_WIDTH), self.height()),
+        }
     }
 
     pub fn cell(&self, index: usize, width: i32) -> Option<Rect> {
         (index < self.members.len().min(MAX_MEMBERS))
-            .then(|| Rect::new(CELL_X, index as i32 * CELL_STEP, width - CELL_X, CELL_HEIGHT))
+            .then(|| Columns { rows: MAX_MEMBERS, width: width - CELL_X })
+            .map(|single| self.columns.unwrap_or(single).cell(index))
     }
 
     pub fn hit(&self, x: i32, y: i32, width: i32) -> Option<PartyHit> {
         if self.members.is_empty() {
             return None;
         }
-        if BUFF_BUTTON_RECT.contains(x, y) {
+        if !self.no_buffs && BUFF_BUTTON_RECT.contains(x, y) {
             return Some(PartyHit::BuffButton);
         }
         if grip(self.height()).contains(x, y) {
@@ -132,9 +142,16 @@ pub const CLASS_GROUPS: [(i32, i32); 89] = [
     (118, 9),
 ];
 
+/// A narrower row has the name alone, without the class.
+const CLASS_WIDTH: i32 = 140;
+
 impl PartyMemberView {
+    fn class_name(&self, width: i32) -> Option<&'static str> {
+        known_class_name(self.class_id).filter(|_| width >= CLASS_WIDTH)
+    }
+
     fn leader_x(&self, width: i32, font: &BitmapFont) -> i32 {
-        if known_class_name(self.class_id).is_some() {
+        if self.class_name(width).is_some() {
             LEADER_ICON_RECT.x
         } else {
             leader_icon_x(width, font.measure(&ellipsize(&self.name, width, font)) as i32)
@@ -174,12 +191,15 @@ pub fn paint_party(list: &mut DrawList, x: i32, y: i32, width: i32, view: &Party
     }
     let (w, h) = view.size(width);
     FrameCtrl::new(FrameMode::VerticalGrip).paint(list, x, y, w, h, font, alpha);
-    let button = if view.show_buffs { BUFF_BUTTON_DOWN } else { BUFF_BUTTON };
-    let Rect { x: bx, y: by, w: bw, h: bh } = BUFF_BUTTON_RECT;
-    list.draw_texture(x + bx, y + by, bw, bh, 0, 0, bw, bh, button, 1.0);
+    let show_buffs = view.show_buffs && !view.no_buffs;
+    if !view.no_buffs {
+        let button = if show_buffs { BUFF_BUTTON_DOWN } else { BUFF_BUTTON };
+        let Rect { x: bx, y: by, w: bw, h: bh } = BUFF_BUTTON_RECT;
+        list.draw_texture(x + bx, y + by, bw, bh, 0, 0, bw, bh, button, 1.0);
+    }
     for (index, member) in view.members.iter().enumerate().take(MAX_MEMBERS) {
         let Some(cell) = view.cell(index, w) else { continue };
-        paint_member(list, x + cell.x, y + cell.y, cell.w, member, view.show_buffs, font, alpha);
+        paint_member(list, x + cell.x, y + cell.y, cell.w, member, show_buffs, font, alpha);
     }
 }
 
@@ -217,7 +237,7 @@ pub(crate) fn paint_member(
     if member.name.is_empty() {
         return;
     }
-    if let Some(class) = known_class_name(member.class_id)
+    if let Some(class) = member.class_name(w)
         && let Some(icon) = crate::class_icon::texture(member.class_id)
     {
         // Reserve the icon and full class label before fitting the player name.
@@ -319,6 +339,8 @@ mod tests {
             members: (0..n).map(|i| member(10 + i as i32, &format!("M{i}"), i == 0)).collect(),
             show_buffs: false,
             loot_rule: 0,
+            columns: None,
+            no_buffs: false,
         }
     }
 
@@ -456,6 +478,23 @@ mod tests {
         assert_eq!(view.hit(162, 60, 172), None);
         assert_eq!(view.hit(100, 100, 172), None);
         assert_eq!(PartyView::default().hit(5, 10, 172), None);
+    }
+
+    #[test]
+    fn in_columns_every_member_is_drawn_where_a_click_finds_them() {
+        let mut view = party(8);
+        view.members[0].class_id = 88;
+        view.show_buffs = true;
+        view.columns = Some(Columns::fit(8, (400, 150)));
+        view.no_buffs = true;
+        assert_eq!((view.size(PARTY_WIDTH), view.height()), ((312, 138), 138));
+        let quads = painted(&view);
+        let bars: Vec<_> = with_texture(&quads, HP_BAR_BACK).iter().map(|quad| view.hit(quad.x as i32 + 20, quad.y as i32, PARTY_WIDTH)).collect();
+        assert_eq!(bars, (0..8).map(|index| Some(PartyHit::Member(index))).collect::<Vec<_>>());
+        assert_eq!(view.hit(5, 10, PARTY_WIDTH), None, "no button for the buffs, which have no room");
+        assert!(quads.iter().all(|quad| !quad.texture.starts_with("Icon.") && quad.texture != BUFF_BUTTON && quad.texture != BUFF_BUTTON_DOWN));
+        let leader = with_texture(&quads, LEADER_ICON)[0];
+        assert!(view.leader_icon_at(leader.x as i32, leader.y as i32, PARTY_WIDTH, &font()));
     }
 
     #[test]

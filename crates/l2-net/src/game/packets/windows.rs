@@ -1066,6 +1066,8 @@ pub struct PledgeShowMemberListAll {
     pub level: i32,
     pub castle_id: i32,
     pub hideout_id: i32,
+    /// Interlude: the clan's place in the ranking.
+    pub rank: i32,
     pub my_level: i32,
     pub dissolving: i32,
     pub ally_id: i32,
@@ -1085,7 +1087,7 @@ pub fn read_pledge_show_member_list_all(body: &[u8]) -> Result<PledgeShowMemberL
     let level = r.read_d()?;
     let castle_id = r.read_d()?;
     let hideout_id = r.read_d()?;
-    r.read_d()?;
+    let rank = r.read_d()?;
     let my_level = r.read_d()?;
     let dissolving = r.read_d()?;
     r.read_d()?;
@@ -1107,6 +1109,7 @@ pub fn read_pledge_show_member_list_all(body: &[u8]) -> Result<PledgeShowMemberL
         level,
         castle_id,
         hideout_id,
+        rank,
         my_level,
         dissolving,
         ally_id,
@@ -1305,6 +1308,8 @@ pub struct PledgeShowInfoUpdate {
     pub level: i32,
     pub castle_id: i32,
     pub hideout_id: i32,
+    /// Interlude: the clan's place in the ranking.
+    pub rank: i32,
     pub leader_level: i32,
     pub dissolving: i32,
     pub ally_id: i32,
@@ -1321,7 +1326,7 @@ pub fn read_pledge_show_info_update(body: &[u8]) -> Result<PledgeShowInfoUpdate>
     let level = r.read_d()?;
     let castle_id = r.read_d()?;
     let hideout_id = r.read_d()?;
-    r.read_d()?;
+    let rank = r.read_d()?;
     let leader_level = r.read_d()?;
     let dissolving = r.read_d()?;
     r.read_d()?;
@@ -1335,6 +1340,7 @@ pub fn read_pledge_show_info_update(body: &[u8]) -> Result<PledgeShowInfoUpdate>
         level,
         castle_id,
         hideout_id,
+        rank,
         leader_level,
         dissolving,
         ally_id,

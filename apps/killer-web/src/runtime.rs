@@ -197,6 +197,7 @@ impl Runtime {
         let alaudio=killer_ui::ini::parse_ini(&client.read_system_text("alaudio.int").map_err(|e|e.to_string())?);
         let sound_config=crate::world_sound::SoundConfig::read(&alaudio);
         let mut audio=crate::audio::Audio::new(crate::audio::InitConfig::read(&crate::audio::config::AudioIni {option:&option,alaudio:&alaudio}),system.int("ALAudio.ALAudioSubsystem","Channels").unwrap_or(0));
+        audio.set_muted(options::muted(&option));
         if let Err(error)=crate::audio::spatial_state::Config::read(&system).and_then(|config|audio.configure_spatial(config)) {log::warn!("áudio espacial: {error}");}
         let display = DisplaySettings::from_ini(&system, &option);
         let (anchor,heading) = spawn.unwrap_or((Vec3::new(83400.0,148000.0,-3400.0),16384));

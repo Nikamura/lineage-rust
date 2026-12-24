@@ -751,6 +751,7 @@ pub fn read_user_info(body: &[u8]) -> Result<(UserInfoHead, UserInfoExtrasHighFi
         hero,
         relation,
         pledge_rights: [false; 4],
+        clan_rights: 0,
     };
     let stats = UserStats {
         str_,
@@ -2155,7 +2156,7 @@ pub fn read_pledge_show_member_list_all(
             level,
             castle_id,
             hideout_id,
-            my_level: 0,
+            rank: 0, my_level: 0,
             dissolving: 0,
             ally_id,
             ally_name,
@@ -2198,7 +2199,7 @@ pub fn read_pledge_show_info_update(body: &[u8]) -> Result<(PledgeShowInfoUpdate
             level,
             castle_id,
             hideout_id,
-            leader_level: 0,
+            rank: 0, leader_level: 0,
             dissolving: 0,
             ally_id,
             ally_name,

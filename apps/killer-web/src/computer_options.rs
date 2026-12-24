@@ -56,6 +56,25 @@ pub fn with_sound(text: &str) -> Option<String> {
     Some(edit_ini(text, &edits))
 }
 
+/// Says in the player's option file that `mute_is_heeded` has been through it.
+const MUTE_MARK: (&str, &str) = ("Audio", "MuteIsHeeded");
+
+/// The option file with "Mute all sounds" cleared for whoever hears something, or nothing if that has been done before.
+///
+/// The tick used to do nothing in a browser, so it may be saved for a player who has always had sound.
+pub fn mute_is_heeded(text: &str) -> Option<String> {
+    let ini = parse_ini(text);
+    if ini.get(MUTE_MARK.0, MUTE_MARK.1).is_some() {
+        return None;
+    }
+    let audible = |(key, _)| ini.get("Audio", key).and_then(|volume| volume.trim().parse::<f32>().ok()).is_some_and(|volume| volume > 0.0);
+    let mut edits = vec![ConfigEdit::boolean(MUTE_MARK.0, MUTE_MARK.1, 1)];
+    if ini.bool("Audio", "AudioMuteOn") == Some(true) && SHIPPED_VOLUMES.into_iter().any(audible) {
+        edits.push(ConfigEdit::boolean("Audio", "AudioMuteOn", 0));
+    }
+    Some(edit_ini(text, &edits))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -75,6 +94,17 @@ mod tests {
         assert_eq!(with_sound(&on), None);
         let muted_again = edit_ini(&on, &[ConfigEdit::boolean("Audio", "AudioMuteOn", 1), ConfigEdit::new("Audio", "SoundVolume", "0.000000"), ConfigEdit::new("Audio", "MusicVolume", "0.000000")]);
         assert_eq!(with_sound(&muted_again), None, "a later choice stays");
+    }
+
+    #[test]
+    fn whoever_hears_something_goes_on_hearing_it_when_the_tick_starts_to_work() {
+        for (volume, muted) in [("SoundVolume=0.500000", false), ("MusicVolume=0.600000", false), ("SoundVolume=0.000000", true)] {
+            let saved = format!("[Audio]\r\n{volume}\r\nAudioMuteOn=True\r\n");
+            let once = mute_is_heeded(&saved).unwrap();
+            assert_eq!(parse_ini(&once).bool("Audio", "AudioMuteOn"), Some(muted), "{volume}");
+            assert_eq!(parse_ini(&once).get("Audio", &volume[..11]), parse_ini(&saved).get("Audio", &volume[..11]));
+            assert_eq!(mute_is_heeded(&edit_ini(&once, &[ConfigEdit::boolean("Audio", "AudioMuteOn", 1)])), None, "a later tick stays");
+        }
     }
 
     #[test]
