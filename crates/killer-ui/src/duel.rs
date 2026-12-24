@@ -34,8 +34,6 @@ pub struct Columns {
     pub width: i32,
 }
 
-/// Below this width a row has the name alone, without the class.
-const CLASS_WIDTH: i32 = 140;
 const NARROW: i32 = 100;
 
 impl Default for Columns {
@@ -45,12 +43,21 @@ impl Default for Columns {
 }
 
 impl Columns {
-    /// As few columns as hold all opponents in this room.
+    /// As few columns as hold everybody in this room.
     pub fn fit(count: usize, (width, height): (i32, i32)) -> Columns {
         let rows = (height / CELL_STEP).clamp(1, MAX_ROWS as i32) as usize;
         let columns = count.clamp(1, MAX_ROWS).div_ceil(rows) as i32;
         let most = if columns == 1 { WIDTH - CELL_X } else { NARROW };
         Columns { rows, width: ((width - CELL_X) / columns).clamp(1, most) }
+    }
+
+    pub fn size(&self, count: usize) -> (i32, i32) {
+        (CELL_X + count.div_ceil(self.rows) as i32 * self.width, count.min(self.rows) as i32 * CELL_STEP)
+    }
+
+    pub fn cell(&self, index: usize) -> Rect {
+        let (column, row) = ((index / self.rows) as i32, (index % self.rows) as i32);
+        Rect::new(CELL_X + column * self.width, row * CELL_STEP, self.width, CELL_HEIGHT)
     }
 }
 
@@ -62,31 +69,20 @@ pub struct DuelView {
 
 impl DuelView {
     pub fn size(&self) -> (i32, i32) {
-        let count = self.opponents.len().clamp(1, MAX_ROWS);
-        (CELL_X + count.div_ceil(self.columns.rows) as i32 * self.columns.width, height(count.min(self.columns.rows)))
+        self.columns.size(self.opponents.len().clamp(1, MAX_ROWS))
     }
 
     pub fn row_at(&self, x: i32, y: i32) -> Option<&PartyMemberView> {
-        let Columns { rows, width } = self.columns;
-        let (column, row) = ((x - CELL_X).div_euclid(width), y.div_euclid(CELL_STEP));
-        if x < CELL_X || !(0..rows as i32).contains(&row) || (x - CELL_X).rem_euclid(width) >= width - CLICK_RIGHT_INSET {
-            return None;
-        }
-        self.opponents.iter().take(MAX_ROWS).nth(column as usize * rows + row as usize)
+        let hit = |cell: Rect| cell.contains(x, y) && x < cell.x + cell.w - CLICK_RIGHT_INSET;
+        self.opponents.iter().take(MAX_ROWS).enumerate().find(|(index, _)| hit(self.columns.cell(*index))).map(|(_, member)| member)
     }
 
     pub fn paint(&self, list: &mut DrawList, x: i32, y: i32, font: &BitmapFont, alpha: f32) {
         let (w, h) = self.size();
         FrameCtrl::new(FrameMode::VerticalGrip).paint(list, x, y, w, h, font, alpha);
-        let Columns { rows, width } = self.columns;
         for (index, member) in self.opponents.iter().take(MAX_ROWS).enumerate() {
-            let (left, top) = (x + CELL_X + (index / rows) as i32 * width, y + (index % rows) as i32 * CELL_STEP);
-            if width < CLASS_WIDTH {
-                let named = PartyMemberView { class_id: -1, ..member.clone() };
-                paint_member(list, left, top, width, &named, false, font, alpha);
-            } else {
-                paint_member(list, left, top, width, member, false, font, alpha);
-            }
+            let cell = self.columns.cell(index);
+            paint_member(list, x + cell.x, y + cell.y, cell.w, member, false, font, alpha);
         }
     }
 }

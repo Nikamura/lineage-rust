@@ -239,6 +239,7 @@ fn captures_the_pet_and_summon_windows_with_the_client_textures() {
         third: ThirdBar::Fed { fed: 80, max_fed: 100 },
         buffs: vec![Some(skill_icon(&mut client, 1204, 2)), Some(skill_icon(&mut client, 1040, 3))],
         show_buffs: true,
+        no_buffs: false,
     };
     let summon = PetStatusView {
         name: "Shadow".into(),
@@ -373,6 +374,7 @@ fn captures_the_party_window_with_the_client_textures() {
         ],
         show_buffs: true,
         loot_rule: 0,
+        ..Default::default()
     };
     let (x, y) = PARTY_POS;
     let mut list = DrawList::default();

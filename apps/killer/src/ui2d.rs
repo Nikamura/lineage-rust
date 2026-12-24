@@ -591,7 +591,7 @@ pub fn party_view(world: &World, tables: Option<&DatTables>) -> PartyView {
                 .unwrap_or_default(),
         })
         .collect();
-    PartyView { members, show_buffs: false, loot_rule: world.party.loot_distribution }
+    PartyView { members, show_buffs: false, loot_rule: world.party.loot_distribution, columns: None, no_buffs: false }
 }
 
 pub fn radar_view(world: &World, camera: (i32, i32)) -> RadarView {
@@ -653,6 +653,7 @@ pub fn pet_view(world: &World, tables: Option<&DatTables>) -> Option<(WindowId, 
         third,
         buffs,
         show_buffs: false,
+        no_buffs: false,
     };
     Some((window, info.object_id, view))
 }
@@ -884,6 +885,8 @@ pub struct GameUi {
     html_clock: Option<(Instant, u32)>,
     pub loading_texture: Option<String>,
     pub pet_buffs_shown: bool,
+    /// No room for the buffs of the pet on this phone.
+    pub pet_no_buffs: bool,
     pub party_buffs_shown: bool,
     death_answer: Option<KeyAction>,
     pet_pressed: Option<PetHit>,
@@ -895,7 +898,7 @@ pub struct GameUi {
     pub target_clicked: bool,
     pub status_clicked: bool,
     pet_clicked: bool,
-    party_cache: PartyView,
+    pub party_cache: PartyView,
     party_clicked: Option<usize>,
     pub target_expanded: bool,
     target_labels: [String; 4],
@@ -1276,6 +1279,7 @@ impl GameUi {
             html_clock: None,
             loading_texture: None,
             pet_buffs_shown: false,
+            pet_no_buffs: false,
             party_buffs_shown: false,
             death_answer: None,
             pet_pressed: None,
@@ -1817,7 +1821,7 @@ impl GameUi {
     }
 
     pub fn show_pet_window(&mut self, views: &WorldViews) {
-        self.party_cache = views.party.clone();
+        self.party_cache = self.arranged_party(views);
         let shown = views.pet.as_ref().map(|(id, _, _)| *id);
         for id in [WindowId::PET_STATUS, WindowId::SUMMONED_STATUS] {
             if let Some(window) = self.desktop.window_mut(id) {
@@ -1828,7 +1832,7 @@ impl GameUi {
             window.visible = views.restart.is_some();
         }
         if let Some(window) = self.desktop.window_mut(WindowId::PARTY_STATUS) {
-            let height = views.party.height();
+            let height = self.party_cache.height();
             window.visible = height > 0;
             window.rect.h = height;
             window.grip = party::grip(height);
@@ -2269,12 +2273,12 @@ impl GameUi {
                     }
                 }
                 WindowId::PARTY_STATUS => {
-                    let view = PartyView { show_buffs: self.party_buffs_shown, ..views.party.clone() };
+                    let view = PartyView { show_buffs: self.party_buffs_shown, ..self.arranged_party(views) };
                     paint_party(list, x, y, window.rect.w, &view, &self.small, self.alpha);
                 }
                 WindowId::PET_STATUS | WindowId::SUMMONED_STATUS => {
                     if let Some((_, _, view)) = views.pet.as_ref().filter(|(id, _, _)| *id == window.id) {
-                        let view = PetStatusView { show_buffs: self.pet_buffs_shown, ..view.clone() };
+                        let view = PetStatusView { show_buffs: self.pet_buffs_shown, no_buffs: self.pet_no_buffs, ..view.clone() };
                         paint_pet_status_sized(list, x, y, window.rect.w, &view, &self.small, self.alpha);
                     }
                 }
@@ -4378,8 +4382,14 @@ impl GameUi {
         self.keys.macros.edit.set_command(line, command)
     }
 
+    /// The party in the columns it has on this screen.
+    fn arranged_party(&self, views: &WorldViews) -> PartyView {
+        PartyView { columns: self.party_cache.columns, no_buffs: self.party_cache.no_buffs, ..views.party.clone() }
+    }
+
     fn party_hit_at(&self, rect: Rect, x: i32, y: i32) -> Option<PartyHit> {
-        let cells = rect.h / party::CELL_STEP;
+        let columns = self.party_cache.columns;
+        let cells = if columns.is_some() { self.party_cache.members.len() as i32 } else { rect.h / party::CELL_STEP };
         let probe = PartyView {
             members: (0..cells)
                 .map(|i| PartyMemberView {
@@ -4395,6 +4405,8 @@ impl GameUi {
                 .collect(),
             show_buffs: false,
             loot_rule: 0,
+            columns,
+            no_buffs: self.party_cache.no_buffs,
         };
         probe.hit(x - rect.x, y - rect.y, rect.w)
     }
@@ -4402,7 +4414,7 @@ impl GameUi {
     pub fn party_released(&mut self, views: &WorldViews) -> Option<KeyAction> {
         let pressed = self.party_pressed.take()?;
         let window = self.desktop.window(WindowId::PARTY_STATUS)?;
-        let released = views.party.hit(self.cursor.0 - window.rect.x, self.cursor.1 - window.rect.y, window.rect.w)?;
+        let released = self.arranged_party(views).hit(self.cursor.0 - window.rect.x, self.cursor.1 - window.rect.y, window.rect.w)?;
         if released != pressed {
             return None;
         }
@@ -4420,8 +4432,9 @@ impl GameUi {
         if id != WindowId::PARTY_STATUS || lx < party::CELL_X || ly < 0 {
             return None;
         }
-        let index = usize::try_from(ly / party::CELL_STEP).ok()?;
-        views.party.members.get(index).map(|member| KeyAction::Assist(member.object_id))
+        let (view, width) = (self.arranged_party(views), self.desktop.window(id)?.rect.w);
+        let index = (0..view.members.len()).find(|index| view.cell(*index, width).is_some_and(|cell| cell.contains(lx, ly)))?;
+        view.members.get(index).map(|member| KeyAction::Assist(member.object_id))
     }
 
     pub fn restart_released(&mut self, views: &WorldViews) -> Option<KeyAction> {
@@ -4444,6 +4457,7 @@ impl GameUi {
             return None;
         }
         match released {
+            PetHit::BuffButton if self.pet_no_buffs => None,
             PetHit::BuffButton => {
                 self.pet_buffs_shown = !self.pet_buffs_shown;
                 Some(KeyAction::Consumed)
@@ -5520,7 +5534,7 @@ pub(crate) mod tests {
         let pet = killer_ui::pet_status::PetStatusView {
             name: "Wolf".into(), hp: (50, 100), mp: (30, 60),
             third: killer_ui::pet_status::ThirdBar::Fed { fed: 25, max_fed: 100 },
-            buffs: (0..12).map(|_| Some("NWindow.BlackTexture".to_string())).collect(), show_buffs: true,
+            buffs: (0..12).map(|_| Some("NWindow.BlackTexture".to_string())).collect(), show_buffs: true, no_buffs: false,
         };
         killer_ui::pet_status::paint_pet_status_sized(&mut list, 550, 20, 372, &pet, &ui.small, 1.0);
 
