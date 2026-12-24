@@ -663,7 +663,7 @@ function handle(data) {
         else if (data.type === 'resize') {
             canvas.width = data.width;
             canvas.height = data.height;
-            client.resize(data.width, data.height);
+            client.resize(data.width, data.height, data.scale);
             if (data.mobileView) client.set_mobile_view(...data.mobileView);
         } else if (data.type === 'look') client.look(data.dx, data.dy);
         else if (data.type === 'movement') client.movement(...data.values);

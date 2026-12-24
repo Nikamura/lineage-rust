@@ -211,7 +211,9 @@ impl WebClient {
 
     pub fn remote_stats(&self) -> String {
         let (requests, bytes, ms) = killer_platform::fs::remote_stats();
-        serde_json::json!({"requests": requests, "bytes": bytes, "ms": ms}).to_string()
+        let withheld: Vec<&String> = self.network.withheld.0.iter().chain(self.runtime.iter().flat_map(|runtime| &runtime.withheld.0)).collect();
+        // Points of the page the interface is laid out in, and what `scripts/viewer_check.mjs` asks for.
+        serde_json::json!({"requests": requests, "bytes": bytes, "ms": ms, "withheld": withheld, "scale": self.scale, "interface": self.runtime.as_ref().map(|runtime| runtime.ui.desktop.size)}).to_string()
     }
 
     pub fn waits_for_files(&self) -> bool { killer_platform::fs::waiting() }
@@ -500,10 +502,10 @@ impl WebClient {
                 if teleported && !runtime.world.teleport_announce {runtime.teleported();}
                 if entering && matches!(event,killer_world::session::SessionEvent::UserInfo(_)) {
                     if runtime.world.still {runtime.place_owed=true;}
-                    else if let Some(me)=&runtime.world.me {
+                    else if !self.network.spectating && let Some(me)=&runtime.world.me {
                         self.network.command(killer_world::NetCommand::Validate {position:me.position.to_array().map(|v|v as i32),heading:me.heading}).map_err(error)?;
                     }
-                    self.network.command(killer_world::NetCommand::Appearing).map_err(error)?;
+                    if !self.network.spectating {self.network.command(killer_world::NetCommand::Appearing).map_err(error)?;}
                 }
                 if let Some(action)=runtime.world.pending_client_action.take() && let Some(command)=runtime.world.client_action(action,runtime.ui.keys.shift) {runtime.world.requests.push(command);}
                 for command in runtime.world.take_requests() {self.network.command(command).map_err(error)?;}
@@ -1060,7 +1062,9 @@ impl WebClient {
         runtime.action(action);
     }
 
-    pub fn resize(&mut self, width: u32, height: u32) {
+    /// `scale` is the density of the screen, which another monitor or the zoom of the browser changes.
+    pub fn resize(&mut self, width: u32, height: u32, scale: f32) {
+        self.scale = scale.max(0.1);
         self.config.width = width.max(1);
         self.config.height = height.max(1);
         self.surface.configure(self.renderer.device(), &self.config);
@@ -1088,7 +1092,7 @@ impl WebClient {
             if runtime.online && runtime.world.me.is_some() {
                 for command in commands {self.network.command(command).map_err(error)?;}
             }
-            if runtime.online && !runtime.world.still && let Some(me)=&runtime.world.me && self.validate.poll(dt,crate::pace::moved(runtime.carried_to,Some(me.position))) {
+            if runtime.online && !runtime.spectating && !runtime.world.still && let Some(me)=&runtime.world.me && self.validate.poll(dt,crate::pace::moved(runtime.carried_to,Some(me.position))) {
                 self.network.command(crate::ferries::validate_command(&runtime.world,me.position.to_array().map(|v|v as i32),me.heading)).map_err(error)?;
             }
         }

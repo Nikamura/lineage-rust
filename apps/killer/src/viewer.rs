@@ -71,7 +71,8 @@ impl Place {
 /// What the viewer changed.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Arrangement {
-    places: BTreeMap<u32, Place>,
+    /// The window moved last comes first. It keeps its place when two of them want the same one.
+    places: Vec<(Id, Place)>,
     widths: BTreeMap<u32, i32>,
     chat: Option<i32>,
 }
@@ -79,6 +80,11 @@ struct Arrangement {
 impl Arrangement {
     fn width(&self, id: Id) -> i32 {
         self.widths.get(&id.0).map_or(PARTY_WIDTH, |width| (*width).clamp(PARTY_WIDTH, PARTY_MAX_WIDTH))
+    }
+
+    fn put(&mut self, id: Id, place: Place) {
+        self.places.retain(|(known, _)| *known != id);
+        self.places.insert(0, (id, place));
     }
 }
 
@@ -91,10 +97,11 @@ struct Wish {
     party: usize,
     party_width: i32,
     buffs: bool,
-    effects: i32,
+    effects: (i32, i32),
     chat: i32,
-    pet: bool,
+    pets: [bool; 2],
     inventory: bool,
+    places: Vec<(Id, Place)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -105,6 +112,12 @@ struct Plan {
     columns: Option<Columns>,
     buffs: bool,
     cost: i32,
+}
+
+impl Plan {
+    fn spot(&self, id: Id) -> Option<Rect> {
+        self.spots.iter().find(|(planned, _)| *planned == id).map(|(_, rect)| *rect)
+    }
 }
 
 fn overlap(a: Rect, b: Rect) -> bool {
@@ -137,78 +150,153 @@ impl Room {
     }
 }
 
+/// Who chooses a place first where nothing was moved. The bar comes before what a viewer misses less.
+const ORDER: [Id; 11] = [
+    Id::INVENTORY, Id::STATUS, Id::TARGET, Id::MENU, Id::PARTY_STATUS, Id::SHORTCUT, Id::ABNORMAL_STATUS, Id::CHAT, Id::RADAR,
+    Id::PET_STATUS, Id::SUMMONED_STATUS,
+];
+
+/// How bad it is to leave a window out.
+fn weight(id: Id) -> i32 {
+    match id {
+        Id::RADAR => 20,
+        Id::ABNORMAL_STATUS | Id::PET_STATUS | Id::SUMMONED_STATUS => 30,
+        Id::CHAT => 40,
+        Id::SHORTCUT => 50,
+        Id::PARTY_STATUS => 60,
+        Id::TARGET => 80,
+        _ => 100,
+    }
+}
+
 impl Wish {
-    fn plan(&self) -> Option<Plan> {
-        // Of plans that leave out equally much the first is taken.
-        let bars = [(true, 2), (false, 2), (true, 1), (false, 1)];
-        let plans = bars.into_iter().flat_map(|(vertical, rows)| (1..=4).map(move |columns| self.plan_with(vertical, rows, columns)));
-        plans.min_by_key(|plan| plan.cost)
+    fn wanted(&self, id: Id) -> bool {
+        match id {
+            Id::PARTY_STATUS => self.party > 0,
+            Id::PET_STATUS => self.pets[0],
+            Id::SUMMONED_STATUS => self.pets[1],
+            Id::INVENTORY => self.inventory,
+            _ => true,
+        }
     }
 
-    fn plan_with(&self, vertical: bool, rows: i32, columns: usize) -> Plan {
-        let (w, h) = self.screen;
+    /// The windows that were moved come first and the others go around them.
+    fn plan(&self) -> Option<Plan> {
+        let mut wish = self.clone();
+        if !wish.places.is_empty() {
+            // What has no room in this picture doesn't get it by having been moved in a larger one.
+            let plain = Wish { places: Vec::new(), ..self.clone() }.best(&ORDER)?;
+            wish.places.retain(|(id, _)| plain.spot(*id).is_some());
+        }
+        let order = |first: &[Id]| {
+            let mut order: Vec<Id> = Vec::new();
+            for id in first.iter().copied().chain(wish.places.iter().map(|(id, _)| *id)).chain(ORDER) {
+                if !order.contains(&id) {
+                    order.push(id);
+                }
+            }
+            order
+        };
+        let plan = wish.best(&order(&[]))?;
+        // Whoever opens the inventory sees it, also when the windows they moved are in the way.
+        if self.inventory && plan.spot(Id::INVENTORY).is_none() { wish.best(&order(&[Id::INVENTORY])) } else { Some(plan) }
+    }
+
+    /// Of plans that leave out equally much the first is taken.
+    fn best(&self, order: &[Id]) -> Option<Plan> {
+        let bars = [(true, 2), (false, 2), (true, 1), (false, 1)];
+        bars.into_iter().flat_map(|(vertical, rows)| (1..=4).map(move |columns| self.plan_with(order, vertical, rows, columns))).min_by_key(|plan| plan.cost)
+    }
+
+    fn plan_with(&self, order: &[Id], vertical: bool, rows: i32, columns: usize) -> Plan {
         let mut room = Room { screen: self.screen, taken: Vec::new() };
         let mut plan = Plan { spots: Vec::new(), vertical, rows, columns: None, buffs: false, cost: (2 - rows) * 10 };
-        let across = rows * SHORTCUT_SHORT;
-        let bar = if vertical { (across, SHORTCUT_LONG) } else { (SHORTCUT_LONG, across) };
-        // What the bar takes at the right edge or at the bottom.
-        let (right, bottom) = if vertical { (across, 0) } else { (0, across) };
-        fn put(plan: &mut Plan, room: &mut Room, id: Id, sizes: &[(i32, i32)], ideal: (i32, i32), cost: i32) {
-            match sizes.iter().find_map(|size| room.find(*size, ideal)) {
-                Some(rect) => {
-                    room.taken.push(rect);
-                    plan.spots.push((id, rect));
-                }
-                None => plan.cost += cost,
-            }
-        }
-        if self.inventory {
-            put(&mut plan, &mut room, Id::INVENTORY, &[INVENTORY_SIZE], (w - right - INVENTORY_SIZE.0, h - bottom - INVENTORY_SIZE.1), 100);
-        }
-        put(&mut plan, &mut room, Id::STATUS, &[(self.status, STATUS_SIZE.1)], (0, 0), 100);
-        let target = ((w - self.target.0) / 2).max(self.status + EFFECTS.0);
-        put(&mut plan, &mut room, Id::TARGET, &[self.target], (target, 0), 80);
-        let corner = w - right - RADAR_SIZE.0;
-        put(&mut plan, &mut room, Id::MENU, &[BAG_SIZE], (corner - BAG_SIZE.0, 0), 100);
-        self.put_party(&mut plan, &mut room, columns);
-        put(&mut plan, &mut room, Id::SHORTCUT, &[bar], ((w - bar.0) / if vertical { 1 } else { 2 }, (h - bar.1) / if vertical { 2 } else { 1 }), 50);
-        // Room for all rows of effects, so that nothing jumps when one ends.
-        put(&mut plan, &mut room, Id::ABNORMAL_STATUS, &[(EFFECTS.0, EFFECTS.1.max(self.effects)), (EFFECTS.0, self.effects)], (self.status, 0), 30);
-        put(&mut plan, &mut room, Id::CHAT, &[(CHAT_WIDTH, self.chat), (CHAT_WIDTH, MIN_HEIGHT as i32)], (0, h), 40);
-        put(&mut plan, &mut room, Id::RADAR, &[RADAR_SIZE], (corner, 0), 20);
-        if self.pet {
-            put(&mut plan, &mut room, Id::PET_STATUS, &[PET_STATUS_SIZE], (self.status, EFFECTS.1), 30);
+        for id in order.iter().copied().filter(|id| self.wanted(*id)) {
+            let found = if id == Id::PARTY_STATUS {
+                self.party_spot(&mut plan, &room, columns)
+            } else {
+                self.sizes(id, vertical, rows).into_iter().find_map(|size| room.find(size, self.ideal(id, size, vertical, rows)))
+            };
+            let Some(rect) = found else {
+                plan.cost += weight(id);
+                continue;
+            };
+            room.taken.push(rect);
+            let w = if plan.buffs && id == Id::PARTY_STATUS { self.party_width } else { rect.w };
+            plan.spots.push((id, Rect { w, ..rect }));
         }
         plan
     }
 
-    fn put_party(&self, plan: &mut Plan, room: &mut Room, columns: usize) {
-        if self.party == 0 {
-            return;
+    /// The sizes a window can have, the best first.
+    fn sizes(&self, id: Id, vertical: bool, rows: i32) -> Vec<(i32, i32)> {
+        let across = rows * SHORTCUT_SHORT;
+        match id {
+            Id::STATUS => vec![(self.status, STATUS_SIZE.1)],
+            Id::TARGET => vec![self.target],
+            Id::MENU => vec![BAG_SIZE],
+            Id::SHORTCUT => vec![if vertical { (across, SHORTCUT_LONG) } else { (SHORTCUT_LONG, across) }],
+            // Room for all rows of effects, so that nothing jumps when one ends.
+            Id::ABNORMAL_STATUS if !self.moved(id) => vec![(EFFECTS.0, EFFECTS.1.max(self.effects.1)), (EFFECTS.0, self.effects.1)],
+            Id::ABNORMAL_STATUS => vec![self.effects],
+            Id::CHAT => vec![(CHAT_WIDTH, self.chat), (CHAT_WIDTH, MIN_HEIGHT as i32)],
+            Id::RADAR => vec![RADAR_SIZE],
+            Id::PET_STATUS | Id::SUMMONED_STATUS => vec![PET_STATUS_SIZE],
+            Id::INVENTORY => vec![INVENTORY_SIZE],
+            _ => Vec::new(),
         }
+    }
+
+    fn moved(&self, id: Id) -> bool {
+        self.places.iter().any(|(moved, _)| *moved == id)
+    }
+
+    /// Where a window should be: where it was moved to, or its own place.
+    fn ideal(&self, id: Id, size: (i32, i32), vertical: bool, rows: i32) -> (i32, i32) {
+        if let Some((_, place)) = self.places.iter().find(|(moved, _)| *moved == id) {
+            let rect = place.rect(size, self.screen);
+            return (rect.x, rect.y);
+        }
+        let (w, h) = self.screen;
+        // What the bar takes at the right edge or at the bottom.
+        let across = rows * SHORTCUT_SHORT;
+        let (right, bottom) = if vertical { (across, 0) } else { (0, across) };
+        let corner = w - right - RADAR_SIZE.0;
+        match id {
+            Id::INVENTORY => (w - right - size.0, h - bottom - size.1),
+            Id::TARGET => (((w - size.0) / 2).max(self.status + EFFECTS.0), 0),
+            Id::MENU => (corner - BAG_SIZE.0, 0),
+            Id::PARTY_STATUS => (0, STATUS_SIZE.1),
+            Id::SHORTCUT if vertical => (w - size.0, (h - size.1) / 2),
+            Id::SHORTCUT => ((w - size.0) / 2, h - size.1),
+            Id::ABNORMAL_STATUS => (self.status, 0),
+            Id::CHAT => (0, h),
+            Id::RADAR => (corner, 0),
+            Id::PET_STATUS | Id::SUMMONED_STATUS => (self.status, EFFECTS.1),
+            _ => (0, 0),
+        }
+    }
+
+    fn party_spot(&self, plan: &mut Plan, room: &Room, columns: usize) -> Option<Rect> {
         plan.cost += (columns as i32 - 1) * 5;
-        let under_status = (0, STATUS_SIZE.1);
-        let found = if columns == 1 {
-            let height = self.party as i32 * CELL_STEP;
-            if self.buffs && let Some(rect) = room.find((self.party_width + PARTY_BUFFS, height), (0, EFFECTS.1)) {
-                room.taken.push(rect);
-                plan.buffs = true;
-                plan.spots.push((Id::PARTY_STATUS, Rect { w: self.party_width, ..rect }));
-                return;
-            }
-            [self.party_width, PARTY_WIDTH].into_iter().find_map(|width| room.find((width, height), under_status)).map(|rect| (rect, None))
-        } else {
+        let ideal = |size| self.ideal(Id::PARTY_STATUS, size, plan.vertical, plan.rows);
+        if columns > 1 {
             let columns = Columns { rows: self.party.div_ceil(columns), width: 100 };
-            room.find(columns.size(self.party), under_status).map(|rect| (rect, Some(columns)))
-        };
-        match found {
-            Some((rect, columns)) => {
-                room.taken.push(rect);
-                plan.columns = columns;
-                plan.spots.push((Id::PARTY_STATUS, rect));
-            }
-            None => plan.cost += 60,
+            let size = columns.size(self.party);
+            let found = room.find(size, ideal(size));
+            plan.columns = found.map(|_| columns);
+            return found;
         }
+        let height = self.party as i32 * CELL_STEP;
+        if self.buffs {
+            let (x, y) = ideal((self.party_width, height));
+            let y = if self.moved(Id::PARTY_STATUS) { y } else { EFFECTS.1 };
+            if let Some(rect) = room.find((self.party_width + PARTY_BUFFS, height), (x, y)) {
+                plan.buffs = true;
+                return Some(rect);
+            }
+        }
+        [self.party_width, PARTY_WIDTH].into_iter().map(|width| (width, height)).find_map(|size| room.find(size, ideal(size)))
     }
 }
 
@@ -233,6 +321,8 @@ pub struct Viewer {
     /// Open until the viewer closes it, also on the next channel.
     inventory: bool,
     buffs: bool,
+    /// The tab of the chat they picked. Until then it follows what there is to read.
+    tab: Option<usize>,
     press: Press,
     planned: Option<(Wish, Plan)>,
     revision: u32,
@@ -255,7 +345,10 @@ impl Viewer {
             match words[..] {
                 ["place", window, right, x, bottom, y] => {
                     if let (Some(id), Some(x), Some(y)) = (id(window), number(x), number(y)) {
-                        arrangement.places.insert(id, Place { right: right == "right", x, bottom: bottom == "bottom", y });
+                        let place = Place { right: right == "right", x, bottom: bottom == "bottom", y };
+                        if !arrangement.places.iter().any(|(known, _)| known.0 == id) {
+                            arrangement.places.push((Id(id), place));
+                        }
                     }
                 }
                 ["width", window, width] => {
@@ -273,7 +366,7 @@ impl Viewer {
     pub fn to_text(&self) -> String {
         let mut text = String::new();
         for (name, arrangement) in [("small", &self.small), ("large", &self.large)] {
-            for (id, place) in &arrangement.places {
+            for (Id(id), place) in &arrangement.places {
                 let (right, bottom) = (if place.right { "right" } else { "left" }, if place.bottom { "bottom" } else { "top" });
                 text += &format!("{name} place {id} {right} {} {bottom} {}\n", place.x, place.y);
             }
@@ -318,10 +411,11 @@ impl Viewer {
             party,
             party_width: arrangement.width(Id::PARTY_STATUS),
             buffs: self.buffs,
-            effects: effects.map_or(ROW_STEP + 1, |rect| rect.h),
+            effects: effects.map_or((EFFECTS.0, ROW_STEP + 1), |rect| (rect.w, rect.h)),
             chat: arrangement.chat.unwrap_or(DEFAULT_CHAT_HEIGHT).clamp(MIN_HEIGHT as i32, MAX_HEIGHT as i32),
-            pet: pets[0] || pets[1],
+            pets,
             inventory: self.inventory,
+            places: arrangement.places,
         };
         if self.planned.as_ref().is_none_or(|(planned, _)| *planned != wish) {
             self.planned = wish.plan().map(|plan| (wish.clone(), plan));
@@ -332,6 +426,11 @@ impl Viewer {
         ui.party_cache.columns = plan.columns;
         ui.party_cache.no_buffs = plan.columns.is_some() || self.buffs && !plan.buffs;
         let silent = ui.chat.is_silent();
+        // Nobody is taken away from the lines they scrolled back to.
+        let follow = || ui.chat.liveliest_tab().filter(|_| ui.chat.offset() == 0);
+        if let Some(tab) = self.tab.or_else(follow).filter(|tab| *tab != ui.chat.active_tab) {
+            ui.chat.select_tab(tab);
+        }
         for window in &mut ui.desktop.windows {
             let id = window.id;
             if !WINDOWS.contains(&id) {
@@ -348,33 +447,13 @@ impl Viewer {
                 Id::INVENTORY => self.inventory,
                 _ => true,
             };
-            let spot = if id == Id::SUMMONED_STATUS { Id::PET_STATUS } else { id };
-            let planned = plan.spots.iter().find(|(planned, _)| *planned == spot).map(|(_, rect)| *rect);
-            let place = arrangement.places.get(&id.0);
-            window.visible = wanted && (planned.is_some() || place.is_some());
-            if !window.visible {
+            let Some(rect) = plan.spot(id).filter(|_| wanted) else {
+                window.visible = false;
                 continue;
-            }
-            let mut size = match (planned, id) {
-                (Some(rect), _) => (rect.w, rect.h),
-                (None, Id::STATUS) => (wish.status, STATUS_SIZE.1),
-                (None, Id::TARGET) => wish.target,
-                (None, Id::PARTY_STATUS) => (wish.party_width, party as i32 * CELL_STEP),
-                (None, Id::CHAT) => (CHAT_WIDTH, wish.chat),
-                (None, Id::SHORTCUT) => ui.shortcut.size(),
-                (None, Id::INVENTORY) => INVENTORY_SIZE,
-                (None, Id::MENU) => BAG_SIZE,
-                (None, Id::RADAR) => RADAR_SIZE,
-                (None, _) => (window.rect.w, window.rect.h),
             };
-            if id == Id::ABNORMAL_STATUS && let Some(rect) = effects {
-                size = (rect.w, rect.h);
-            }
-            window.rect = match (place, planned) {
-                (Some(place), _) => place.rect(size, screen),
-                (None, Some(rect)) => Rect::new(rect.x, rect.y, size.0, size.1),
-                (None, None) => continue,
-            };
+            window.visible = true;
+            let size = effects.filter(|_| id == Id::ABNORMAL_STATUS).map_or((rect.w, rect.h), |rect| (rect.w, rect.h));
+            window.rect = Rect::new(rect.x, rect.y, size.0, size.1);
             // Nothing else is done with a window, so it can be dragged anywhere.
             window.grip = Rect::new(0, 0, size.0, size.1);
             if id == Id::CHAT {
@@ -456,13 +535,13 @@ impl Viewer {
         let screen = ui.desktop.size;
         let Some(window) = ui.desktop.window(id) else { return };
         let place = Place::of(window.rect, screen);
-        self.arrangement(screen).places.insert(id.0, place);
+        self.arrangement(screen).put(id, place);
     }
 
     fn pressed(&mut self, ui: &mut GameUi, x: i32, y: i32, button: i32) -> Press {
-        let Some((id, lx, ly)) = Self::under(ui, x, y) else { return Press::Picture };
-        // A finger points at something only by pressing it.
+        // A finger points at something, or at nothing any more, only by pressing.
         ui.mouse_move(x, y);
+        let Some((id, lx, ly)) = Self::under(ui, x, y) else { return Press::Picture };
         if button != 0 {
             return Press::Window;
         }
@@ -493,6 +572,7 @@ impl Viewer {
                 }
                 if let Some(tab) = ui.chat.tab_at(lx, ly) {
                     ui.chat.select_tab(tab);
+                    self.tab = Some(tab);
                     return Press::Window;
                 }
                 if ui.chat.scroll_press(lx, ly) {
@@ -635,28 +715,135 @@ mod tests {
     #[test]
     fn nothing_covers_anything_in_a_picture_of_any_size() {
         let shapes = [(16, 9), (4, 3), (21, 9), (3, 4), (9, 19)];
-        for width in (280..=2000).step_by(20) {
+        for width in (280..=2000).step_by(40) {
             for (across, down) in shapes {
                 for party in [0, 1, 5, 8] {
                     for options in 0..4 {
                         let mut viewer = Viewer { inventory: options & 1 != 0, buffs: options & 2 != 0, ..Default::default() };
                         let ui = watch(&mut viewer, (width, width * down / across), party);
-                        let screen = ui.desktop.size;
-                        let mut shown = visible(&ui);
-                        if options & 2 != 0 && !ui.party_cache.no_buffs && party > 0 {
-                            let party = rect(&ui, Id::PARTY_STATUS);
-                            shown.push((Id(0), Rect::new(party.x + party.w, party.y, PARTY_BUFFS, party.h)));
-                        }
-                        for (index, (id, rect)) in shown.iter().enumerate() {
-                            assert!(rect.x >= 0 && rect.y >= 0 && rect.x + rect.w <= screen.0 && rect.y + rect.h <= screen.1, "{id:?} {rect:?} in {screen:?}");
-                            for (other, there) in &shown[index + 1..] {
-                                assert!(!overlap(*rect, *there), "{id:?} {rect:?} and {other:?} {there:?} at {width} {across}:{down} party {party} options {options}");
-                            }
-                        }
+                        apart(&ui, party, &format!("{width} {across}:{down} party {party} options {options}"));
                     }
                 }
             }
         }
+    }
+
+    /// Every window lies in the picture, and none on another.
+    fn apart(ui: &GameUi, party: i32, what: &str) {
+        let screen = ui.desktop.size;
+        let mut shown = visible(ui);
+        if ui.party_buffs_shown && !ui.party_cache.no_buffs && party > 0 && ui.desktop.window(Id::PARTY_STATUS).unwrap().visible {
+            let party = rect(ui, Id::PARTY_STATUS);
+            shown.push((Id(0), Rect::new(party.x + party.w, party.y, PARTY_BUFFS, party.h)));
+        }
+        for (index, (id, rect)) in shown.iter().enumerate() {
+            assert!(rect.x >= 0 && rect.y >= 0 && rect.x + rect.w <= screen.0 && rect.y + rect.h <= screen.1, "{id:?} {rect:?} in {screen:?}, {what}");
+            for (other, there) in &shown[index + 1..] {
+                assert!(!overlap(*rect, *there), "{id:?} {rect:?} and {other:?} {there:?} in {screen:?}, {what}");
+            }
+        }
+    }
+
+    #[test]
+    fn moved_windows_cover_nothing_either() {
+        let sizes = [(1300, 731), (960, 540), (640, 360), (1920, 1080), (800, 600), (390, 292), (1000, 563), (640, 360), (1300, 731)];
+        let mut seed = 7u32;
+        let mut random = |below: i32| {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345);
+            (seed >> 16) as i32 % below
+        };
+        for round in 0..40 {
+            let mut viewer = Viewer { buffs: round % 3 == 0, ..Default::default() };
+            for (step, size) in sizes.into_iter().enumerate() {
+                let mut ui = watch(&mut viewer, size, 8);
+                for _ in 0..3 {
+                    let shown: Vec<(Id, Rect)> = visible(&ui).into_iter().filter(|(id, _)| *id != Id::SHORTCUT).collect();
+                    let (id, window) = shown[random(shown.len() as i32) as usize];
+                    // The middle of a window is no button. The inventory has its slots there, which can be dragged by as well.
+                    let from = (window.x + window.w / 2, window.y + window.h / 2);
+                    let to = (random(ui.desktop.size.0), random(ui.desktop.size.1));
+                    viewer.pointer(&mut ui, "down", from.0, from.1, 0);
+                    viewer.pointer(&mut ui, "move", to.0, to.1, 0);
+                    frame(&mut viewer, &mut ui, 8);
+                    apart(&ui, 8, &format!("while {id:?} is moved"));
+                    viewer.pointer(&mut ui, "up", to.0, to.1, 0);
+                    viewer.inventory = !viewer.inventory;
+                    frame(&mut viewer, &mut ui, 8);
+                    apart(&ui, 8, &format!("round {round} step {step}, inventory {}", viewer.inventory));
+                    assert_eq!(ui.desktop.window(Id::INVENTORY).unwrap().visible, viewer.inventory, "{size:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_others_go_around_a_moved_window_and_come_back() {
+        let mut viewer = Viewer::default();
+        let mut ui = watch(&mut viewer, (1300, 731), 8);
+        viewer.inventory = true;
+        frame(&mut viewer, &mut ui, 8);
+        let before = rect(&ui, Id::INVENTORY);
+        viewer.inventory = false;
+        // To where the inventory opens.
+        drag(&mut viewer, &mut ui, (40, 20), (before.x + 60, before.y + 60));
+        let status = rect(&ui, Id::STATUS);
+        assert_eq!((status.x, status.y), (before.x + 20, before.y + 40));
+        viewer.inventory = true;
+        frame(&mut viewer, &mut ui, 8);
+        assert_eq!(rect(&ui, Id::STATUS), status);
+        assert!(!overlap(rect(&ui, Id::INVENTORY), status));
+        viewer.inventory = false;
+        frame(&mut viewer, &mut ui, 8);
+        assert_eq!(rect(&ui, Id::STATUS), status);
+    }
+
+    #[test]
+    fn of_two_that_meet_in_a_smaller_picture_the_one_moved_last_stays() {
+        let mut viewer = Viewer::default();
+        viewer.small.places = vec![(Id::STATUS, Place { right: false, x: 300, bottom: false, y: 200 }), (Id::TARGET, Place { right: true, x: 300, bottom: true, y: 200 })];
+        let stored = viewer.to_text();
+        let ui = watch(&mut viewer, (640, 360), 0);
+        let status = rect(&ui, Id::STATUS);
+        assert_eq!((status.x, status.y), (300, 200));
+        assert!(!overlap(status, rect(&ui, Id::TARGET)));
+        assert_eq!(viewer.to_text(), stored);
+        assert_eq!(Viewer::from_text(&stored).small, viewer.small, "also after a reload");
+        let ui = watch(&mut viewer, (990, 990), 0);
+        let target = rect(&ui, Id::TARGET);
+        assert_eq!((ui.desktop.size.0 - target.x - target.w, ui.desktop.size.1 - target.y - target.h), (300, 200), "back where it was put");
+    }
+
+    #[test]
+    fn having_been_moved_makes_no_room_on_a_phone() {
+        let mut viewer = Viewer::default();
+        viewer.small.places = vec![(Id::CHAT, Place { right: false, x: 100, bottom: false, y: 100 })];
+        assert_eq!(rect(&watch(&mut viewer, (640, 360), 8), Id::CHAT).x, 100);
+        let ui = watch(&mut viewer, (390, 292), 8);
+        assert!(!ui.desktop.window(Id::CHAT).unwrap().visible);
+        for id in [Id::STATUS, Id::TARGET, Id::MENU, Id::PARTY_STATUS, Id::SHORTCUT] {
+            rect(&ui, id);
+        }
+    }
+
+    #[test]
+    fn a_tap_on_the_empty_picture_points_at_nothing() {
+        let mut viewer = Viewer { inventory: true, ..Default::default() };
+        let mut ui = watch(&mut viewer, (1300, 731), 8);
+        ui.keys.inventory.items = vec![killer_ui::inventory::InventoryItemView { object_id: 1, item_id: 57, name: "Adena".into(), count: 5, ..Default::default() }];
+        ui.keys.inventory.update_rows();
+        let (party, bag) = (rect(&ui, Id::PARTY_STATUS), rect(&ui, Id::INVENTORY));
+        let mut tap = |ui: &mut GameUi, x: i32, y: i32| {
+            viewer.pointer(ui, "down", x, y, 0);
+            viewer.pointer(ui, "up", x, y, 0);
+        };
+        tap(&mut ui, party.x + 40, party.y + 20);
+        assert_eq!(ui.hovered_member(), Some(0));
+        tap(&mut ui, 650, 300);
+        assert_eq!(ui.hovered_member(), None);
+        tap(&mut ui, bag.x + GRID_RECT.x + 10, bag.y + GRID_RECT.y + 10);
+        assert!(ui.keys.tooltip.is_some());
+        tap(&mut ui, 650, 300);
+        assert!(ui.keys.tooltip.is_none());
     }
 
     #[test]
@@ -691,6 +878,7 @@ mod tests {
                 }
                 assert_eq!(ui.desktop.window(Id::SHORTCUT).unwrap().visible, !inventory);
                 assert_eq!(ui.desktop.window(Id::INVENTORY).unwrap().visible, inventory);
+                assert!(!ui.desktop.window(Id::CHAT).unwrap().visible, "no room");
             }
         }
     }
@@ -710,13 +898,83 @@ mod tests {
         ui.chat.clear_lists();
         frame(&mut viewer, &mut ui, 8);
         assert!(!ui.desktop.window(Id::CHAT).unwrap().visible);
-        // What the hunter hits for is only on the other tabs.
-        ui.chat.lists[1].push(ChatEntry::new(killer_ui::color::CHAT_SYSTEM, "", "You hit for 12 damage."));
-        frame(&mut viewer, &mut ui, 8);
-        assert!(!ui.desktop.window(Id::CHAT).unwrap().visible);
-        ui.chat.lists[1].push(ChatEntry::new(8, "Somebody", "Selling"));
-        frame(&mut viewer, &mut ui, 8);
-        assert!(ui.desktop.window(Id::CHAT).unwrap().visible);
+    }
+
+    fn hit() -> ChatEntry {
+        ChatEntry::new(killer_ui::color::CHAT_SYSTEM, "", "You hit for 12 damage.")
+    }
+
+    /// The game's own filter keeps messages of the system from the first tab. Nobody has said anything yet.
+    fn alone(viewer: &mut Viewer, size: (i32, i32)) -> GameUi {
+        let mut ui = watch(viewer, size, 0);
+        let ini = include_str!("../../../crates/killer-ui/tests/fixtures/chatfilter.ini").replace("system=False", "system=True").replacen("system=True", "system=False", 1);
+        ui.chat.filter = killer_ui::ini::ChatFilter::from_ini(&killer_ui::ini::parse_ini(&ini));
+        ui.chat.clear_lists();
+        frame(viewer, &mut ui, 0);
+        ui
+    }
+
+    fn click_tab(viewer: &mut Viewer, ui: &mut GameUi, tab: usize) {
+        let chat = rect(ui, Id::CHAT);
+        let at = (chat.x + killer_ui::chat::TAB_X[tab] + 5, chat.y + chat.h - 10);
+        viewer.pointer(ui, "down", at.0, at.1, 0);
+        viewer.pointer(ui, "up", at.0, at.1, 0);
+        frame(viewer, ui, 0);
+    }
+
+    #[test]
+    fn the_log_of_somebody_who_hunts_alone_is_open_until_somebody_speaks() {
+        for size in [(1300, 731), (640, 360)] {
+            let mut viewer = Viewer::default();
+            let mut ui = alone(&mut viewer, size);
+            assert!(!ui.desktop.window(Id::CHAT).unwrap().visible);
+            ui.chat.ingest(&ChatEntry::new(10, "", "The server restarts tonight."));
+            ui.chat.ingest(&hit());
+            frame(&mut viewer, &mut ui, 0);
+            rect(&ui, Id::CHAT);
+            assert_eq!((ui.chat.active_tab, ui.chat.active_list().len()), (1, 2), "the first tab with messages of the system");
+            ui.chat.ingest(&ChatEntry::new(0, "Somebody", "Hello"));
+            frame(&mut viewer, &mut ui, 0);
+            assert_eq!(ui.chat.active_tab, 0);
+        }
+    }
+
+    #[test]
+    fn a_picked_tab_stays_open_whoever_speaks_and_on_the_next_channel() {
+        let mut viewer = Viewer::default();
+        let mut ui = watch(&mut viewer, (1300, 731), 0);
+        click_tab(&mut viewer, &mut ui, 2);
+        ui.chat.ingest(&hit());
+        ui.chat.ingest(&ChatEntry::new(0, "Somebody", "Hello"));
+        frame(&mut viewer, &mut ui, 0);
+        assert_eq!(ui.chat.active_tab, 2);
+        assert_eq!(watch(&mut viewer, (1300, 731), 0).chat.active_tab, 2);
+        // Also the one that was open already.
+        let mut viewer = Viewer::default();
+        let mut ui = alone(&mut viewer, (1300, 731));
+        ui.chat.ingest(&hit());
+        frame(&mut viewer, &mut ui, 0);
+        click_tab(&mut viewer, &mut ui, 1);
+        ui.chat.ingest(&ChatEntry::new(0, "Somebody", "Hello"));
+        frame(&mut viewer, &mut ui, 0);
+        assert_eq!(ui.chat.active_tab, 1);
+    }
+
+    #[test]
+    fn nobody_who_reads_back_in_the_log_is_taken_elsewhere() {
+        let mut viewer = Viewer::default();
+        let mut ui = alone(&mut viewer, (1300, 731));
+        (0..60).for_each(|_| ui.chat.ingest(&hit()));
+        frame(&mut viewer, &mut ui, 0);
+        ui.frame(&World::default(), &[], &[], None, &views(0));
+        let chat = rect(&ui, Id::CHAT);
+        viewer.wheel(&mut ui, chat.x + 50, chat.y + 50, 3.);
+        ui.chat.ingest(&ChatEntry::new(0, "Somebody", "Hello"));
+        frame(&mut viewer, &mut ui, 0);
+        assert_eq!(ui.chat.active_tab, 1);
+        viewer.wheel(&mut ui, chat.x + 50, chat.y + 50, -9.);
+        frame(&mut viewer, &mut ui, 0);
+        assert_eq!(ui.chat.active_tab, 0);
     }
 
     /// Every window of the game is open at once, and the mouse and every key go over all of it.

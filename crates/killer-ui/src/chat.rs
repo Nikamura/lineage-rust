@@ -207,6 +207,8 @@ pub enum FilterHit {
     Cancel,
 }
 
+const CHAT_ANNOUNCEMENT: i32 = 10;
+const CHAT_CRITICAL_ANNOUNCEMENT: i32 = 18;
 pub const SYSTEM_GROUP_BROADCAST: u32 = 2;
 pub const SYSTEM_GROUP_DAMAGE: u32 = 3;
 pub const SYSTEM_GROUP_PETITION: u32 = 6;
@@ -771,9 +773,18 @@ impl ChatView {
         (CHAT_WIDTH, self.height)
     }
 
-    /// Whether the open tab is empty and nobody has said anything on another. Messages of the system there don't count.
+    /// Whether no tab has a line.
     pub fn is_silent(&self) -> bool {
-        self.active_list().is_empty() && self.lists.iter().flatten().all(|entry| entry.kind == CHAT_SYSTEM)
+        self.lists.iter().all(Vec::is_empty)
+    }
+
+    /// The tab to open for somebody who hasn't picked one: where someone spoke, else where the messages of the system are.
+    pub fn liveliest_tab(&self) -> Option<usize> {
+        // Announcements come from the server, and every tab shows them.
+        let spoken = |entry: &ChatEntry| ![CHAT_SYSTEM, CHAT_ANNOUNCEMENT, CHAT_CRITICAL_ANNOUNCEMENT].contains(&entry.kind);
+        let log = |entry: &ChatEntry| entry.kind == CHAT_SYSTEM && ![SYSTEM_GROUP_BROADCAST, SYSTEM_GROUP_PETITION].contains(&entry.group);
+        let first = |wanted: &dyn Fn(&ChatEntry) -> bool| self.lists.iter().position(|list| list.iter().any(wanted));
+        first(&spoken).or_else(|| first(&log)).or_else(|| first(&|_| true))
     }
 
     pub fn select_tab(&mut self, tab: usize) {

@@ -711,9 +711,11 @@ test('where a viewer put the windows leaves the worker apart from the settings o
     assert.equal(messages.filter(message=>message.type==='settings').length,0);
 });
 
-test('the page keeps a viewer\'s windows under a key of its own and stores no settings while it watches',()=>{
-    const page=readFileSync(new URL('./main.js',import.meta.url),'utf8');
-    assert.match(page,/VIEWER_LAYOUT='killer\.viewer-layout'/);
-    assert.match(page,/spectator && \['preferences','settings','login'\]\.includes\(data\.type\)/);
-    assert.match(page,/if \(spectator\) try \{ viewerLayout = localStorage\.getItem\(VIEWER_LAYOUT\)/);
+test('a new density of the screen reaches the engine with the size, for a viewer and for a player',()=>{
+    for (const watching of ['','{name:"Somebody",abort:new AbortController()}']) {
+        const {state,run}=worker();
+        run(`canvas={};client.resize=(...size)=>{state.size=size;};${watching && `watching=${watching};`}`.replace('new AbortController()','{}'));
+        run('onmessage({data:{type:"resize",width:1600,height:900,scale:1.5}})');
+        assert.deepEqual([...state.size],[1600,900,1.5]);
+    }
 });
