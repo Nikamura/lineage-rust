@@ -70,8 +70,9 @@ label = "Interlude"
 theme = "@android:style/Theme.Material.NoActionBar.Fullscreen"
 
 [package.metadata.android.application.activity]
-orientation = "landscape"
-config_changes = "orientation|keyboardHidden|screenSize"
+# Any way up, unless the player has locked the rotation. Turning the phone must not restart the game.
+orientation = "fullUser"
+config_changes = "orientation|keyboardHidden|screenSize|smallestScreenSize|screenLayout"
 
 [[package.metadata.android.uses_permission]]
 name = "android.permission.INTERNET"

@@ -1434,6 +1434,7 @@ impl Runtime {
             if self.ui.desktop.size!=size {self.ui.resized(size);}
             layout.arrange(&mut self.ui,scale,self.mobile.chat);
             self.joystick.set_scale(layout.density as f64);
+            self.joystick.set_screen((f64::from(self.surface_size.0),f64::from(self.surface_size.1)));
             self.mobile.tick_shot(&mut self.ui,&self.world,Instant::now());
             if self.mobile.busy(&self.ui) { self.joystick.reset(); }
             let command=if self.held.is_some() {None} else {self.joystick.drive(&mut self.world,&camera,&mut self.joystick_sent,|p| {

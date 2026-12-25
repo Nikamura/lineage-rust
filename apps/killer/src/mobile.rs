@@ -1243,6 +1243,13 @@ impl LoginLayout {
     fn options(&self) -> Rect {
         Rect::from_center_size(self.panel.center_bottom() + vec2(0., 25.), vec2(100., 44.))
     }
+    /// Under the emblem, or upright, where that is the middle, under the Options button.
+    #[cfg(any(not(target_arch = "wasm32"), test))]
+    fn status(&self) -> Pos2 {
+        let options = self.options();
+        let below = if self.emblem.center().x == self.panel.center().x { 36. } else { 0. };
+        pos2(self.emblem.center().x, options.center().y + below)
+    }
 }
 impl Mobile {
     #[cfg(target_arch = "wasm32")]
@@ -1453,7 +1460,7 @@ impl Mobile {
         if !self.editing {
             let options = geometry.options();
             #[cfg(not(target_arch = "wasm32"))]
-            self.login_status(&p, pos2(logo.center().x, options.center().y));
+            self.login_status(&p, geometry.status());
             plate(&p, options.shrink2(vec2(6., 7.)), 12, INK, EDGE);
             label(&p, options.center(), "Options", 13., IVORY);
             let msg = if login.message.is_empty() { crate::lobby_c4::COPYRIGHT } else { &login.message };
@@ -1981,6 +1988,16 @@ mod tests {
             matches!(tap(2,&mut login),Some(LoginAction::Login{account,password}) if account=="a" && password=="b")
         );
         assert!(!m.editing);
+    }
+
+    #[test]
+    fn the_server_status_stays_clear_of_the_options_button_whichever_way_up() {
+        for size in [vec2(390., 760.), vec2(320., 568.), vec2(750., 380.), vec2(568., 320.)] {
+            let login = LoginLayout::new(Rect::from_min_size(pos2(0., 0.), size), false);
+            // The longest text at 12 points, "Check Wi-Fi and Local Network access", is under 220 points wide.
+            let status = Rect::from_center_size(login.status(), vec2(220., 24.));
+            assert!(!status.intersects(login.options().shrink2(vec2(6., 7.))), "{size:?}");
+        }
     }
 
     #[test]

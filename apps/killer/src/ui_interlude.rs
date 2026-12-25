@@ -375,7 +375,14 @@ impl InterludeUi {
         };
         slices::breathe().await;
         let sysstrings = own_sysstrings(client);
-        let mut runtime = match crate::interlude_script::runtime::Runtime::load_packages(&client.root().join("system")).await {
+        // The touch layout places only the windows of the ported scripts, which are also the ones the browser runs. The
+        // interpreter opens its own (macros, tutorial) over the touch controls, where they can't be closed.
+        let packages = if touch_layout {
+            Err("touch layout".to_string())
+        } else {
+            crate::interlude_script::runtime::Runtime::load_packages(&client.root().join("system")).await
+        };
+        let mut runtime = match packages {
             Ok(vm) => {
                 slices::breathe().await;
                 let scripted: Vec<(String, String)> = xdat
@@ -1643,5 +1650,17 @@ mod tests {
         assert!(data.hidden("PartyStatusWnd1"));
         assert_eq!(data.text("Container.Title").as_deref(), None);
         assert_eq!(data.text("InventoryWnd.Title").as_deref(), Some("Inventory"));
+    }
+
+    #[test]
+    #[ignore]
+    fn phones_run_the_ported_window_scripts_and_not_the_interpreter() {
+        l2_dat::Chronicle::set_override(l2_dat::Chronicle::Interlude);
+        let root = std::env::var_os("KILLER_CLIENT_DIR").unwrap();
+        for touch in [true, false] {
+            let mut client = Client::open(std::path::Path::new(&root)).unwrap();
+            let ui = crate::ui2d::GameUi::load_with_touch(&mut client, (720, 400), touch).unwrap();
+            assert_eq!(ui.interlude.unwrap().runtime.is_vm(), !touch);
+        }
     }
 }
