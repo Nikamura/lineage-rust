@@ -636,6 +636,8 @@ impl Runtime {
     /// Somebody in the picture whose channel the viewer can switch to, by their name or their body.
     fn channel_at(&mut self,camera: &Camera,pixel: (f32,f32),renderer: &Renderer) -> Option<(i32,u64)> {
         if !self.viewer.knows_channels() {return None;}
+        // Nobody is clicked, or lights up, through a window.
+        if self.show_interface && crate::viewer::Viewer::covers(&self.ui,pixel.0 as i32,pixel.1 as i32) {return None;}
         let watched=|runtime: &Self,id: i32|runtime.world.entity(id)
             .filter(|entity|matches!(entity.kind,killer_world::EntityKind::Player {..}) && !runtime.world.is_me(id) && runtime.viewer.has_channel(&entity.name))
             .map(|entity|(id,entity.spawned));

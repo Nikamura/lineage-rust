@@ -539,6 +539,17 @@ impl Viewer {
         ui.window_under(x, y).filter(|(id, _, _)| WINDOWS.contains(id))
     }
 
+    /// Whether a window is in front of the picture here. The buffs of the party hang out of theirs.
+    pub fn covers(ui: &GameUi, x: i32, y: i32) -> bool {
+        Self::under(ui, x, y).is_some()
+            || ui.party_buffs_shown
+                && !ui.party_cache.no_buffs
+                && ui
+                    .desktop
+                    .window(Id::PARTY_STATUS)
+                    .is_some_and(|window| window.visible && ui.party_cache.buff_at(x - window.rect.x, y - window.rect.y, window.rect.w))
+    }
+
     /// Whether this belongs to the picture, whose camera it may turn.
     pub fn pointer(&mut self, ui: &mut GameUi, kind: &str, x: i32, y: i32, button: i32) -> bool {
         match kind {
@@ -631,7 +642,9 @@ impl Viewer {
     fn pressed(&mut self, ui: &mut GameUi, x: i32, y: i32, button: i32) -> Press {
         // A finger points at something, or at nothing any more, only by pressing.
         ui.mouse_move(x, y);
-        let Some((id, lx, ly)) = Self::under(ui, x, y) else { return Press::Picture };
+        let Some((id, lx, ly)) = Self::under(ui, x, y) else {
+            return if Self::covers(ui, x, y) { Press::Window } else { Press::Picture };
+        };
         if button != 0 {
             return Press::Window;
         }
@@ -970,6 +983,31 @@ mod tests {
             }
             assert!(viewer.to_text().is_empty(), "a click moves no window");
         }
+    }
+
+    #[test]
+    fn nothing_is_clicked_through_the_buffs_of_the_party_or_a_window() {
+        let mut viewer = Viewer::default();
+        let mut ui = watch(&mut viewer, (1300, 731), 8);
+        let party = rect(&ui, Id::PARTY_STATUS);
+        let cell = ui.party_cache.cell(1, party.w).unwrap();
+        let (left, top) = killer_ui::party::buff_icon_pos(0, cell.w).unwrap();
+        let (x, y) = (party.x + cell.x + left + 4, party.y + cell.y + top + 4);
+        assert!(x >= party.x + party.w, "it hangs out of the window");
+        assert!(!Viewer::covers(&ui, x, y) && viewer.pointer(&mut ui, "down", x, y, 0), "no buffs are shown");
+        viewer.pointer(&mut ui, "up", x, y, 0);
+        viewer.buffs = true;
+        frame(&mut viewer, &mut ui, 8);
+        let y = y + rect(&ui, Id::PARTY_STATUS).y - party.y;
+        assert!(Viewer::covers(&ui, x, y));
+        assert!(!viewer.pointer(&mut ui, "down", x, y, 0));
+        viewer.pointer(&mut ui, "up", x, y, 0);
+        assert!(!Viewer::covers(&ui, x + 40, y), "one buff is no more than one icon");
+        for id in [Id::CHAT, Id::PARTY_STATUS, Id::STATUS] {
+            let window = rect(&ui, id);
+            assert!(Viewer::covers(&ui, window.x + window.w / 2, window.y + window.h / 2), "{id:?}");
+        }
+        assert!(!Viewer::covers(&ui, 650, 300));
     }
 
     #[test]

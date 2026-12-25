@@ -9,6 +9,7 @@ let client;
 const pacer=new FramePacer();
 let mobileView, keyboardRects;
 let earlySize=null;             // The last size the page had while the engine was being made.
+let earlyChannels=null;         // The same for whom a viewer can click.
 let preparation;
 let flags;
 let tiles;
@@ -478,6 +479,7 @@ async function start(data) {
     mobileView=data.mobileView;
     if (mobileView) client.set_mobile_view(...mobileView);
     if (earlySize) {resize(earlySize);earlySize=null;}
+    if (earlyChannels) {client.set_channels(earlyChannels);earlyChannels=null;}
     const sheet=new URL('./art/flags.webp',import.meta.url);
     sheet.searchParams.set('v',version);
     if (data.countries) flags=new FlagList(data.countries,sheet,{sheet:(...picture)=>client.set_flag_sheet(...picture),list:(names,cells)=>client.set_flags(names,cells)},()=>!failed && settled());
@@ -674,7 +676,7 @@ function handle(data) {
     if (data.type === 'start') { channel={name:data.watch,url:data.feed};pacer.active=data.active!==false;start(data).catch(failure); return; }
     if (data.type === 'files') {deliverFiles(data);return;}
     if (data.type === 'active') {pacer.active=data.value;return;}
-    if (!client) {if (data.type === 'resize') earlySize=data;return;}
+    if (!client) {if (data.type === 'resize') earlySize=data;if (data.type === 'channels') earlyChannels=data.names;return;}
     if (data.type === 'channels') {client.set_channels(data.names);return;}
     if (data.type === 'stopReturning') {if (returning) disconnected(new Error('Connection closed'));return;}
     if (data.type === 'refresh') {refreshFile(data.name,data.file);return;}

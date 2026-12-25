@@ -483,6 +483,8 @@ test('a click on somebody goes to the page, but only while watching',()=>{
     run(`watching={name:'Tilda',abort:{abort(){}}};onmessage({data:{type:'channels',names:['Vexis']}});
         onmessage({data:{type:'pointer',values:[]}});onmessage({data:{type:'pointer',values:[]}});`);
     assert.equal(JSON.stringify(messages),'[{"type":"pick","name":"Vexis"}]');
+    run(`globalThis.kept=client;client=undefined;onmessage({data:{type:'channels',names:['Aldric']}});onmessage({data:{type:'channels',names:['Corin']}});client=kept;`);
+    assert.equal(JSON.stringify(run('earlyChannels')),'["Corin"]','the last list waits for the engine');
 });
 
 test('the engine learns how long the next feed took and who wants no camera flights',async()=>{
