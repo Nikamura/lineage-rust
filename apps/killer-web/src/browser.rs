@@ -435,9 +435,16 @@ impl WebClient {
     pub fn viewer_layout_revision(&self) -> u32 {self.runtime.as_ref().map_or(&self.viewer,|runtime|&runtime.viewer).revision()}
 
     pub fn restore_viewer_layout(&mut self,text: &str) {
-        self.viewer=crate::viewer::Viewer::from_text(text);
-        if let Some(runtime)=&mut self.runtime {runtime.viewer=self.viewer.clone();}
+        self.runtime.as_mut().map_or(&mut self.viewer,|runtime|&mut runtime.viewer).restore(text);
     }
+
+    /// Whom the page around a viewer's picture can switch to. Only they can be clicked.
+    pub fn set_channels(&mut self,names: Vec<String>) {
+        self.runtime.as_mut().map_or(&mut self.viewer,|runtime|&mut runtime.viewer).set_channels(names);
+    }
+
+    /// Once whom the viewer clicked. The page decides what comes of it.
+    pub fn picked_channel(&mut self) -> Option<String> {self.runtime.as_mut()?.viewer.take_picked()}
 
     /// Whether a world is shown with names and flags, so that the page fetches who has one.
     pub fn wants_flags(&self) -> bool {self.runtime.as_ref().is_some_and(|runtime|runtime.wants_flags())}
@@ -771,6 +778,9 @@ impl WebClient {
     }
 
     pub fn game_cursor_request(&self) -> String {
+        if let Some(runtime) = self.runtime.as_ref().filter(|runtime| runtime.spectating) {
+            return if runtime.viewer_points_at_somebody() { "pointer" } else { "0" }.into();
+        }
         self.runtime.as_ref().map_or_else(|| "0".into(), |runtime| if runtime.cursor.is_none() { String::new() } else { crate::cursor::select(&runtime.ui, &runtime.world, runtime.hovered).key() })
     }
 
@@ -1034,7 +1044,17 @@ impl WebClient {
         };
         if runtime.spectating {
             let picture=runtime.viewer_pointer(kind,x,y,button);
-            if picture && kind=="move" && buttons & 3 != 0 {runtime.camera_rest=10.0;runtime.orbit.drag(dx,dy);}
+            match kind {
+                "down" => self.click.press((picture && button==0).then_some((x,y))),
+                "move" => self.click.moved((x,y)),
+                "up" => if let Some(at)=self.click.release() {runtime.viewer_click(&self.camera,at,&self.renderer);},
+                "cancel" => self.click.cancel(),
+                _ => {}
+            }
+            // Only a mouse moves without a button.
+            runtime.viewer_points_at((picture && kind=="move" && buttons==0).then_some((x,y)));
+            // A hand that shakes while it clicks doesn't take the camera.
+            if picture && kind=="move" && buttons & 3 != 0 && !self.click.still() {runtime.camera_rest=10.0;runtime.orbit.drag(dx,dy);}
             return;
         }
         if kind=="leave" {runtime.cursor=None;runtime.ui.pointer_left();return;}

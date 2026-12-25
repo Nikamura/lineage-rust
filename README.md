@@ -305,6 +305,12 @@ The game never shows the HP of a player outside your party. While watching (`?wa
 for them if the stream says how much they have: a `StatusUpdate` with the attributes `0x5401` (HP) and `0x5402` (max HP),
 0 of 0 to take it back. Without them, as from an older server, there is no bar.
 
+## Clicking somebody while watching
+
+The page around `?watch=` can post `{type:'channels',names:[…]}` with everybody it can switch to. The mouse then lights up those
+people, in the party window and in the picture, and a click or tap posts `{type:'pick',name}` back. Switching is up to the page.
+Without a list nobody can be clicked.
+
 ## Project layout
 
 ```

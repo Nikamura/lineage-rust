@@ -108,6 +108,16 @@ impl PartyView {
             .map(|single| self.columns.unwrap_or(single).cell(index))
     }
 
+    /// Whether one of the buffs is drawn here. They hang out of the window, to the right of its rows.
+    pub fn buff_at(&self, x: i32, y: i32, width: i32) -> bool {
+        self.members.iter().enumerate().any(|(index, member)| {
+            let Some(cell) = self.cell(index, width) else { return false };
+            member.buffs.iter().take(MAX_BUFF_ICONS).enumerate().filter(|(_, buff)| buff.icon.is_some()).any(|(place, _)| {
+                buff_icon_pos(place, cell.w).is_some_and(|(left, top)| Rect::new(cell.x + left, cell.y + top, BUFF_ICON, BUFF_ICON).contains(x, y))
+            })
+        })
+    }
+
     pub fn hit(&self, x: i32, y: i32, width: i32) -> Option<PartyHit> {
         if self.members.is_empty() {
             return None;

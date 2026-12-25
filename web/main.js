@@ -4,7 +4,7 @@ import {prefetch,discardStale,openCache,learnPaths,wantedFiles,LOBBY_KEY} from '
 import {upgrade,Gate} from './upgrade.mjs';
 import {config} from './config.mjs';
 import {BrowserAudio} from './audio.mjs';
-import {PointerDelta,TouchPointers,CursorBank,mobileControls,textTarget} from './pointer.mjs';
+import {PointerDelta,TapFilter,TouchPointers,CursorBank,mobileControls,textTarget} from './pointer.mjs';
 import {isPasteShortcut} from './paste-key.mjs';
 import {savedState,keepState,pictureSize,followPicture} from './page-state.mjs';
 import {LoadingModel,LoadingView,LOBBY_STAGES,WORLD_STAGES,WATCH_STAGES} from './loading.mjs';
@@ -112,6 +112,8 @@ if (spectator) {
     addEventListener('message',({data,origin,source})=>{
         if (origin!==location.origin || source!==parent) return;
         if (data?.type==='interface' || data?.type==='director') {worker.postMessage({type:data.type,value:Boolean(data.value)});return;}
+        // Who can be clicked. The page switches to them after `pick`.
+        if (data?.type==='channels' && Array.isArray(data.names)) {worker.postMessage({type:'channels',names:data.names.filter(name=>typeof name==='string')});return;}
         if (data?.type==='mute') {audio.mute(Boolean(data.value));return;}
         if (data?.type!=='watch' || typeof data.name!=='string') return;
         if (paused) paused=data.name; else if (data.name!==watching) tune(data.name);
@@ -287,6 +289,8 @@ worker.addEventListener('message', ({ data }) => {
         status.hidden=!text;
         status.textContent=text || '';
         tell({type:data.type,name:data.name,reason:data.reason});
+    } else if (data.type === 'pick') {
+        tell({type:'pick',name:data.name});
     } else if (data.type === 'preparationStats') {
         console.info('Preparation',JSON.stringify(data));
     } else if (data.type === 'loadingStats') {
@@ -468,6 +472,7 @@ const touchKeyboard=touchDevice() ? attachTouchKeyboard({
     send:(key,vk,pressed)=>{if (ready) worker.postMessage({type:'keyboard',values:[key,vk,false,pressed,false]});},
 }) : null;
 const pointerDelta=new PointerDelta();
+const tapFilter=new TapFilter();
 const touchPointers=new TouchPointers(values=>worker.postMessage({type:'touch',values}));
 addEventListener('blur',()=>touchPointers.cancel());
 canvas.addEventListener('lostpointercapture',event=>touchPointers.update('cancel',event));
@@ -483,6 +488,7 @@ for (const kind of ['down','move','up','cancel','leave']) canvas.addEventListene
     }
     // A finger that lifts leaves the picture as well. What it tapped stays named until the next tap.
     if (spectator && kind==='leave' && event.pointerType==='touch') return;
+    if (spectator && !tapFilter.passes(kind,event)) return;
     const [dx,dy]=pointerDelta.update(kind,event.offsetX,event.offsetY);
     if (ready) worker.postMessage({type:'pointer',values:[kind,event.offsetX,event.offsetY,dx,dy,event.buttons,event.button]});
 });
