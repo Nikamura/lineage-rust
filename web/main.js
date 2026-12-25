@@ -466,7 +466,8 @@ addEventListener('blur', () => { keys.clear(); if (ready) {movement();worker.pos
 for (const type of ['blur','focus']) addEventListener(type, () => { if (booted) worker.postMessage({type:'active',value:windowActive()}); });
 addEventListener('focus', () => {if (ready) worker.postMessage({type:'focus',focused:true});});
 canvas.addEventListener('contextmenu', event => event.preventDefault());
-const touchKeyboard=touchDevice() ? attachTouchKeyboard({
+// Somebody who watches has nowhere to type.
+const touchKeyboard=touchDevice() && !spectator ? attachTouchKeyboard({
     canvas,
     inLobby:()=>!worldVisible,
     send:(key,vk,pressed)=>{if (ready) worker.postMessage({type:'keyboard',values:[key,vk,false,pressed,false]});},
