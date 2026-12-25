@@ -117,36 +117,72 @@ struct Walk<'a, 'b> {
 
 impl Walk<'_, '_> {
     fn node(&mut self, mut index: i32) -> bool {
+        // A long chain of coplanar faces can exhaust a browser worker's call stack.
+        // Resume each split after its near child, then after its coplanar child.
+        // The far child continues the same walk and inherits its accumulated hit.
+        struct Split {
+            index: i32,
+            near: usize,
+            start: f32,
+            extent: f32,
+            hit: bool,
+        }
+        #[derive(PartialEq)]
+        enum Child { Near, Coplanar }
+
+        let mut pending = Vec::new();
         let mut hit = false;
-        while index != -1 {
-            let Some(node) = usize::try_from(index).ok().and_then(|index| self.mesh.nodes.get(index)) else { break; };
-            let Some(face_index) = usize::try_from(node.indices[0]).ok() else { break; };
-            let Some(face) = self.mesh.triangles.get(face_index) else { break; };
-            let bounds = [std::array::from_fn(|k| (f64::from(node.bounds[0][k])-f64::from(self.local_extent[k])) as f32),
-                std::array::from_fn(|k| (f64::from(node.bounds[1][k])+f64::from(self.local_extent[k])) as f32)];
-            if !line_box_exact(bounds,self.local_start,self.delta,self.inverse) { break; }
-            let plane = face.planes[0];
-            let [px,py,pz,pw] = plane.map(f64::from);
-            let side = |point: [f32;3]| (((f64::from(point[2])*pz+f64::from(point[1])*py)+px*f64::from(point[0]))-pw) as f32;
-            let start = side(self.local_start);
-            let end = side(self.local_end);
-            let projected = |value: f32| f64::from(value.abs());
-            let extent = ((projected(self.local_extent[2]*plane[2])+projected(self.local_extent[1]*plane[1]))
-                +projected(plane[0]*self.local_extent[0])) as f32;
+        let mut remaining = self.mesh.nodes.len();
+        loop {
+            // A tree can visit each node at most once. Bound bad child links too.
+            while index != -1 && remaining > 0 {
+                let Some(node) = usize::try_from(index).ok().and_then(|index| self.mesh.nodes.get(index)) else { break; };
+                remaining -= 1;
+                let Some(face) = self.mesh.triangles.get(node.indices[0] as usize) else { break; };
+                let bounds = [std::array::from_fn(|k| (f64::from(node.bounds[0][k])-f64::from(self.local_extent[k])) as f32),
+                    std::array::from_fn(|k| (f64::from(node.bounds[1][k])+f64::from(self.local_extent[k])) as f32)];
+                if !line_box_exact(bounds,self.local_start,self.delta,self.inverse) { break; }
+                let plane = face.planes[0];
+                let [px,py,pz,pw] = plane.map(f64::from);
+                let side = |point: [f32;3]| (((f64::from(point[2])*pz+f64::from(point[1])*py)+px*f64::from(point[0]))-pw) as f32;
+                let start = side(self.local_start);
+                let end = side(self.local_end);
+                let projected = |value: f32| f64::from(value.abs());
+                let extent = ((projected(self.local_extent[2]*plane[2])+projected(self.local_extent[1]*plane[1]))
+                    +projected(plane[0]*self.local_extent[0])) as f32;
+                let negative = -extent;
+                if start <= negative && end <= negative { index = node.indices[2]; continue; }
+                if start >= extent && end >= extent { index = node.indices[3]; continue; }
+                let near = if start < end || start.is_nan() || end.is_nan() { 0 } else { 1 };
+                pending.push((Child::Near, Split { index, near, start, extent, hit }));
+                index = node.indices[2+near];
+                hit = false;
+            }
+
+            let Some((child, split)) = pending.pop() else { return hit; };
+            index = -1;
+            let Split { index: parent, near, start, extent, hit: previous } = split;
+            let node = &self.mesh.nodes[parent as usize];
+            let face_index = node.indices[0] as usize;
+            let face = &self.mesh.triangles[face_index];
+            let [px,py,pz,pw] = face.planes[0].map(f64::from);
             let negative = -extent;
-            if start <= negative && end <= negative { index = node.indices[2]; continue; }
-            if start >= extent && end >= extent { index = node.indices[3]; continue; }
-            let near = if start < end || start.is_nan() || end.is_nan() { 0 } else { 1 };
-            if self.node(node.indices[2+near]) {
-                hit = true;
+            let child_hit = hit;
+            hit |= previous;
+            if child == Child::Near && child_hit {
                 let t = f64::from(self.time);
                 let x = f64::from((t*f64::from(self.delta[0])) as f32)+f64::from(self.local_start[0]);
                 let y = f64::from((t*f64::from(self.delta[1])) as f32)+f64::from(self.local_start[1]);
                 let z = t*f64::from(self.delta[2])+f64::from(self.local_start[2]);
                 let at = ((x*px+y*py)+z*pz)-pw;
-                if (near == 0 && at < f64::from(negative)) || (near == 1 && at > f64::from(extent)) { break; }
+                if (near == 0 && at < f64::from(negative)) || (near == 1 && at > f64::from(extent)) { continue; }
             }
-            if self.node(node.indices[1]) { hit = true; }
+            if child == Child::Near && node.indices[1] != -1 {
+                pending.push((Child::Coplanar, Split { hit, ..split }));
+                index = node.indices[1];
+                hit = false;
+                continue;
+            }
             if self.visited.insert(face_index) {
                 let vertices = face.indices[..3].iter().map(|&index| usize::try_from(index).ok()
                     .and_then(|index| self.mesh.vertices.get(index)).copied()).collect::<Option<Vec<_>>>();
@@ -169,10 +205,8 @@ impl Walk<'_, '_> {
                 active = [f64::from(start) <= f64::from(extent) || at <= f64::from(extent),
                     start.partial_cmp(&negative) != Some(std::cmp::Ordering::Less) || at.partial_cmp(&f64::from(negative)) != Some(std::cmp::Ordering::Less)];
             }
-            if !active[1-near] { break; }
-            index = node.indices[3-near];
+            if active[1-near] { index = node.indices[3-near]; }
         }
-        hit
     }
 }
 
@@ -298,4 +332,40 @@ fn triangle_exact(state: &mut BoxCheck, vertices: [[f32;3];3], local_to_world: R
         }
     }
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn swept_box_reaches_the_last_face_of_deep_meshes() {
+        let vertices = [
+            [20.0,20.0,0.0], [30.0,20.0,0.0], [20.0,30.0,0.0],
+            [-10.0,-10.0,0.0], [10.0,-10.0,0.0], [0.0,10.0,0.0],
+        ];
+        let mut planes = [[0.0;4];4];
+        planes[0] = [0.0,0.0,1.0,0.0];
+        let triangles = [
+            CollisionTriangle { planes, indices:[0,1,2,0] },
+            CollisionTriangle { planes, indices:[3,4,5,0] },
+        ];
+        let leaf = CollisionNode { indices:[1,-1,-1,-1], bounds:[[-10.0;3],[30.0;3]], valid:1 };
+        let trace = |nodes: &[CollisionNode]| Mesh {
+            vertices:&vertices, triangles:&triangles, nodes,
+            transform:Mat4::IDENTITY, world_to_local:Mat4::IDENTITY,
+        }.trace([0.0,0.0,5.0],[0.0,0.0,-5.0],[1.0;3]);
+
+        let expected = trace(std::slice::from_ref(&leaf)).unwrap();
+        // Only the deepest triangle is under the box. A depth cutoff would miss it.
+        for child in [1,3] {
+            let mut nodes = vec![leaf.clone(); 16_384];
+            let last = nodes.len()-1;
+            for (i,node) in nodes[..last].iter_mut().enumerate() {
+                node.indices[0] = 0;
+                node.indices[child] = (i+1) as i32;
+            }
+            assert_eq!(trace(&nodes),Some(expected));
+        }
+    }
 }
