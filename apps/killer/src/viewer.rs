@@ -399,6 +399,11 @@ impl Viewer {
         text
     }
 
+    /// Puts the windows where `to_text` said. Whom the page can switch to has nothing to do with that and stays.
+    pub fn restore(&mut self, text: &str) {
+        *self = Viewer { channels: std::mem::take(&mut self.channels), ..Viewer::from_text(text) };
+    }
+
     /// Goes up when there is something new to store.
     pub fn revision(&self) -> u32 {
         self.revision
@@ -1008,6 +1013,16 @@ mod tests {
             assert!(Viewer::covers(&ui, window.x + window.w / 2, window.y + window.h / 2), "{id:?}");
         }
         assert!(!Viewer::covers(&ui, 650, 300));
+    }
+
+    #[test]
+    fn restoring_the_layout_keeps_whom_the_page_can_switch_to() {
+        let text = "large chat 200\n";
+        let mut viewer = Viewer::default();
+        channels(&mut viewer, [1]);
+        viewer.restore(text);
+        assert!(viewer.has_channel("Member1"));
+        assert_eq!(viewer.to_text(), Viewer::from_text(text).to_text());
     }
 
     #[test]

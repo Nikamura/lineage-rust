@@ -435,8 +435,7 @@ impl WebClient {
     pub fn viewer_layout_revision(&self) -> u32 {self.runtime.as_ref().map_or(&self.viewer,|runtime|&runtime.viewer).revision()}
 
     pub fn restore_viewer_layout(&mut self,text: &str) {
-        self.viewer=crate::viewer::Viewer::from_text(text);
-        if let Some(runtime)=&mut self.runtime {runtime.viewer=self.viewer.clone();}
+        self.runtime.as_mut().map_or(&mut self.viewer,|runtime|&mut runtime.viewer).restore(text);
     }
 
     /// Whom the page around a viewer's picture can switch to. Only they can be clicked.

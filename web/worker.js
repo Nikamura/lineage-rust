@@ -479,13 +479,13 @@ async function start(data) {
     mobileView=data.mobileView;
     if (mobileView) client.set_mobile_view(...mobileView);
     if (earlySize) {resize(earlySize);earlySize=null;}
-    if (earlyChannels) {client.set_channels(earlyChannels);earlyChannels=null;}
     const sheet=new URL('./art/flags.webp',import.meta.url);
     sheet.searchParams.set('v',version);
     if (data.countries) flags=new FlagList(data.countries,sheet,{sheet:(...picture)=>client.set_flag_sheet(...picture),list:(names,cells)=>client.set_flags(names,cells)},()=>!failed && settled());
     client.set_progress((name)=>stage('complete',name));
     client.set_frame_limit(data.frameLimit || 0);
     client.restore_viewer_layout(data.viewerLayout || '');
+    if (earlyChannels) {client.set_channels(earlyChannels);earlyChannels=null;}
     beginFrames(data.preferences);
     postMessage({type:'engineReady'});
     client.restore_preferences(data.preferences);
