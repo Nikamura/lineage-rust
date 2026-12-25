@@ -150,6 +150,7 @@ pub struct Runtime {
     pub withheld: crate::network::Withheld,
     /// A viewer sees the world and its names, and the windows only on request.
     pub show_interface: bool,
+    viewer_at: Option<(f32,f32)>,
     /// Seconds until the camera may turn by itself again, after the viewer turned it.
     pub camera_rest: f32,
     camera_turn: f32,
@@ -282,7 +283,7 @@ impl Runtime {
         let abnormal=crate::abnormal_host::AbnormalStates::prepared(&mut client);
         slices::breathe().await;
         Ok(Self { layout,mobile:Default::default(),joystick:Default::default(),joystick_sent:None,surface_size:size,client,audio,audio_frame:None,audio_time:0.0,world,ui,orbit,ground,trace,tables,cache:{let mut cache=CharacterCache::default();cache.set_sound_config(sound_config);cache},items:Default::default(),fences:Default::default(),ferries:Default::default(),carried_to:None,ship_requests:Vec::new(),sound_bank:Default::default(),interface_sounds:Default::default(),shakes:Default::default(),fade:Default::default(),fade_shown:false,effects:Default::default(),flying_classes:Default::default(),abnormal,shared,walk_warned:Default::default(),walk_state,marks:Default::default(),level,zones,neighbours,held:None,place_owed:false,map_failure:None,picture_gone:false,moving_trace:Default::default(),options,video:None,labels:Vec::new(),lights,display,
-            bank:TextureBank::new(),radar_toggle:false,binds,modern,context:egui::Context::default(),painter:egui_wgpu::Renderer::new(&device,format,Default::default()),chat:Vec::new(),crest_request:None,scale,page_scale:scale,withheld:Default::default(),viewer:Default::default(),flags:Default::default(),tile:killer_assets::tiles::tile_name(anchor.x,anchor.y),online:spawn.is_some(),spectating:false,show_interface:false,camera_rest:0.0,camera_turn:0.0,camera_check:0.0,director:None,flight:None,shown:None,disconnect_accepted:false,leave_requested:false,exit_requested:false,keyboard_moving:false,walk_keys:Default::default(),keyboard_sent:None,turn_keys:0.0,cursor:None,hovered:None,loading_profile:[setup_ms,ui_ms-setup_ms,started.elapsed().as_secs_f64()*1000.0-ui_ms],profile:[0.0;4],profile_frames:0,load_worst:0.0,load_total:0.0,loads:0,inflight:Default::default(),item_queue:Default::default(),texture_queue:Default::default(),grass_queue:Default::default(),tile_work:Default::default(),collision_ahead:Default::default(),banks_age:0.0,zone_music:Default::default(),music_zone:None,music_times,fishing_host:Default::default(),fishing_target:None,appendix:Default::default(),windows_age:0.0,unseen_age:0.0,windows_saved:None,console_mark:Default::default() })
+            bank:TextureBank::new(),radar_toggle:false,binds,modern,context:egui::Context::default(),painter:egui_wgpu::Renderer::new(&device,format,Default::default()),chat:Vec::new(),crest_request:None,scale,page_scale:scale,withheld:Default::default(),viewer:Default::default(),flags:Default::default(),tile:killer_assets::tiles::tile_name(anchor.x,anchor.y),online:spawn.is_some(),spectating:false,show_interface:false,viewer_at:None,camera_rest:0.0,camera_turn:0.0,camera_check:0.0,director:None,flight:None,shown:None,disconnect_accepted:false,leave_requested:false,exit_requested:false,keyboard_moving:false,walk_keys:Default::default(),keyboard_sent:None,turn_keys:0.0,cursor:None,hovered:None,loading_profile:[setup_ms,ui_ms-setup_ms,started.elapsed().as_secs_f64()*1000.0-ui_ms],profile:[0.0;4],profile_frames:0,load_worst:0.0,load_total:0.0,loads:0,inflight:Default::default(),item_queue:Default::default(),texture_queue:Default::default(),grass_queue:Default::default(),tile_work:Default::default(),collision_ahead:Default::default(),banks_age:0.0,zone_music:Default::default(),music_zone:None,music_times,fishing_host:Default::default(),fishing_target:None,appendix:Default::default(),windows_age:0.0,unseen_age:0.0,windows_saved:None,console_mark:Default::default() })
     }
 
     pub fn ground_diagnostic(&self) -> Option<serde_json::Value> {
@@ -630,6 +631,39 @@ impl Runtime {
         if !self.show_interface {return true;}
         let (x,y)=self.viewer_point(x,y);
         self.viewer.pointer(&mut self.ui,kind,x,y,button)
+    }
+
+    /// Somebody in the picture whose channel the viewer can switch to, by their name or their body.
+    fn channel_at(&mut self,camera: &Camera,pixel: (f32,f32),renderer: &Renderer) -> Option<(i32,u64)> {
+        if !self.viewer.knows_channels() {return None;}
+        let watched=|runtime: &Self,id: i32|runtime.world.entity(id)
+            .filter(|entity|matches!(entity.kind,killer_world::EntityKind::Player {..}) && !runtime.world.is_me(id) && runtime.viewer.has_channel(&entity.name))
+            .map(|entity|(id,entity.spawned));
+        if let Some(found)=characters::label_at(&self.labels,&self.ui.large,pixel).and_then(|id|watched(self,id)) {return Some(found);}
+        match self.pick(camera,pixel,renderer,true) {
+            Ok(hit)=>hit.and_then(|hit|hit.target).and_then(|target|watched(self,target.object_id)),
+            Err(error)=>{log::warn!("who is under the mouse: {error}");None}
+        }
+    }
+
+    /// Where the mouse of a viewer rests on the picture, in points of the page.
+    pub fn viewer_points_at(&mut self,at: Option<(f32,f32)>) {
+        self.viewer_at=at;
+        self.viewer.hovers=at.is_some();
+        if at.is_none() {self.hovered=None;}
+    }
+
+    /// A viewer clicked the picture.
+    pub fn viewer_click(&mut self,camera: &Camera,(x,y): (f32,f32),renderer: &Renderer) {
+        let (x,y)=self.viewer_point(x,y);
+        if let Some(name)=self.channel_at(camera,(x as f32,y as f32),renderer).and_then(|(id,_)|self.world.entity(id)).map(|entity|entity.name.clone()) {
+            self.viewer.pick(&mut self.ui,name);
+        }
+    }
+
+    /// Whether a click would switch to somebody.
+    pub fn viewer_points_at_somebody(&self) -> bool {
+        self.hovered.is_some() || self.show_interface && self.viewer.pointed_member(&self.ui).is_some()
     }
 
     pub fn viewer_wheel(&mut self,x: i32,y: i32,ticks: f32) -> bool {
@@ -1422,7 +1456,10 @@ impl Runtime {
             });
             self.ui.set_zone_texture(cell,texture);
         }
-        let (hovered,item_label)=self.hover_feedback(&camera,renderer);
+        let (hovered,item_label)=if self.spectating {
+            self.hovered=self.viewer_at.map(|(x,y)|self.viewer_point(x,y)).and_then(|(x,y)|self.channel_at(&camera,(x as f32,y as f32),renderer));
+            (self.hovered.map(|(id,_)|id),None)
+        } else {self.hover_feedback(&camera,renderer)};
         let mut views = ui2d::world_views(&self.world,Some(&self.tables),Instant::now());
         views.item_label=item_label;
         let screen=(self.ui.desktop.size.0 as f32,self.ui.desktop.size.1 as f32);
@@ -1456,6 +1493,7 @@ impl Runtime {
         if self.spectating {
             self.viewer.arrange(&mut self.ui,target.is_some());
             self.ui.keys.hidden = !self.show_interface;
+            if self.show_interface {crate::viewer::Viewer::uncover_target(&self.ui,&mut self.labels,self.world.target);}
             if let Some(radar)=self.ui.desktop.window(killer_ui::window::WindowId::RADAR) {renderer.set_radar_origin((radar.rect.x.max(0) as u32,radar.rect.y.max(0) as u32));}
         }
         self.ui.desktop.raise_newly_shown();

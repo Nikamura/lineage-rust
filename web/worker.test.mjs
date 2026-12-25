@@ -456,6 +456,35 @@ test('a spectator feeds the client, answers nothing and tunes in again when the 
     assert.equal(state.spectated,2);
 });
 
+test('the seat of the last feed is waited for, and a server that stays full is told',async()=>{
+    const {messages,state,run}=worker();
+    run(station+`state.clock=0;var performance={now:()=>state.clock};const asks=fetch;
+        setTimeout=(task,delay)=>{if (delay<5000) Promise.resolve().then(task);};
+        fetch=async url=>state.full?(state.asked.push(url),state.clock+=1500,{ok:false,status:503}):asks(url);
+        void watch("Tilda","/feed");`);
+    await turn();
+    state.full=true;
+    run('void watch("Vexis","/feed");');
+    await turn();
+    assert.deepEqual(messages.map(message=>[message.type,message.name,message.reason]),[['onAir','Tilda',undefined],['offAir','Vexis','full']]);
+    assert.equal(state.asked.length,8,'seven tries in ten seconds');
+    // Whoever comes new to a full server hears it at once.
+    const fresh=worker();
+    fresh.run(station+'fetch=async()=>({ok:false,status:503});void watch("Tilda","/feed");');
+    await turn();
+    assert.equal(fresh.messages[0].reason,'full');
+});
+
+test('a click on somebody goes to the page, but only while watching',()=>{
+    const {messages,run}=worker();
+    run(`client.set_channels=names=>{client.names=names;};client.picked_channel=()=>{const name=client.names?.[0];client.names=undefined;return name;};
+        onmessage({data:{type:'channels',names:['Vexis']}});onmessage({data:{type:'pointer',values:[]}});`);
+    assert.equal(messages.length,0);
+    run(`watching={name:'Tilda',abort:{abort(){}}};onmessage({data:{type:'channels',names:['Vexis']}});
+        onmessage({data:{type:'pointer',values:[]}});onmessage({data:{type:'pointer',values:[]}});`);
+    assert.equal(JSON.stringify(messages),'[{"type":"pick","name":"Vexis"}]');
+});
+
 test('the engine learns how long the next feed took and who wants no camera flights',async()=>{
     const {state,run}=worker();
     run(station+`state.told=[];client.spectate=(waited,calm)=>{state.told.push([waited,calm]);};

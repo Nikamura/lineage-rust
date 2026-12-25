@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {PointerDelta,TouchPointers,decodeCursor,CursorBank,mobileControls,textTarget} from './pointer.mjs';
+import {PointerDelta,TapFilter,TouchPointers,decodeCursor,CursorBank,mobileControls,textTarget} from './pointer.mjs';
 
 test('auto uses the primary pointer and explicit controls override hybrid devices',()=>{
     const fine={matchMedia:()=>({matches:false}),navigator:{maxTouchPoints:5}};
@@ -9,6 +9,13 @@ test('auto uses the primary pointer and explicit controls override hybrid device
     assert.equal(mobileControls('auto',coarse),true);
     assert.equal(mobileControls('mobile',fine),true);
     assert.equal(mobileControls('desktop',coarse),false);
+});
+
+test('a finger that trembles taps, one that goes on drags, and a mouse is always heard',()=>{
+    const filter=new TapFilter(),at=(kind,offsetX,pointerType='touch')=>filter.passes(kind,{pointerType,offsetX,offsetY:50});
+    assert.deepEqual([at('down',100),at('move',107),at('move',95),at('up',95)],[true,false,false,true]);
+    assert.deepEqual([at('down',100),at('move',107),at('move',115),at('move',101),at('up',101)],[true,false,true,true,true]);
+    assert.deepEqual([at('down',100,'mouse'),at('move',101,'mouse')],[true,true]);
 });
 
 test('only the painted account and password fields request the keyboard',()=>{
@@ -72,6 +79,8 @@ test('all resources, drag, disabling and restoration preserve the last cursor on
     assert.equal(bank.select('@icon',bytes),'8:0,0');
     assert.equal(bank.select('@missing'),'8:0,0');
     assert.equal(bank.select('system'),'default');
+    assert.equal(bank.select('0'),'1:0,0');
+    assert.equal(bank.select('pointer'),'pointer');
     assert.equal(bank.select('0'),'1:0,0');
     assert.equal(renders,8);
 });

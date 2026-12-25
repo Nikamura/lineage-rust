@@ -27,6 +27,20 @@ export class TouchPointers {
     }
 }
 
+// A finger never holds quite still. What it does before it has moved this far is a tap, and nobody needs to know.
+const TAP=10;
+export class TapFilter {
+    from=null;
+    passes(kind,{pointerType,offsetX:x,offsetY:y}) {
+        if (pointerType!=='touch') return true;
+        if (kind==='down') this.from=[x,y];
+        else if (kind!=='move') this.from=null;
+        else if (this.from && Math.hypot(x-this.from[0],y-this.from[1])<=TAP) return false;
+        else this.from=null;
+        return true;
+    }
+}
+
 export class PointerDelta {
     last=null;
     update(kind,x,y) {
@@ -55,6 +69,7 @@ export class CursorBank {
     }
     select(key,bytes) {
         if (key==='system') this.current='default';
+        else if (key==='pointer') this.current='pointer';
         else if (key.startsWith('@')) {
             if (bytes) this.current=this.render(decodeCursor(bytes));
         } else if (this.resources[Number(key)]) this.current=this.resources[Number(key)];

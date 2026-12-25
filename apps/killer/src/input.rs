@@ -41,6 +41,11 @@ impl ClickTracker {
         }
     }
 
+    /// Whether the button that is down hasn't moved far enough for a drag.
+    pub fn still(&self) -> bool {
+        self.pressed_at.is_some() && self.travelled <= CLICK_DRAG_THRESHOLD_PX
+    }
+
     pub fn release(&mut self) -> Option<(f32, f32)> {
         let at = self.pressed_at.take();
         let click = self.travelled <= CLICK_DRAG_THRESHOLD_PX;

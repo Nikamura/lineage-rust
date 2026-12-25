@@ -114,7 +114,12 @@ let started=false;
 let channel;   // The last one asked for, which may change while the engine is still starting.
 // Whoever is only on their way into the picture stays out of it: the old one stands until the next feed.
 const leaveFeed=()=>idle(()=>client?.leave_feed?.());
+// The server frees the seat of a feed left behind only when it next writes to it. Until then somebody who changes channels
+// quickly can take all seats of their address by themselves, which isn't worth a message.
+const SEAT_FREED=10000;
+let leftAt=-Infinity;
 async function watch(name,url,calm) {
+    if (watching?.seated) leftAt=performance.now();
     watching?.abort.abort();
     // A map still loading for them would end in their picture, under the name of the next channel.
     const behind=loading;
@@ -127,8 +132,14 @@ async function watch(name,url,calm) {
         let reason='lost';
         try {
             const feed=await fetch(`${url}?name=${encodeURIComponent(name)}`,{signal:mine.abort.signal,cache:'no-store'});
-            if (!feed.ok) reason=feed.status===404?'offline':feed.status===503?'full':'lost';
-            else {
+            if (!feed.ok) {
+                reason=feed.status===404?'offline':feed.status===503?'full':'lost';
+                if (reason==='full' && performance.now()-leftAt<SEAT_FREED) {
+                    await new Promise(resolve=>setTimeout(resolve,1000));
+                    continue;
+                }
+            } else {
+                mine.seated=true;
                 await settled();
                 if (!current()) return;
                 cancelPreparation();
@@ -664,6 +675,7 @@ function handle(data) {
     if (data.type === 'files') {deliverFiles(data);return;}
     if (data.type === 'active') {pacer.active=data.value;return;}
     if (!client) {if (data.type === 'resize') earlySize=data;return;}
+    if (data.type === 'channels') {client.set_channels(data.names);return;}
     if (data.type === 'stopReturning') {if (returning) disconnected(new Error('Connection closed'));return;}
     if (data.type === 'refresh') {refreshFile(data.name,data.file);return;}
     if (data.type === 'refreshAll') {
@@ -687,7 +699,11 @@ function handle(data) {
         else if (data.type === 'look') client.look(data.dx, data.dy);
         else if (data.type === 'movement') client.movement(...data.values);
         else if (data.type === 'touch') client.touch(...data.values);
-        else if (data.type === 'pointer') client.pointer(...data.values);
+        else if (data.type === 'pointer') {
+            client.pointer(...data.values);
+            const name=watching && client.picked_channel();
+            if (name) postMessage({type:'pick',name});
+        }
         else if (data.type === 'wheel') client.wheel(...data.values);
         else if (data.type === 'keyboard') client.keyboard(...data.values);
         else if (data.type === 'lobbyDemo') client.lobby_demo(data.name);

@@ -901,6 +901,8 @@ pub struct GameUi {
     pointer_gone: bool,
     /// Somebody else plays and this one only watches. `viewer.rs` places the windows and heeds the mouse.
     pub viewer: bool,
+    /// The row of the party that a click of the viewer would switch to.
+    pub member_lit: Option<usize>,
     last_left_press: Option<(Instant, (i32, i32))>,
     pub target_clicked: bool,
     pub status_clicked: bool,
@@ -1302,6 +1304,7 @@ impl GameUi {
             cursor: (0, 0),
             pointer_gone: false,
             viewer: false,
+            member_lit: None,
             last_left_press: None,
             target_clicked: false,
             status_clicked: false,
@@ -2307,6 +2310,9 @@ impl GameUi {
                 WindowId::PARTY_STATUS => {
                     let view = PartyView { show_buffs: self.party_buffs_shown, ..self.arranged_party(views) };
                     paint_party(list, x, y, window.rect.w, &view, &self.small, self.alpha);
+                    if let Some(cell) = self.member_lit.and_then(|index| view.cell(index, window.rect.w)) {
+                        list.draw_fill(x + cell.x + 1, y + cell.y + 2, cell.w - party::CLICK_RIGHT_INSET / 2, cell.h - 4, Argb(0x30ffffff));
+                    }
                 }
                 WindowId::PET_STATUS | WindowId::SUMMONED_STATUS => {
                     if let Some((_, _, view)) = views.pet.as_ref().filter(|(id, _, _)| *id == window.id) {

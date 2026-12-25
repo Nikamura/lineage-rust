@@ -1,7 +1,9 @@
 //! The interface for somebody who watches another player's game in the browser. Its windows can be moved, sized, scrolled and
 //! read, and the inventory opened. Nothing here reaches the paths that play the game (`GameUi::mouse_down_at`, `release_over`,
-//! `key`), so a viewer has no way to send anything: what a window doesn't list below does nothing.
+//! `key`), so a viewer has no way to send anything: what a window doesn't list below does nothing. A click on somebody only
+//! tells the page around the picture who it was (`pick`), and the page changes the channel.
 
+use crate::characters::{Label, label_rects};
 use crate::ui2d::{DEFAULT_CHAT_HEIGHT, GameUi};
 use killer_ui::abnormal::{CELL, ICONS_PER_ROW, ICONS_X, MAX_ROWS, ROW_STEP};
 use killer_ui::chat::{CHAT_WIDTH, MAX_HEIGHT, MIN_HEIGHT};
@@ -14,7 +16,7 @@ use killer_ui::scroll::ScrollHit;
 use killer_ui::shortcut::{SHORTCUT_LONG, SHORTCUT_SHORT};
 use killer_ui::status::STATUS_SIZE;
 use killer_ui::window::{Rect, WindowId as Id, clamp_to_screen};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 /// Every window a viewer gets to see. The zone's name and the messages of the server lie over the picture besides.
 pub const WINDOWS: [Id; 11] = [
@@ -317,6 +319,8 @@ enum Press {
     Picture,
     Move(Id),
     Width(Id),
+    /// Somebody of the party (`held`). Moving further makes it a drag of the window.
+    Member,
     ChatHeight,
     InventorySlider,
     /// A part of a window that does nothing more.
@@ -333,6 +337,12 @@ pub struct Viewer {
     /// The tab of the chat they picked. Until then it follows what there is to read.
     tab: Option<usize>,
     press: Press,
+    held: Option<(String, (i32, i32))>,
+    /// Whom the page can switch to. Nobody else can be clicked.
+    channels: HashSet<String>,
+    picked: Option<String>,
+    /// A mouse rests on the picture. Where a finger was last, nothing lights up.
+    pub hovers: bool,
     planned: Option<(Wish, Plan)>,
     revision: u32,
 }
@@ -394,6 +404,59 @@ impl Viewer {
         self.revision
     }
 
+    pub fn set_channels(&mut self, names: Vec<String>) {
+        self.channels = names.into_iter().collect();
+    }
+
+    pub fn has_channel(&self, name: &str) -> bool {
+        self.channels.contains(name)
+    }
+
+    pub fn knows_channels(&self) -> bool {
+        !self.channels.is_empty()
+    }
+
+    /// The viewer clicked somebody.
+    pub fn pick(&mut self, ui: &mut GameUi, name: String) {
+        if self.has_channel(&name) {
+            self.picked = Some(name);
+            // The next party has somebody else in this place, and a finger that is gone points at nobody.
+            ui.pointer_left();
+        }
+    }
+
+    pub fn take_picked(&mut self) -> Option<String> {
+        self.picked.take()
+    }
+
+    /// The member of the party here, if the viewer can switch to them.
+    fn member_at(&self, ui: &GameUi, x: i32, y: i32) -> Option<usize> {
+        let (_, lx, ly) = Self::under(ui, x, y).filter(|(id, _, _)| *id == Id::PARTY_STATUS)?;
+        let Some(PartyHit::Member(index)) = ui.party_cache.hit(lx, ly, ui.desktop.window(Id::PARTY_STATUS)?.rect.w) else { return None };
+        ui.party_cache.members.get(index).filter(|member| self.has_channel(&member.name)).map(|_| index)
+    }
+
+    /// The same, right under the mouse.
+    pub fn pointed_member(&self, ui: &GameUi) -> Option<usize> {
+        ui.hovered_member().filter(|_| matches!(self.press, Press::None | Press::Member))?;
+        self.member_at(ui, ui.cursor.0, ui.cursor.1)
+    }
+
+    /// The window of the target says who it is. The same name over a head right behind it can't be read, nor can that one.
+    pub fn uncover_target(ui: &GameUi, labels: &mut [Label], target: Option<i32>) {
+        let Some(window) = ui.desktop.window(Id::TARGET).filter(|window| window.visible).map(|window| window.rect) else { return };
+        for label in labels.iter_mut().filter(|label| Some(label.object_id) == target) {
+            let beside = if label.mark.is_some() { crate::characters::TARGET_MARK_WIDTH } else { 0 };
+            let Some(&(x, y, w, h)) = label_rects(label, &ui.large).first() else { continue };
+            if overlap(Rect::new(x - beside, y, w + 2 * beside, h), window) {
+                label.name_visible = false;
+                label.mark = None;
+                label.relation_icons = Default::default();
+                label.broadcast_icon = None;
+            }
+        }
+    }
+
     fn arrangement(&mut self, screen: (i32, i32)) -> &mut Arrangement {
         if screen.0 < LARGE { &mut self.small } else { &mut self.large }
     }
@@ -407,6 +470,7 @@ impl Viewer {
         ui.shortcut.pad_mode = false;
         ui.party_buffs_shown = self.buffs;
         ui.pet_no_buffs = true;
+        ui.member_lit = self.pointed_member(ui).filter(|_| self.hovers || self.press == Press::Member);
         let screen = ui.desktop.size;
         let shown = |id: Id| ui.desktop.window(id).filter(|window| window.visible).map(|window| window.rect);
         let arrangement = self.arrangement(screen).clone();
@@ -488,7 +552,15 @@ impl Viewer {
                 }
                 self.moved(ui, x, y);
             }
-            "up" | "cancel" => self.release(ui),
+            "up" => {
+                if let Some((name, _)) = self.held.take()
+                    && self.member_at(ui, x, y).is_some_and(|index| ui.party_cache.members[index].name == name)
+                {
+                    self.pick(ui, name);
+                }
+                self.release(ui);
+            }
+            "cancel" => self.release(ui),
             "leave" => {
                 ui.pointer_left();
                 ui.keys.hover(None, &ui.shortcut);
@@ -499,6 +571,15 @@ impl Viewer {
     }
 
     fn moved(&mut self, ui: &mut GameUi, x: i32, y: i32) {
+        if self.press == Press::Member && let Some((_, from)) = &self.held {
+            let from = *from;
+            let far = crate::input::CLICK_DRAG_THRESHOLD_PX as i32;
+            if (x - from.0).pow(2) + (y - from.1).pow(2) <= far.pow(2) {
+                return;
+            }
+            self.held = None;
+            self.press = if ui.desktop.begin_drag(from.0, from.1) { Press::Move(Id::PARTY_STATUS) } else { Press::Window };
+        }
         let place = |ui: &GameUi, id: Id| ui.desktop.window(id).map(|window| window.rect);
         let before = if let Press::Move(id) = self.press { place(ui, id) } else { None };
         ui.mouse_move(x, y);
@@ -535,7 +616,7 @@ impl Viewer {
                     }
                 }
             }
-            Press::None | Press::Picture | Press::Window => {}
+            Press::None | Press::Picture | Press::Member | Press::Window => {}
         }
     }
 
@@ -607,6 +688,10 @@ impl Viewer {
             },
             _ => {}
         }
+        if let Some(index) = self.member_at(ui, x, y) {
+            self.held = Some((ui.party_cache.members[index].name.clone(), (x, y)));
+            return Press::Member;
+        }
         if ui.desktop.begin_drag(x, y) { Press::Move(id) } else { Press::Window }
     }
 
@@ -629,6 +714,7 @@ impl Viewer {
         if matches!(std::mem::take(&mut self.press), Press::Move(_) | Press::Width(_) | Press::ChatHeight) {
             self.revision = self.revision.wrapping_add(1);
         }
+        self.held = None;
         ui.desktop.end_drag();
         ui.status_resize.release();
         ui.chat.size_release();
@@ -853,6 +939,98 @@ mod tests {
         assert!(ui.keys.tooltip.is_some());
         tap(&mut ui, 650, 300);
         assert!(ui.keys.tooltip.is_none());
+    }
+
+    fn channels(viewer: &mut Viewer, ids: impl IntoIterator<Item = i32>) {
+        viewer.set_channels(ids.into_iter().map(|id| format!("Member{id}")).collect());
+    }
+
+    #[test]
+    fn a_click_on_somebody_of_the_party_picks_them_at_every_size() {
+        for size in [(1300, 731), (640, 360), (390, 292)] {
+            let mut viewer = Viewer::default();
+            let mut ui = watch(&mut viewer, size, 8);
+            channels(&mut viewer, [1, 2, 3, 5, 6, 7, 8]);
+            let party = rect(&ui, Id::PARTY_STATUS);
+            for index in 0..8 {
+                let cell = ui.party_cache.cell(index, party.w).unwrap();
+                let (x, y) = (party.x + cell.x + cell.w / 2, party.y + cell.y + cell.h / 2);
+                viewer.pointer(&mut ui, "move", x, y, 0);
+                let known = index != 3;
+                assert_eq!(viewer.pointed_member(&ui), known.then_some(index), "{size:?}");
+                viewer.pointer(&mut ui, "down", x, y, 0);
+                viewer.pointer(&mut ui, "move", x + 2, y - 2, 0);
+                assert_eq!(viewer.take_picked(), None, "not before the button is up");
+                viewer.pointer(&mut ui, "up", x + 2, y - 2, 0);
+                assert_eq!(viewer.take_picked(), known.then(|| format!("Member{}", index + 1)));
+                assert_eq!(viewer.take_picked(), None);
+                assert_eq!(viewer.pointed_member(&ui), None, "somebody else stands there in the next party");
+                frame(&mut viewer, &mut ui, 8);
+                assert_eq!(rect(&ui, Id::PARTY_STATUS), party);
+            }
+            assert!(viewer.to_text().is_empty(), "a click moves no window");
+        }
+    }
+
+    #[test]
+    fn a_drag_of_the_party_picks_nobody() {
+        let mut viewer = Viewer::default();
+        let mut ui = watch(&mut viewer, (1300, 731), 8);
+        channels(&mut viewer, 1..=8);
+        let party = rect(&ui, Id::PARTY_STATUS);
+        drag(&mut viewer, &mut ui, (party.x + 60, party.y + 60), (party.x + 460, party.y + 160));
+        assert_eq!(rect(&ui, Id::PARTY_STATUS).x, party.x + 400);
+        assert_eq!(viewer.take_picked(), None);
+        // Also when it ends where it began.
+        let party = rect(&ui, Id::PARTY_STATUS);
+        let at = (party.x + 60, party.y + 60);
+        for (kind, x) in [("down", at.0), ("move", at.0 + 30), ("move", at.0), ("up", at.0)] {
+            viewer.pointer(&mut ui, kind, x, at.1, 0);
+        }
+        // Another button, a broken off touch and somebody else in the row by the time the button is up.
+        for (kind, button) in [("down", 2), ("up", 2), ("down", 0), ("cancel", 0), ("up", 0)] {
+            viewer.pointer(&mut ui, kind, at.0, at.1, button);
+        }
+        viewer.pointer(&mut ui, "down", at.0, at.1, 0);
+        ui.party_cache.members.remove(0);
+        viewer.pointer(&mut ui, "up", at.0, at.1, 0);
+        viewer.pointer(&mut ui, "down", at.0, at.1, 0);
+        ui.party_cache.members.clear();
+        viewer.pointer(&mut ui, "up", at.0, at.1, 0);
+        assert_eq!(viewer.take_picked(), None);
+    }
+
+    #[test]
+    fn nobody_is_picked_who_has_no_channel_by_the_time_of_the_click() {
+        let mut viewer = Viewer::default();
+        let mut ui = watch(&mut viewer, (1300, 731), 8);
+        let party = rect(&ui, Id::PARTY_STATUS);
+        let at = (party.x + 60, party.y + 20);
+        channels(&mut viewer, [1]);
+        viewer.pointer(&mut ui, "down", at.0, at.1, 0);
+        channels(&mut viewer, []);
+        viewer.pointer(&mut ui, "up", at.0, at.1, 0);
+        viewer.pick(&mut ui, "Member1".into());
+        assert_eq!(viewer.take_picked(), None);
+    }
+
+    #[test]
+    fn the_name_of_the_target_leaves_the_place_behind_its_window() {
+        let mut viewer = Viewer::default();
+        let ui = watch(&mut viewer, (1300, 731), 8);
+        let window = rect(&ui, Id::TARGET);
+        let label = |object_id, y: i32| Label {
+            object_id, name: "Beast Lord Behemoth".into(), title: "Raid Boss".into(), store_sign: None, speech: None, modern_text_size: None, name_visible: true,
+            name_color: [255; 3], title_color: [255; 3], screen: [(window.x + window.w / 2) as f32, y as f32], depth: 0., clan_crest: None, ally_crest: None,
+            mark: Some(crate::characters::TargetMark::Target), relation_icons: Default::default(), broadcast_icon: None, flag: None,
+        };
+        let shown = |target| {
+            let mut labels = [label(7, window.y + 30), label(7, window.y + window.h + 60), label(8, window.y + 30)];
+            Viewer::uncover_target(&ui, &mut labels, target);
+            labels.map(|label| label.name_visible && label.mark.is_some())
+        };
+        assert_eq!(shown(Some(7)), [false, true, true], "only the target, and only behind the window");
+        assert_eq!(shown(None), [true; 3]);
     }
 
     #[test]
