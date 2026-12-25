@@ -22,6 +22,7 @@ enum State {
 pub struct Joystick {
     state: State,
     scale: f64,
+    portrait: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -40,6 +41,16 @@ impl Joystick {
         self.scale = scale;
     }
 
+    /// Lets go of the stick when the screen has turned: its origin is a place on the old screen. The finger that held it
+    /// does nothing until it touches the screen again.
+    pub fn set_screen(&mut self, screen: (f64, f64)) {
+        let portrait = screen.1 > screen.0;
+        if portrait != self.portrait {
+            self.portrait = portrait;
+            self.reset();
+        }
+    }
+
     pub fn radius(&self) -> f64 {
         RADIUS_POINTS * self.scale.max(1.0)
     }
@@ -54,6 +65,7 @@ impl Joystick {
 
     pub fn handle(&mut self, touch: Touch, screen: (f64, f64), scale: f64) -> Vec<Touch> {
         self.scale = scale;
+        self.set_screen(screen);
         match (&self.state, touch.phase) {
             (State::Idle, TouchPhase::Started) if Self::in_zone(touch.location, screen) => {
                 self.state = State::Pending { touch, since: Instant::now() };
@@ -227,6 +239,39 @@ mod tests {
         assert!((distance(knob.origin, knob.current) - knob.radius).abs() < 1e-6);
         joystick.handle(touch(1, TouchPhase::Moved, 305.0, 700.0), SCREEN, 3.0);
         assert!(joystick.vector().is_none());
+    }
+
+    #[test]
+    fn turning_the_screen_lets_go_of_the_stick_and_stops_the_character() {
+        let turned = (SCREEN.1, SCREEN.0);
+        let mut world = killer_world::World::default();
+        world.me = Some(crate::ui2d::tests::me());
+        let camera = killer_render::camera::Camera { eye: glam::Vec3::ZERO, target: glam::Vec3::X, fov_x_deg: 60.0, near: 1.0, far: 1000.0 };
+        let mut joystick = Joystick::default();
+        let mut sent = None;
+        joystick.set_screen(SCREEN);
+        joystick.handle(touch(1, TouchPhase::Started, 300.0, 700.0), SCREEN, 3.0);
+        joystick.handle(touch(1, TouchPhase::Moved, 300.0, 600.0), SCREEN, 3.0);
+        joystick.set_screen((SCREEN.0, SCREEN.1 - 90.0));
+        assert!(joystick.vector().is_some(), "a bar that takes some height is no turn");
+        assert!(joystick.drive(&mut world, &camera, &mut sent, |_| None).is_some() && sent.is_some());
+
+        joystick.set_screen(turned);
+        assert!(joystick.knob().is_none());
+        let stop = joystick.drive(&mut world, &camera, &mut sent, |_| None);
+        assert!(matches!(stop, Some(killer_world::NetCommand::MoveTo { target, origin }) if target == origin));
+        assert!(joystick.drive(&mut world, &camera, &mut sent, |_| None).is_none(), "one stop is enough");
+
+        joystick.handle(touch(1, TouchPhase::Moved, 200.0, 1900.0), turned, 3.0);
+        assert!(joystick.vector().is_none(), "the finger from before the turn no longer steers");
+        joystick.handle(touch(1, TouchPhase::Ended, 200.0, 1900.0), turned, 3.0);
+        joystick.handle(touch(2, TouchPhase::Started, 200.0, 1900.0), turned, 3.0);
+        joystick.handle(touch(2, TouchPhase::Moved, 200.0, 1800.0), turned, 3.0);
+        assert!(joystick.vector().is_some());
+
+        // A touch that arrives before the next frame notices the turn too.
+        joystick.handle(touch(2, TouchPhase::Moved, 900.0, 300.0), SCREEN, 3.0);
+        assert!(joystick.knob().is_none());
     }
 
     #[test]

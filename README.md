@@ -234,6 +234,15 @@ and the same touch controls as iOS. To test offline, build with
 `KILLER_ANDROID_DEMO=1 cargo apk build -p killer --lib` for the Giran demo.
 Rebuild without that variable to restore login.
 
+The debug build is unoptimised. For playing, optimise it and keep it debuggable, because the import needs `run-as`:
+
+```sh
+CARGO_PROFILE_DEV_OPT_LEVEL=3 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_DEV_DEBUG_ASSERTIONS=false \
+  CARGO_PROFILE_DEV_OVERFLOW_CHECKS=false cargo apk build -p killer --lib
+```
+
+Both apps turn with the phone, upright too. Lock the rotation in the system to keep one way up.
+
 For release builds use `cargo apk build --release -p killer --lib`.
 `cargo-apk` needs a release keystore (`CARGO_APK_RELEASE_KEYSTORE` and
 `CARGO_APK_RELEASE_KEYSTORE_PASSWORD`); see `.github/workflows/android.yml` for a complete example.
