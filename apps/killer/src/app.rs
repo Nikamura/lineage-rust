@@ -1662,6 +1662,10 @@ impl App {
     fn drive_joystick(&mut self) {
         let Some(view) = &self.world_view else { return };
         if view.use_free || self.pending.is_some() { return; }
+        if let Some(stage) = &self.stage {
+            let size = crate::gpu::surface_size(&stage.window);
+            self.joystick.set_screen((f64::from(size.width), f64::from(size.height)));
+        }
         let command = self.joystick.drive(&mut self.world, &view.current(), &mut self.joystick_sent, |p| {
             view.ground_for(p).ground_at(p.x, p.y, p.z + 200., p.z - 400.)
         });
