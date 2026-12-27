@@ -1730,9 +1730,8 @@ impl Renderer {
             pass = world_pass(encoder, "mundo", color, depth, wgpu::LoadOp::Load, wgpu::LoadOp::Load);
             pass.set_bind_group(0, &group0, &[]);
         }
-        self.draw_characters(&mut pass, false, camera.eye);
-        self.draw_all(&mut pass, translucent);
-        self.draw_characters(&mut pass, true, camera.eye);
+        self.draw_characters(&mut pass, false, self.instances.iter());
+        self.draw_translucent(&mut pass, translucent, camera.eye);
         for corona in self.coronas.iter().filter(|c| c.state.fade > 0.0 && self.tiles.get(c.tile).is_some_and(|t| t.visible)) {
             self.queue.write_buffer(&corona.vertices, 0, bytemuck::cast_slice(&crate::coronas::quad(&corona.light, camera, aspect, corona.state.fade)));
             pass.set_vertex_buffer(0, corona.vertices.slice(..));
@@ -1838,11 +1837,29 @@ impl Renderer {
         }
     }
 
-    fn draw_characters<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>, translucent: bool, eye: glam::Vec3) {
-        let mut instances: Vec<&DrawInstance> = self.instances.iter().collect();
-        if translucent {
-            instances.sort_by(|a, b| (b.center - eye).length_squared().total_cmp(&(a.center - eye).length_squared()));
+    /// The see-through parts of characters come between those of the world. The leaves of a tree hide what is drawn after them,
+    /// also where they can hardly be seen: many monsters are see-through from the chest up, and lost their necks behind them.
+    fn draw_translucent<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>, world: &[&'a GpuDraw], eye: glam::Vec3) {
+        let see_through = |instance: &&DrawInstance| {
+            self.characters.get(instance.character).and_then(Option::as_ref).is_some_and(|character| character.sections.iter().any(|section| section.translucent))
+        };
+        let mut bodies: Vec<&DrawInstance> = self.instances.iter().filter(see_through).collect();
+        bodies.sort_by(|a, b| (b.center - eye).length_squared().total_cmp(&(a.center - eye).length_squared()));
+        let world_spheres: Vec<glam::Vec4> = if bodies.is_empty() { Vec::new() } else { world.iter().map(|draw| draw.center.extend(draw.radius)).collect() };
+        let places = places_between(&world_spheres, &bodies.iter().map(|body| body.center.extend(body.radius)).collect::<Vec<_>>(), eye);
+        let mut drawn = 0;
+        let mut bodies = bodies.as_slice();
+        for group in places.chunk_by(|a, b| a == b) {
+            self.draw_all(pass, &world[drawn..group[0]]);
+            drawn = group[0];
+            let (here, rest) = bodies.split_at(group.len());
+            self.draw_characters(pass, true, here.iter().copied());
+            bodies = rest;
         }
+        self.draw_all(pass, &world[drawn..]);
+    }
+
+    fn draw_characters<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>, translucent: bool, instances: impl Iterator<Item = &'a DrawInstance>) {
         let mut previous_pipeline=None;
         let mut previous_material=None;
         let mut previous_character=None;
@@ -1972,6 +1989,48 @@ impl Renderer {
             db.total_cmp(&da).then(a.sort_level.cmp(&b.sort_level))
         });
         opaque.into_iter().chain(layers).chain(projectors).chain(translucent).collect()
+    }
+}
+
+/// How many of the world's draws come before each body: all up to the first one that may be in front of it. Both are spheres,
+/// the world in the order it is drawn in, the bodies from far to near.
+fn places_between(world: &[glam::Vec4], bodies: &[glam::Vec4], eye: glam::Vec3) -> Vec<usize> {
+    let mut places = vec![world.len(); bodies.len()];
+    for index in (0..bodies.len()).rev() {
+        // The parts of one body follow each other. And whoever is further away never comes after somebody nearer.
+        let limit = places.get(index + 1).copied().unwrap_or(world.len());
+        if bodies.get(index + 1) == Some(&bodies[index]) {
+            places[index] = limit;
+            continue;
+        }
+        let sight = bodies[index].truncate() - eye;
+        let length_squared = sight.length_squared().max(f32::EPSILON);
+        places[index] = world[..limit].iter().position(|draw| {
+            let to_draw = draw.truncate() - eye;
+            let nearest = sight * (to_draw.dot(sight) / length_squared).clamp(0.0, 1.0);
+            (to_draw - nearest).length_squared() < (draw.w + bodies[index].w).powi(2)
+        }).unwrap_or(limit);
+    }
+    places
+}
+
+#[cfg(test)]
+mod place_tests {
+    use super::places_between;
+    use glam::{Vec3, vec4};
+
+    #[test]
+    fn a_body_comes_after_what_is_behind_it_and_before_what_may_hide_it() {
+        let world = [vec4(0.0, 900.0, 0.0, 300.0), vec4(0.0, 500.0, 0.0, 100.0), vec4(400.0, 200.0, 0.0, 100.0), vec4(0.0, 100.0, 0.0, 50.0)];
+        let body = |y: f32| vec4(0.0, y, 0.0, 40.0);
+        // Behind the second one, between it and the last one, and in front of everything.
+        assert_eq!(places_between(&world, &[body(700.0), body(300.0), body(300.0), body(5.0)], Vec3::ZERO), [0, 3, 3, 4]);
+        // A tall tree: the middle is further away than the body, but the camera is among its leaves.
+        assert_eq!(places_between(&[world[0], vec4(0.0, 0.0, 800.0, 850.0)], &[body(300.0)], Vec3::ZERO), [1]);
+        // Whoever is further away comes first, even if only the nearer one has something in front.
+        let side = vec4(900.0, 0.0, 0.0, 40.0);
+        assert_eq!(places_between(&world, &[side, body(300.0)], Vec3::ZERO), [3, 3]);
+        assert!(places_between(&world, &[], Vec3::ZERO).is_empty());
     }
 }
 

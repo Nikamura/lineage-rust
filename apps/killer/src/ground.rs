@@ -11,6 +11,8 @@ mod cache;
 pub const WALKABLE_FLOOR_Z: f32 = 0.7;
 pub const ENGINE_PLACE_ABOVE: f32 = 20.0;
 pub const ENGINE_PLACE_BELOW: f32 = 10.0;
+/// The server names a height about 23 above the ground for monsters of any size, on a slope less.
+const SERVER_ABOVE_GROUND: f32 = 12.0;
 pub const ENGINE_PLACE_STEP: f32 = 30.0;
 pub const ENGINE_PLACE_RETRIES: u32 = 30;
 pub const MIN_FLOOR_DIST: f32 = 1.9;
@@ -176,7 +178,15 @@ impl GroundGrid {
         best
     }
 
+    /// The engine looks up to 20 above the feet. The feet of a body taller than 43 are deeper than that in the ground, and wherever
+    /// there is another floor below, as under a rock, it would sink to that one. So before going down, look as far up as the
+    /// server can mean. What the feet already stand on goes first: some statues are sunk in their pedestals on purpose.
     pub fn placement_floor(&self, x: f32, y: f32, feet: f32, collision_height: f32) -> Option<f32> {
+        let above = feet + ENGINE_PLACE_ABOVE;
+        if let Some(floor) = self.ground_at(x, y, above, feet - ENGINE_PLACE_BELOW).or_else(|| self.ground_at(x, y, meant(feet, collision_height), above))
+        {
+            return Some(floor);
+        }
         (0..ENGINE_PLACE_RETRIES).find_map(|retry| {
             let widen = ENGINE_PLACE_STEP * retry as f32;
             self.ground_at(x, y, feet + ENGINE_PLACE_ABOVE + widen, feet - ENGINE_PLACE_BELOW - collision_height - widen)
@@ -191,11 +201,18 @@ impl GroundGrid {
     /// `solid` gives the first solid floor from one height down to another, for whoever stands where the grid has nothing:
     /// it leaves out slopes too steep to walk on. The server puts people there all the same, with their feet at our centre, and whoever stays
     /// under such a slope falls through the map.
-    pub fn place_with(&self, entity: &mut Entity, solid: impl FnMut(f32, f32) -> Option<SolidFloor>) -> Stood {
+    pub fn place_with(&self, entity: &mut Entity, mut solid: impl FnMut(f32, f32) -> Option<SolidFloor>) -> Stood {
         if entity.vehicle.is_some() {
             return Stood::Nowhere;
         }
-        let floor = self.placement_floor(entity.position.x, entity.position.y, feet(entity), entity.collision_height);
+        let feet = feet(entity);
+        let floor = self.placement_floor(entity.position.x, entity.position.y, feet, entity.collision_height);
+        // The only floor of the grid is under them: they may be on a rock, which is too steep for it, and not inside.
+        if let Some(floor) = floor.filter(|&floor| floor < feet - ENGINE_PLACE_BELOW)
+            && let Some(rock) = solid(meant(feet, entity.collision_height), floor).filter(|rock| rock.z > floor + ENGINE_PLACE_BELOW)
+        {
+            return stand(entity, Some(rock));
+        }
         stand(entity, nearer_solid(entity, floor, 0.0, solid))
     }
 
@@ -265,6 +282,11 @@ pub struct SolidFloor {
 
 fn feet(entity: &Entity) -> f32 {
     entity.position.z - entity.collision_height
+}
+
+/// The highest floor the server can mean when it puts somebody somewhere.
+fn meant(feet: f32, collision_height: f32) -> f32 {
+    feet + (collision_height - SERVER_ABOVE_GROUND).max(ENGINE_PLACE_ABOVE)
 }
 
 fn head(feet: f32, collision_height: f32, carried: f32) -> f32 {
@@ -792,6 +814,41 @@ mod tests {
         let before = e.position;
         assert!(grid.place(&mut e));
         assert_eq!(e.position, before);
+    }
+
+    #[test]
+    fn a_body_on_a_rock_that_only_the_collision_knows_is_not_put_under_it() {
+        // Flat ground at 100, and the server names 23 above a rock that reaches 170.
+        let grid = GroundGrid::build(&scene());
+        let rock = SolidFloor { z: 170.0, steep: true, terrain: false };
+        for height in [14.3, 24.0, 47.2] {
+            let mut e = Entity { collision_height: height, ..entity(Vec3::new(10.0, 10.0, 193.0)) };
+            let stood = grid.place_with(&mut e, |top, bottom| (bottom..=top).contains(&rock.z).then_some(rock));
+            assert_eq!((stood, e.position.z), (Stood::Steep, 170.0 + height + FLOOR_HOVER), "{height}");
+        }
+        // Who stands on the ground stays there, whatever is above.
+        let mut e = Entity { collision_height: 89.7, ..entity(Vec3::new(10.0, 10.0, 100.0 + 89.7)) };
+        assert_eq!(grid.place_with(&mut e, |_, _| Some(rock)), Stood::Ground);
+        assert_eq!(e.position.z, 100.0 + 89.7 + FLOOR_HOVER);
+    }
+
+    #[test]
+    fn a_tall_body_stands_on_the_floor_the_server_means_and_not_on_the_one_below_it() {
+        // The upper floor is at 100, the lower one at 0. The server names 23 above the upper one.
+        let grid = GroundGrid::build(&scene());
+        for height in [24.0, 43.7, 47.2, 89.7] {
+            let mut e = Entity { collision_height: height, ..entity(Vec3::new(10.0, 10.0, 123.0)) };
+            assert!(grid.place(&mut e));
+            assert_eq!(e.position.z, 100.0 + height + FLOOR_HOVER, "{height}");
+        }
+        // Its feet are where they should be, inside something that reaches up to its middle.
+        let mut e = Entity { collision_height: 89.7, ..entity(Vec3::new(10.0, 10.0, 89.7)) };
+        assert!(grid.place(&mut e));
+        let on_top = Entity { collision_height: 89.7, ..entity(Vec3::new(10.0, 10.0, 100.0 + 89.7)) };
+        assert_eq!(e.position.z, 89.7 + FLOOR_HOVER);
+        let mut e = on_top;
+        assert!(grid.place(&mut e));
+        assert_eq!(e.position.z, 100.0 + 89.7 + FLOOR_HOVER);
     }
 
     #[test]
