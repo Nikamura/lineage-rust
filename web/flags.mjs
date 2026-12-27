@@ -3,26 +3,37 @@ import {FLAG_CODES} from './flag-codes.mjs';
 const EVERY=3*60*1000;
 const MOST_NAMES=10000,MOST_BYTES=512*1024;
 const CELLS=new Map(FLAG_CODES.map((code,cell)=>[code,cell]));
-const NAME=/^[^\s\p{C}]{1,16}$/u;
+const NAME=/^[^\s\p{C}]{1,16}$/u,DEVELOPER=/^[A-Za-z0-9]{3,12}$/;
 
 /**
- * Names and the places of their flags from `{"countries":{"LT":["Name",...],...}}`. The list comes from outside: what isn't
- * a name of the game or a country with a flag is left out. Null if it isn't such a list at all.
+ * Names and the places of their flags from `{"countries":{"LT":["Name",...],...},"developers":{"AmberFox":["Name",...],...}}`,
+ * and the bots with the public name of whoever runs them. The list comes from outside: what isn't a name of the game, a country
+ * with a flag or a public name is left out. Null if it isn't such a list at all. Older servers send no developers.
  */
 export function readCountries(text) {
-    let countries;
-    try {countries=JSON.parse(text)?.countries;} catch {return null;}
-    if (!countries || typeof countries!=='object' || Array.isArray(countries)) return null;
+    let lists;
+    try {lists=JSON.parse(text);} catch {return null;}
+    if (!isGroups(lists?.countries)) return null;
+    const flags=grouped(lists.countries,code=>CELLS.get(code));
+    const bots=grouped(lists.developers,developer=>DEVELOPER.test(developer)?developer:undefined);
+    return {names:[...flags.keys()],cells:Uint16Array.from(flags.values()),bots:[...bots.keys()],developers:[...bots.values()]};
+}
+
+const isGroups=value=>Boolean(value) && typeof value==='object' && !Array.isArray(value);
+
+/** What `meaning` makes of the key, for each name listed under it. */
+function grouped(groups,meaning) {
     const found=new Map();
-    for (const [code,names] of Object.entries(countries)) {
-        const cell=CELLS.get(code);
-        if (cell===undefined || !Array.isArray(names)) continue;
+    if (!isGroups(groups)) return found;
+    for (const [key,names] of Object.entries(groups)) {
+        const value=meaning(key);
+        if (value===undefined || !Array.isArray(names)) continue;
         for (const name of names) {
             if (found.size>=MOST_NAMES) break;
-            if (typeof name==='string' && NAME.test(name)) found.set(name,cell);
+            if (typeof name==='string' && NAME.test(name)) found.set(name,value);
         }
     }
-    return {names:[...found.keys()],cells:Uint16Array.from(found.values())};
+    return found;
 }
 
 /** The text of an answer, or null as soon as it proves too long: the rest is not fetched then. */
@@ -48,12 +59,13 @@ async function pixels(blob) {
 }
 
 /**
- * Keeps the list of countries fresh while somebody sees names. Without a list there are no flags, one that fails to come
- * leaves the last one, and a server that has none (404) takes the flags away and isn't asked again. The picture is fetched with the first name on a list.
+ * Keeps the list of countries and developers fresh while somebody sees names. Without a list there is neither, one that fails to come
+ * leaves the last one, and a server that has none (404) takes both away and isn't asked again. The picture is fetched with the first
+ * name that has a country, and the developers don't wait for it.
  */
 export class FlagList {
     constructor(url,sheet,show,free=async()=>true,{fetcher=fetch,decode=pixels}={}) {
-        Object.assign(this,{url,sheet,show,free,fetcher:(...args)=>fetcher(...args),decode,due:0,busy:false,pictured:false});
+        Object.assign(this,{url,sheet,show,free,fetcher:(...args)=>fetcher(...args),decode,due:0,busy:false,pictured:false,signed:false});
     }
 
     async poll(now,wanted) {
@@ -69,13 +81,16 @@ export class FlagList {
         const answer=await this.fetcher(this.url,{credentials:'omit',signal:AbortSignal.timeout(20000)});
         if (answer.status===404) {
             this.due=Infinity;
-            if (this.pictured && await this.free()!==false) this.show.list([],new Uint16Array());
+            if (!this.pictured && !this.signed || await this.free()===false) return;
+            if (this.pictured) this.show.list([],new Uint16Array());
+            this.sign([],[]);
             return;
         }
         if (!answer.ok) return;
         const text=await limited(answer);
         const list=text===null?null:readCountries(text);
-        if (!list) return;
+        if (!list || await this.free()===false) return;
+        this.sign(list.bots,list.developers);
         if (!this.pictured && list.names.length) {
             const picture=await this.fetcher(this.sheet,{signal:AbortSignal.timeout(60000)});
             if (!picture.ok) return;
@@ -86,5 +101,11 @@ export class FlagList {
         }
         if (await this.free()===false) return;
         this.show.list(list.names,list.cells);
+    }
+
+    /** An empty list is only worth a word when there was one before. */
+    sign(bots,developers) {
+        if (bots.length || this.signed) this.show.developers(bots,developers);
+        this.signed=bots.length>0;
     }
 }

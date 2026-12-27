@@ -446,8 +446,8 @@ impl WebClient {
     /// Once whom the viewer clicked. The page decides what comes of it.
     pub fn picked_channel(&mut self) -> Option<String> {self.runtime.as_mut()?.viewer.take_picked()}
 
-    /// Whether a world is shown with names and flags, so that the page fetches who has one.
-    pub fn wants_flags(&self) -> bool {self.runtime.as_ref().is_some_and(|runtime|runtime.wants_flags())}
+    /// Whether a world is shown with names, so that the page fetches who has a flag and a developer.
+    pub fn wants_public(&self) -> bool {self.runtime.as_ref().is_some_and(|runtime|runtime.wants_public())}
 
     /// The picture with all flags as RGBA pixels.
     pub fn set_flag_sheet(&mut self,width: u32,height: u32,pixels: Vec<u8>) -> bool {
@@ -459,6 +459,12 @@ impl WebClient {
     /// The names of those with a country, and the place of its flag in the picture for each.
     pub fn set_flags(&mut self,names: Vec<String>,cells: Vec<u16>) {
         std::rc::Rc::make_mut(&mut self.flags).set_list(names,cells);
+        if let Some(runtime)=&mut self.runtime {runtime.set_flags(self.flags.clone());}
+    }
+
+    /// The names of the bots whose developer has a public name, and that name for each.
+    pub fn set_developers(&mut self,names: Vec<String>,developers: Vec<String>) {
+        std::rc::Rc::make_mut(&mut self.flags).set_developers(names,developers);
         if let Some(runtime)=&mut self.runtime {runtime.set_flags(self.flags.clone());}
     }
 

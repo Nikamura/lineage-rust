@@ -146,10 +146,10 @@ impl DisplaySettings {
         self.show_names && ((position - viewer).length() as i32) < self.name_dist
     }
 
-    /// Whether anybody can have a flag. Without `show_names` the target and who is pointed at still have a name.
+    /// Whether a player can have a name, for the flags and developers beside it. Without `show_names` the target and who is pointed at still have one.
     #[cfg(any(test, target_arch = "wasm32"))]
-    pub fn wants_flags(&self) -> bool {
-        self.show_flags && !self.hide_names && (self.show_my_name || self.show_other_pc_name)
+    pub fn wants_public(&self) -> bool {
+        !self.hide_names && (self.show_my_name || self.show_other_pc_name)
     }
 
     pub fn shows_name_of(&self, is_me: bool, npc: bool, attackable: bool) -> bool {
@@ -3522,7 +3522,8 @@ pub struct Label {
     pub title: String,
     pub store_sign: Option<killer_ui::store_sign::StoreSign>,
     pub speech: Option<killer_ui::store_sign::StoreSign>,
-    pub modern_text_size: Option<[[f32;2];2]>,
+    /// Of the name, the title and who runs the bot.
+    pub modern_text_size: Option<[[f32;2];3]>,
     pub name_visible: bool,
     pub name_color: [u8; 3],
     pub title_color: [u8; 3],
@@ -3534,6 +3535,8 @@ pub struct Label {
     pub relation_icons: RelationIcons,
     pub broadcast_icon: Option<BroadcastIcon>,
     pub flag: Option<u16>,
+    /// Who runs this bot, in a line of its own over the title.
+    pub by: Option<std::sync::Arc<str>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -3685,6 +3688,19 @@ impl Label {
         })
     }
 
+    /// How far over its point the highest text of the label begins.
+    pub fn rise(&self, line_height: f32) -> f32 {
+        let name = crate::ui2d::ENGINE_NAME_RISE as f32;
+        let Some([_, title, by]) = self.modern_text_size else {
+            return match (self.title.is_empty(), self.by.is_some()) {
+                (true, false) => name,
+                (false, true) => 3.0 * line_height,
+                _ => 2.0 * line_height,
+            };
+        };
+        name + if self.title.is_empty() { 0.0 } else { title[1] + 2.0 } + self.by.as_ref().map_or(0.0, |_| by[1] + 1.0)
+    }
+
     pub fn title_left(&self, x: i32, title_w: i32, origin: Option<(i32, i32)>) -> i32 {
         origin.map_or(x - title_w / 2, |(icon_x, _)| icon_x + RELATION_ICON_WIDTH)
     }
@@ -3732,6 +3748,7 @@ pub fn label_of(entity: &Entity, tables: &DatTables, scale: f32, projection: &Pr
         relation_icons: RelationIcons::default(),
         broadcast_icon: None,
         flag: None,
+        by: None,
     })
 }
 
@@ -3748,6 +3765,10 @@ pub fn label_rects(label: &Label, font: &BitmapFont) -> Vec<(i32, i32, i32, i32)
         let (title_w,title_h,title_y)=label.modern_text_size.map_or_else(||(font.measure(title) as i32,line_height,y-2*line_height),|size|(size[1][0].ceil() as i32,size[1][1].ceil() as i32,y-crate::ui2d::ENGINE_NAME_RISE-size[1][1].ceil() as i32-2));
         let origin=label.relation_origin(x,y,title_w,line_height);
         rects.push((label.title_left(x,title_w,origin),title_y,title_w,title_h));
+    }
+    if let Some(by) = &label.by {
+        let (w,h) = label.modern_text_size.map_or_else(||(font.measure(by) as i32,line_height),|size|(size[2][0].ceil() as i32,size[2][1].ceil() as i32));
+        rects.push((x - w / 2, y - label.rise(font.line_height as f32).ceil() as i32, w, h));
     }
     rects
 }
@@ -5445,13 +5466,13 @@ mod tests {
     }
 
     #[test]
-    fn flags_are_wanted_while_a_player_can_have_a_name() {
-        let wanted = |show_my_name, show_other_pc_name| DisplaySettings { show_my_name, show_other_pc_name, ..display() }.wants_flags();
+    fn flags_and_developers_are_wanted_while_a_player_can_have_a_name() {
+        let wanted = |show_my_name, show_other_pc_name| DisplaySettings { show_my_name, show_other_pc_name, ..display() }.wants_public();
         assert!(wanted(true, true) && wanted(true, false) && wanted(false, true));
-        assert!(!wanted(false, false), "names of monsters have no flag");
-        assert!(!DisplaySettings { hide_names: true, ..display() }.wants_flags());
-        assert!(!DisplaySettings { show_flags: false, ..display() }.wants_flags());
-        assert!(DisplaySettings { show_names: false, ..display() }.wants_flags(), "the target has its name");
+        assert!(!wanted(false, false), "names of monsters have neither");
+        assert!(!DisplaySettings { hide_names: true, ..display() }.wants_public());
+        assert!(DisplaySettings { show_flags: false, ..display() }.wants_public(), "the developers are still shown");
+        assert!(DisplaySettings { show_names: false, ..display() }.wants_public(), "the target has its name");
     }
 
     #[test]
@@ -5533,7 +5554,7 @@ mod tests {
 
     #[test]
     fn the_relation_icon_sits_left_of_the_title_and_pushes_it_sixteen_pixels() {
-        let mut label = Label { object_id: 1, name: "A".into(), title: "T".into(), store_sign: None, speech: None, modern_text_size: None, name_visible: true, name_color: WHITE, title_color: WHITE, screen: [400.0, 300.0], depth: 0.5, clan_crest: None, ally_crest: None, mark: None, relation_icons: RelationIcons::default(), broadcast_icon: None, flag: None };
+        let mut label = Label { object_id: 1, name: "A".into(), title: "T".into(), store_sign: None, speech: None, modern_text_size: None, name_visible: true, name_color: WHITE, title_color: WHITE, screen: [400.0, 300.0], depth: 0.5, clan_crest: None, ally_crest: None, mark: None, relation_icons: RelationIcons::default(), broadcast_icon: None, flag: None, by: None };
         assert_eq!(label.relation_origin(400, 300, 40, 14), None);
         assert_eq!(label.title_left(400, 40, None), 380);
         label.relation_icons = relation_icons(0x10000, false);
@@ -6336,7 +6357,7 @@ mod tests {
     #[test]
     fn a_click_on_the_name_or_title_text_hits_the_pawn_of_that_label() {
         let font = crate::ui2d::tests::small_font();
-        let label = Label { object_id: 7, name: "Killer".into(), title: "Canastra".into(), store_sign: None, speech: None, modern_text_size: None, name_visible: true, name_color: WHITE, title_color: WHITE, screen: [400.0, 300.0], depth: 0.5, clan_crest: None, ally_crest: None, mark: None, relation_icons: RelationIcons::default(), broadcast_icon: None, flag: None };
+        let label = Label { object_id: 7, name: "Killer".into(), title: "Canastra".into(), store_sign: None, speech: None, modern_text_size: None, name_visible: true, name_color: WHITE, title_color: WHITE, screen: [400.0, 300.0], depth: 0.5, clan_crest: None, ally_crest: None, mark: None, relation_icons: RelationIcons::default(), broadcast_icon: None, flag: None, by: None };
 
         let rects = label_rects(&label, &font);
         let name_w = font.measure("Killer") as i32;

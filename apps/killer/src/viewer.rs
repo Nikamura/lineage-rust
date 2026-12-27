@@ -1075,7 +1075,7 @@ mod tests {
         let label = |object_id, y: i32| Label {
             object_id, name: "Beast Lord Behemoth".into(), title: "Raid Boss".into(), store_sign: None, speech: None, modern_text_size: None, name_visible: true,
             name_color: [255; 3], title_color: [255; 3], screen: [(window.x + window.w / 2) as f32, y as f32], depth: 0., clan_crest: None, ally_crest: None,
-            mark: Some(crate::characters::TargetMark::Target), relation_icons: Default::default(), broadcast_icon: None, flag: None,
+            mark: Some(crate::characters::TargetMark::Target), relation_icons: Default::default(), broadcast_icon: None, flag: None, by: None,
         };
         let shown = |target| {
             let mut labels = [label(7, window.y + 30), label(7, window.y + window.h + 60), label(8, window.y + 30)];

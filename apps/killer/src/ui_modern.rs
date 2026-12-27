@@ -338,7 +338,7 @@ impl ModernHud {
         if ui.shortcut.modern.is_none() {return;}
         let scale=scale/ctx.pixels_per_point();
         for label in labels {
-            label.modern_text_size=Some([(&label.name,14.0),(&label.title,13.0)].map(|(text,size)| {
+            label.modern_text_size=Some([(label.name.as_str(),14.0),(label.title.as_str(),13.0),(label.by.as_deref().unwrap_or_default(),12.5)].map(|(text,size)| {
                 let galley=ctx.fonts_mut(|fonts|fonts.layout_job(label_job(text,size,Color32::WHITE,scale)));
                 [galley.size().x/scale,galley.size().y/scale]
             }));
@@ -363,17 +363,26 @@ impl ModernHud {
             let name_y=center.y-crate::ui2d::ENGINE_NAME_RISE as f32*scale;
             let position=Pos2::new(center.x+(label.front_width() as f32*scale-galley.size().x)*0.5,name_y);
             let title_position=Pos2::new(center.x-title.size().x*0.5,name_y-title.size().y-2.0*scale);
+            let by=label.by.as_ref().map(|by| {
+                let [r,g,b]=crate::flag_list::BY_COLOR;
+                let by=names.layout_job(label_job(by,12.5,Color32::from_rgb(r,g,b),scale));
+                let below=if label.title.is_empty() {name_y} else {title_position.y};
+                (Pos2::new(center.x-by.size().x*0.5,below-by.size().y-scale),by)
+            });
             if label.name_visible && !label.name.is_empty() {
-                let extent=Rect::from_min_size(position,galley.size()).union(Rect::from_min_size(title_position,title.size())).expand(scale);
+                let mut extent=Rect::from_min_size(position,galley.size()).union(Rect::from_min_size(title_position,title.size()));
+                if let Some((position,by))=&by {extent=extent.union(Rect::from_min_size(*position,by.size()));}
+                let extent=extent.expand(scale);
                 for clip in name_clips.iter().filter(|clip|clip.intersects(extent)) {
                     let names=names.with_clip_rect(*clip);
                     outlined_label(&names,position,galley.clone(),scale);
                     if !label.title.is_empty() {outlined_label(&names,title_position,title.clone(),scale);}
+                    if let Some((position,by))=&by {outlined_label(&names,*position,by.clone(),scale);}
                 }
             }
             if let Some(speech)=&label.speech {
                 let text=names.layout_job(label_job(&speech.text,13.0,TEXT,scale));
-                let bottom=(speech.screen[1]*scale).min(if label.title.is_empty(){name_y}else{title_position.y}-8.0*scale);
+                let bottom=(speech.screen[1]*scale).min(by.as_ref().map_or(if label.title.is_empty(){name_y}else{title_position.y},|(position,_)|position.y)-8.0*scale);
                 let bounds=Rect::from_min_size(Pos2::new(speech.screen[0]*scale-text.size().x*0.5-7.0*scale,bottom-text.size().y-8.0*scale),text.size()+Vec2::new(14.0,8.0)*scale);
                 speech_tops.insert(label.object_id,bounds.top());
                 for clip in name_clips.iter().filter(|clip|clip.intersects(bounds.expand(5.0*scale))) {
@@ -403,7 +412,7 @@ impl ModernHud {
             let (remaining,total)=cast.map(|cast|((cast.hit_time as f32-now.saturating_duration_since(cast.started).as_secs_f32()*1000.0).max(0.0),cast.hit_time as f32))
                 .unwrap_or_else(||gauge.map_or((0.0,1.0),|gauge|(gauge.remaining(now) as f32,gauge.setup.time as f32)));
             let center=Pos2::new(label.screen[0],label.screen[1])*scale;
-            let rise=if label.title.is_empty() {crate::ui2d::ENGINE_NAME_RISE as f32} else {label.modern_text_size.map_or(ui.large.line_height as f32*2.0,|size|crate::ui2d::ENGINE_NAME_RISE as f32+size[1][1]+2.0)};
+            let rise=label.rise(ui.large.line_height as f32);
             let width=176.0*scale;
             let position=Pos2::new((center.x-width*0.5).clamp(0.0,(viewport.x-width).max(0.0)),(center.y-(rise+15.0)*scale).max(24.0*scale));
             let track=Rect::from_min_size(position,Vec2::new(width,6.0*scale));
@@ -936,7 +945,7 @@ mod tests {
             world.combat.record(attacker,&[l2_net::game::packets::Hit {target_id:target,damage,flags}],now-killer_platform::time::Duration::from_millis(age));
         }
         let labels=[(id,[310.0,240.0]),(55,[535.0,180.0])].into_iter().map(|(object_id,screen)|crate::characters::Label {
-            object_id,screen,depth:0.5,name:String::new(),title:String::new(),store_sign:None,speech:None,modern_text_size:None,name_visible:true,name_color:[255;3],title_color:[255;3],clan_crest:None,ally_crest:None,mark:None,relation_icons:Default::default(),broadcast_icon:None,flag:None,
+            object_id,screen,depth:0.5,name:String::new(),title:String::new(),store_sign:None,speech:None,modern_text_size:None,name_visible:true,name_color:[255;3],title_color:[255;3],clan_crest:None,ally_crest:None,mark:None,relation_icons:Default::default(),broadcast_icon:None,flag:None,by:None,
         }).collect();
         let hud=ModernHud {preferences:HudPreferences {enabled:true,..Default::default()},cast_visual:Some(("Wind Walk".into(),String::new())),..Default::default()};
         (hud,ui,world,labels)
@@ -1027,8 +1036,10 @@ mod tests {
         for hit in &mut world.combat.hits {hit.at=now-killer_platform::time::Duration::from_millis(200);}
         labels[0].name="Wender".into();
         labels[0].title="Lineage II".into();
+        labels[0].by=Some("by AmberFox".into());
         labels[1].name="Álvaro Guerreiro".into();
         labels[1].title="Cavaleiro de Aden".into();
+        labels[1].by=Some("by KKK".into());
         labels[1].speech=Some(killer_ui::store_sign::StoreSign {text:"Vamos para Giran?".into(),color:killer_ui::color::Argb(0xffffffff),background:killer_ui::color::Argb(0xff000000),screen:[labels[1].screen[0],labels[1].screen[1]-40.0]});
         ctx.begin_pass(egui::RawInput {screen_rect:Some(Rect::from_min_size(Pos2::ZERO,Vec2::new(1200.0,720.0))),..Default::default()});
         ModernHud::measure_labels(&ctx,&ui,&mut labels,1.0);
@@ -1118,22 +1129,31 @@ mod tests {
         for window in &mut ui.desktop.windows {window.visible=false;}
         labels[0].name="Wender Águila".into();
         labels[0].title="Cavaleiro de Aden".into();
+        labels[0].by=Some("by KKK".into());
         labels[0].speech=Some(killer_ui::store_sign::StoreSign {text:"Olá, pessoal!".into(),color:killer_ui::color::Argb(0xffffffff),background:killer_ui::color::Argb(0xff000000),screen:[310.0,200.0]});
         for scale in [1.0,2.0] {
             let ctx=Context::default();
             ctx.begin_pass(Default::default());
             ModernHud::measure_labels(&ctx,&ui,&mut labels,scale);
             let measured=labels[0].modern_text_size.unwrap();
-            assert!(measured[0][1]>=14.0 && measured[1][1]>=13.0);
+            assert!(measured[0][1]>=14.0 && measured[1][1]>=13.0 && measured[2][1]>=11.0);
             let galley=ctx.fonts_mut(|fonts|fonts.layout_job(label_job(&labels[0].name,14.0,TEXT,scale)));
             assert!((galley.size().x/scale-measured[0][0]).abs()<0.01);
+            hud.paint_combat(&ctx,&ui,&world,&labels,scale);
+            let tops=["Olá, pessoal!","by KKK","Cavaleiro de Aden","Wender Águila"].map(|line| {
+                let shapes=hud.name_shapes.borrow();
+                shapes[0].1.iter().filter_map(|shape|match &shape.shape {egui::Shape::Text(text) if text.galley.text()==line=>Some((text.pos.y,text.pos.y+text.galley.size().y)),_=>None}).next_back().unwrap_or_else(||panic!("{line}"))
+            });
+            assert!(tops.windows(2).all(|pair|pair[0].1<=pair[1].0),"speech, developer, title and name are clear of each other: {tops:?}");
+            assert!(((labels[0].screen[1]-labels[0].rise(14.0))*scale-tops[1].0).abs()<1.0,"{tops:?}");
             labels[0].name_visible=false;
             hud.paint_combat(&ctx,&ui,&world,&labels,scale);
             let shapes=hud.name_shapes.borrow();
             let text:Vec<_>=shapes[0].1.iter().filter_map(|shape|match &shape.shape {egui::Shape::Text(text)=>Some(text.galley.text()),_=>None}).collect();
             assert!(text.contains(&"Olá, pessoal!"));
-            assert!(!text.contains(&"Wender Águila"));
+            assert!(!text.contains(&"Wender Águila") && !text.contains(&"by KKK"));
             drop(shapes);
+            labels[0].name_visible=true;
             let mut output=ctx.end_pass();output.textures_delta.clear();
         }
     }

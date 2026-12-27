@@ -1,5 +1,5 @@
-//! Who has a flag before the name. The page hands over a public list of names and countries, and one picture with all flags.
-//! Without them nothing is drawn.
+//! Who has a flag before the name, and whose bot it is. The page hands over public lists of names with their countries and
+//! developers, and one picture with all flags. Without them nothing is drawn.
 use crate::characters::Label;
 use crate::flags::{CELL, COLUMNS};
 use killer_assets::textures::{TextureData, TextureFormatKind};
@@ -9,11 +9,16 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 const MIPS: u32 = 4;
+/// Of the line with the developer. Titles are white.
+pub const BY_COLOR: [u8; 3] = [196, 222, 250];
+/// What is over the head, such as speech or the sign of a shop, makes this much room for that line.
+const BY_HEIGHT: f32 = 14.0;
 
 #[derive(Clone, Default)]
 pub struct Flags {
     cells: HashMap<String, u16>,
     sheet: Option<Arc<TextureData>>,
+    developers: HashMap<String, Arc<str>>,
 }
 
 impl Flags {
@@ -40,15 +45,28 @@ impl Flags {
         self.cells = names.into_iter().zip(cells).collect();
     }
 
-    /// Notes the flag of every character on the list. A monster of the same name has none.
-    pub fn mark(&self, world: &World, labels: &mut [Label]) {
-        let Some(sheet) = &self.sheet else { return };
-        if self.cells.is_empty() { return; }
-        let count = COLUMNS * (sheet.height as i32 / CELL.1);
+    /// Replaces the list of bots, and the developer of each.
+    pub fn set_developers(&mut self, names: Vec<String>, developers: Vec<String>) {
+        let mut lines: HashMap<String, Arc<str>> = HashMap::new();
+        self.developers = names.into_iter().zip(developers).map(|(name, developer)| {
+            let line = lines.entry(developer).or_insert_with_key(|developer| format!("by {developer}").into());
+            (name, line.clone())
+        }).collect();
+    }
+
+    /// Notes the flag and the developer of every character on the lists. A monster of the same name has neither.
+    pub fn mark(&self, world: &World, labels: &mut [Label], flags: bool) {
+        let count = self.sheet.as_ref().filter(|_| flags).map_or(0, |sheet| COLUMNS * (sheet.height as i32 / CELL.1));
+        if (count == 0 || self.cells.is_empty()) && self.developers.is_empty() { return; }
         for label in labels.iter_mut().filter(|label| label.name_visible) {
             let entity = world.me.as_ref().filter(|me| me.object_id == label.object_id).or_else(|| world.entities.get(&label.object_id));
             if entity.is_some_and(|entity| matches!(entity.kind, EntityKind::Player { .. })) {
                 label.flag = self.cells.get(&label.name).copied().filter(|cell| i32::from(*cell) < count);
+                // The server gives a bot without a title of its own the same words as its title.
+                label.by = self.developers.get(&label.name).filter(|by| ***by != *label.title).cloned();
+                if label.by.is_some() {
+                    for sign in [&mut label.store_sign, &mut label.speech].into_iter().flatten() { sign.screen[1] -= BY_HEIGHT; }
+                }
             }
         }
     }
@@ -98,7 +116,7 @@ mod tests {
         let mut flags = Flags::default();
         let marked = |flags: &Flags| {
             let mut labels: Vec<_> = [own.object_id, 11, 12, 13].map(|id| label(&world, id)).into();
-            flags.mark(&world, &mut labels);
+            flags.mark(&world, &mut labels, true);
             labels.iter().map(|label| label.flag).collect::<Vec<_>>()
         };
         flags.set_list(vec![own.name.clone(), "Sakura".into()], vec![3, 5]);
@@ -107,6 +125,39 @@ mod tests {
         assert_eq!(marked(&flags), [Some(3), Some(5), None, None]);
         flags.set_list(vec!["Nobody".into(), "Sakura".into()], vec![0, 16]);
         assert_eq!(marked(&flags), [None, None, Some(0), None], "a new list replaces the old one, and a cell outside the picture is no flag");
+    }
+
+    #[test]
+    fn a_bot_names_its_developer_over_its_own_title() {
+        let mut world = World::default();
+        let own = me();
+        for (id, name, title) in [(11, "MotherGoose", "Eat Your Bread"), (12, "Honkules", "by KKK"), (13, "MotherGoose", ""), (14, "Nobody", "")] {
+            let mut entity = own.clone();
+            (entity.object_id, entity.name, entity.title) = (id, name.into(), title.into());
+            if id == 13 { entity.kind = EntityKind::Npc { npc_id: 1, rhand: 0, chest: 0, lhand: 0, attackable: true }; }
+            world.entities.insert(id, entity);
+        }
+        world.me = Some(own.clone());
+        let sign = || killer_ui::store_sign::StoreSign { text: "Hi".into(), color: killer_ui::color::Argb(0), background: killer_ui::color::Argb(0), screen: [100.0, 60.0] };
+        let marked = |lists: &Flags, flags| {
+            let mut labels: Vec<_> = [own.object_id, 11, 12, 13, 14].map(|id| {
+                let title = world.entities.get(&id).map_or(String::new(), |entity| entity.title.clone());
+                Label { title, speech: Some(sign()), ..label(&world, id) }
+            }).into();
+            lists.mark(&world, &mut labels, flags);
+            labels
+        };
+        let mut lists = Flags::default();
+        lists.set_developers(vec!["MotherGoose".into(), "Honkules".into(), own.name.clone()], vec!["KKK".into(), "KKK".into(), "AmberFox".into()]);
+        let labels = marked(&lists, false);
+        assert_eq!(labels.iter().map(|label| label.by.as_deref()).collect::<Vec<_>>(), [Some("by AmberFox"), Some("by KKK"), None, None, None], "without the picture of the flags, and only once");
+        assert_eq!(labels.iter().map(|label| label.speech.as_ref().unwrap().screen[1]).collect::<Vec<_>>(), [46.0, 46.0, 60.0, 60.0, 60.0]);
+        assert_eq!(labels[1].title, "Eat Your Bread");
+        assert!(lists.set_sheet(512, 24, sheet()));
+        lists.set_list(vec!["MotherGoose".into()], vec![2]);
+        assert_eq!([marked(&lists, true)[1].flag, marked(&lists, false)[1].flag], [Some(2), None], "the option hides only the flags");
+        lists.set_developers(Vec::new(), Vec::new());
+        assert!(marked(&lists, true).iter().all(|label| label.by.is_none()));
     }
 
     #[test]

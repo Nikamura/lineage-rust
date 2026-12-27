@@ -3351,6 +3351,10 @@ impl GameUi {
             if !title.is_empty() && self.shortcut.modern.is_none() {
                 list.draw_text(label.title_left(x, title_w, relation), y - 2 * line_height, rgb(label.title_color), title, &self.large);
             }
+            if let Some(by) = &label.by && self.shortcut.modern.is_none() {
+                let top = y - label.rise(line_height as f32) as i32;
+                list.draw_text(x - self.large.measure(by) as i32 / 2, top, rgb(crate::flag_list::BY_COLOR), by, &self.large);
+            }
             for quad in &mut list.quads[first..] {quad.depth=label.depth;}
         }
         for label in labels {
@@ -7251,6 +7255,7 @@ pub(crate) mod tests {
             relation_icons: Default::default(),
             broadcast_icon: None,
             flag: None,
+            by: None,
         };
         let list = ui.frame(&world, &[label], &[], None, &views);
         let back = with_texture(&list.quads, killer_ui::gauge::GAUGE_BACK[0]);
@@ -9839,6 +9844,7 @@ pub(crate) mod tests {
             relation_icons: Default::default(),
             broadcast_icon: None,
             flag: None,
+            by: None,
         };
         let list = ui.frame(&World::default(), &[label], &[], None, &WorldViews::default());
         let text: Vec<&Quad> =
@@ -9895,7 +9901,7 @@ pub(crate) mod tests {
         assert!(marks[0].x + marks[0].w <= flags[0].x);
         assert!(with_texture(&paint(&ui, &[Label { name_visible: false, ..flagged.clone() }]).quads, crate::flags::SHEET).is_empty());
         ui.shortcut.modern = Some(Default::default());
-        let measured = Label { modern_text_size: Some([[41.0, 18.0], [0.0, 0.0]]), clan_crest: None, ..flagged };
+        let measured = Label { modern_text_size: Some([[41.0, 18.0], [0.0; 2], [0.0; 2]]), clan_crest: None, ..flagged };
         for window in &mut ui.desktop.windows { window.visible = false; }
         let list = paint(&ui, std::slice::from_ref(&measured));
         let flag = with_texture(&list.quads, crate::flags::SHEET)[0];
@@ -9913,8 +9919,26 @@ pub(crate) mod tests {
         assert_eq!(with_texture(&paint(&ui, &[measured]).quads, crate::flags::SHEET).len(), 1, "the classic one leaves them");
     }
 
+    #[test]
+    fn who_runs_a_bot_stands_in_its_own_colour_over_the_title() {
+        let ui = game_ui((1558, 933));
+        let line = ui.large.line_height as f32;
+        let own = Argb(rgb(crate::flag_list::BY_COLOR).0).rgba();
+        let paint = |label: &Label| ui.frame(&World::default(), std::slice::from_ref(label), &[], None, &WorldViews::default());
+        let by = |label: &Label| paint(label).quads.iter().filter(|q| q.color == own && q.y < 700.0).map(|q| (q.y, q.depth)).collect::<Vec<_>>();
+        let titled = Label { by: Some("by KKK".into()), depth: 0.25, ..label_at(400.0, 300.0) };
+        let shown = by(&titled);
+        assert!(!shown.is_empty() && shown.iter().all(|&place| place == (300.0 - 3.0 * line, 0.25)), "{shown:?}");
+        let rects = crate::characters::label_rects(&titled, &ui.large);
+        assert_eq!((rects.len(), rects[2].1), (3, 300 - 3 * line as i32));
+        assert!(rects[2].1 + rects[2].3 <= rects[1].1, "clear of the title");
+        assert_eq!(by(&Label { title: String::new(), ..titled.clone() })[0].0, 300.0 - 2.0 * line, "in the place of a missing title");
+        assert!(by(&Label { name_visible: false, ..titled.clone() }).is_empty(), "it goes with the name");
+        assert!(by(&Label { by: None, ..titled }).is_empty());
+    }
+
     pub(crate) fn label_at(x: f32, y: f32) -> Label {
-        Label { object_id: 1, name: "!!".into(), title: "!".into(), store_sign: None, speech: None, modern_text_size: None, name_visible: true, name_color: [255; 3], title_color: [255; 3], screen: [x, y], depth: 0.5, clan_crest: None, ally_crest: None, mark: None, relation_icons: Default::default(), broadcast_icon: None, flag: None }
+        Label { object_id: 1, name: "!!".into(), title: "!".into(), store_sign: None, speech: None, modern_text_size: None, name_visible: true, name_color: [255; 3], title_color: [255; 3], screen: [x, y], depth: 0.5, clan_crest: None, ally_crest: None, mark: None, relation_icons: Default::default(), broadcast_icon: None, flag: None, by: None }
     }
 
     #[test]

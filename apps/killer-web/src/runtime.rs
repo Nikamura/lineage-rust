@@ -222,7 +222,7 @@ impl Runtime {
         self.flags=flags;
     }
 
-    pub fn wants_flags(&self) -> bool {self.display.wants_flags()}
+    pub fn wants_public(&self) -> bool {self.display.wants_public()}
 
     pub async fn new(mut client: Client, map: Map, device: wgpu::Device, page: Page, tables: Arc<DatTables>) -> Result<Self, String> {
         let Map {level,lights,zones,ground,trace,collision}=map;
@@ -1476,7 +1476,7 @@ impl Runtime {
         let input = egui::RawInput { screen_rect:Some(egui::Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(screen.0*unit,screen.1*unit))),time:Some(self.audio_time),events:vec![self.cursor.map_or(egui::Event::PointerGone,|(x,y)|egui::Event::PointerMoved(egui::pos2(x*unit,y*unit)))],..Default::default() };
         self.context.begin_pass(input);
         self.labels = characters::labels_drawn(&self.world,&self.tables,&self.cache,&frame,&camera,(self.ui.desktop.size.0 as f32,self.ui.desktop.size.1 as f32),hovered,&drawn);
-        if self.display.show_flags {self.flags.mark(&self.world,&mut self.labels);}
+        self.flags.mark(&self.world,&mut self.labels,self.display.show_flags);
         let target = self.world.targeted().map(|entity|ui2d::target_view(&self.world,entity,characters::display_name(entity,&self.tables),Some(&self.tables))).or_else(||ui2d::static_target_view(&self.world,Some(&self.tables)));
         self.modern.capture_windows(&self.ui,&self.world,&self.chat,target.as_ref(),&views);
         self.modern.prepare_icons(&self.context,&self.ui,&mut self.client);
