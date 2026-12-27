@@ -17,6 +17,15 @@ test('what is no country or no name of the game is left out',()=>{
     for (const text of ['','<html>','null','7','[]','{}','{"countries":null}','{"countries":["LT"]}','{"countries":"LT"}']) assert.equal(read(text),null,text);
 });
 
+const signed=value=>{const {bots,developers}=readCountries(JSON.stringify({countries:{},...value}));return Object.fromEntries(bots.map((bot,index)=>[bot,developers[index]]));};
+
+test('bots get the public name of whoever runs them',()=>{
+    assert.deepEqual(signed({developers:{KKK:['MotherGoose','Honkules'],AmberFox:['Žirgas']}}),{MotherGoose:'KKK',Honkules:'KKK',Žirgas:'AmberFox'});
+    assert.deepEqual(signed({}),{},'a server from before');
+    assert.deepEqual(signed({developers:{KKK:['two words',7,'Good'],'a b c':['Spaces'],ab:['Short'],ThirteenChars:['Long'],'<b>x</b>':['Tag'],Fox:'Text'}}),{Good:'KKK'});
+    for (const developers of [null,7,'KKK',['KKK']]) assert.deepEqual(signed({developers}),{});
+});
+
 test('a list of too many names is cut',()=>{
     assert.equal(read({countries:{LT:Array.from({length:12000},(_,index)=>`N${index}`)}}).names.length,10000);
 });
@@ -41,7 +50,7 @@ function served(answers) {
         if (answer instanceof Error) throw answer;
         return {ok:(answer.status ?? 200)===200,status:answer.status ?? 200,body:answer.body ?? new Blob([answer.text ?? '']).stream(),blob:async()=>'picture'};
     };
-    const show={sheet:(...picture)=>{shown.push(['sheet',...picture]);return true;},list:(names,cells)=>shown.push([names,[...cells]])};
+    const show={sheet:(...picture)=>{shown.push(['sheet',...picture]);return true;},list:(names,cells)=>shown.push([names,[...cells]]),developers:(bots,names)=>shown.push(['by',bots,names])};
     return {asked,shown,answers,list:new FlagList('list','sheet',show,async()=>true,{fetcher,decode:async()=>[512,24,'pixels']})};
 }
 const text=JSON.stringify({countries:{LT:['One']}}),minutes=60000;
@@ -78,6 +87,28 @@ test('a list that is gone takes its flags away',async()=>{
     assert.deepEqual(shown.at(-1),[[],[]]);
     await list.poll(8*minutes,true);
     assert.deepEqual(asked,['list','sheet','list']);
+});
+
+test('developers are shown without a flag or its picture, and go with the last bot',async()=>{
+    const by=developers=>({text:JSON.stringify({countries:{},developers})});
+    const {answers,asked,shown:all,list}=served({list:by({KKK:['MotherGoose']})});
+    const shown=()=>all.filter(([what])=>what==='by');
+    await list.poll(0,true);
+    assert.deepEqual([asked,shown()],[['list'],[['by',['MotherGoose'],['KKK']]]]);
+    answers.list=by({});
+    await list.poll(4*minutes,true);
+    await list.poll(8*minutes,true);
+    assert.deepEqual(shown().slice(1),[['by',[],[]]],'told once');
+    answers.list=by({KKK:['MotherGoose']});
+    await list.poll(12*minutes,true);
+    answers.list={status:404};
+    await list.poll(16*minutes,true);
+    assert.deepEqual(shown().slice(2),[['by',['MotherGoose'],['KKK']],['by',[],[]]]);
+    answers.list={text:JSON.stringify({countries:{LT:['One']},developers:{KKK:['One']}})};
+    list.due=0;
+    answers.sheet={status:503};
+    await list.poll(20*minutes,true);
+    assert.deepEqual(shown().at(-1),['by',['One'],['KKK']],'a picture that fails does not hold them back');
 });
 
 test('reading stops once a list is too long',async()=>{
