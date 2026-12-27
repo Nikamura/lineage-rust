@@ -288,6 +288,45 @@ mod tests {
         assert!(covered(&b, 24, 32) && !covered(&b, 40, 32));
     }
 
+    /// A tree by the camera whose leaves have faded away still fills the depth buffer.
+    #[test]
+    fn the_see_through_parts_of_a_body_are_not_lost_behind_a_faded_tree() {
+        let Ok(mut headless) = Headless::new(64, 64) else { return };
+        let see_through = |z_write: bool| {
+            let mut material = texture_material("");
+            let pass = &mut material.passes[0];
+            (pass.src, pass.dst, pass.alpha_blend, pass.z_write) = (l2_catalog::BlendFactor::SrcAlpha, l2_catalog::BlendFactor::InvSrcAlpha, true, z_write);
+            material
+        };
+        let sheet = |y: f32, alpha: f32| {
+            let corner = |x: f32, z: f32| Vertex { position: [x, y, z], normal: [0.0, -1.0, 0.0], color: [1.0, 0.0, 0.0, alpha], uv: [0.0; 2], mask_uv: [0.0; 2] };
+            MeshDraw {
+                instances: Vec::new(),
+                vertices: vec![corner(-900.0, -900.0), corner(900.0, -900.0), corner(900.0, 900.0), corner(-900.0, 900.0)],
+                indices: vec![0, 1, 2, 0, 2, 3, 0, 2, 1, 0, 3, 2],
+                material: see_through(true), mask: None, kind: DrawKind::StaticMesh, sun_affect: true, pass: Pass::Translucent, zone: 0, lightmap: None,
+                modulate_2x: true, sector: None, fade: None, tint: None, actor: None,
+            }
+        };
+        let mut body = two_quads_two_bones();
+        body.sections = vec![CharacterSection { first_index: 0, index_count: 12, material: see_through(true), pass: Pass::Translucent }];
+        let mut picture = |sheets: Vec<MeshDraw>, body: Option<&CharacterMesh>| {
+            let renderer = headless.renderer_mut();
+            renderer.upload(&Scene { draws: sheets, zones: vec![ZoneLighting::default()], ..Default::default() }, &mut Checker);
+            let id = body.map(|body| renderer.upload_character(body, &mut Checker));
+            renderer.set_instances(&id.map(|id| CharacterInstance { shadow_caster: false, ..instance(id, 0.0, vec![Mat4::IDENTITY; 2]) }).into_iter().collect::<Vec<_>>());
+            headless.render(&camera(), &noon()).unwrap()
+        };
+        let at = |picture: &[u8]| -> [u8; 3] { picture[(32 * 64 + 24) * 4..][..3].try_into().unwrap() };
+        let alone = at(&picture(vec![], Some(&body)));
+        assert_ne!(alone, at(&picture(vec![], None)));
+        // Nothing can be seen of the sheet, in front of the body or behind it.
+        for y in [-100.0, 100.0] { assert_eq!(at(&picture(vec![sheet(y, 0.0)], Some(&body))), alone, "sheet at {y}"); }
+        // One that can be seen covers the body only from in front.
+        assert_eq!(at(&picture(vec![sheet(100.0, 1.0)], Some(&body))), alone);
+        assert_eq!(at(&picture(vec![sheet(-100.0, 1.0)], Some(&body))), at(&picture(vec![sheet(-100.0, 1.0)], None)));
+    }
+
     fn blended_sheet(second_pass_tests_depth: bool) -> CharacterMesh {
         let cells = 24usize;
         let mut vertices = Vec::new();
