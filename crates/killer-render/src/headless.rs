@@ -1090,6 +1090,30 @@ mod tests {
         expect_rgb(center_pixel(&rgba), [191, 191, 191], 1);
     }
 
+    /// A white sea whose middle is near the camera, with a red cloud, such as a spell, above it or below. The middle of the cloud
+    /// is further away than that of the sea.
+    #[test]
+    fn what_floats_over_the_sea_is_drawn_after_it_and_what_is_in_it_before() {
+        let Ok(mut headless) = Headless::new(64, 64) else { return };
+        let corner = |x: f32, y: f32, z: f32, color: [f32; 4]| Vertex { position: [x, y, z], normal: [0.0, 0.0, 1.0], uv: [0.0; 2], mask_uv: [0.0; 2], color };
+        let mut see_through = alpha_material("");
+        (see_through.passes[0].z_write, see_through.passes[0].two_sided) = (false, true);
+        let level = |half: f32, z: f32, y: f32, color: [f32; 4], kind| MeshDraw {
+            kind, material: see_through.clone(), pass: Pass::Translucent,
+            ..flat(vec![corner(-half, y - half, z, color), corner(half, y - half, z, color), corner(half, y + half, z, color), corner(-half, y + half, z, color)], 0)
+        };
+        let mut picture = |eye: f32, cloud: f32| {
+            let draws = vec![level(5000.0, 0.0, 0.0, [1.0, 1.0, 1.0, 0.5], DrawKind::Bsp), level(400.0, cloud, 800.0, [1.0, 0.0, 0.0, 0.5], DrawKind::StaticMesh)];
+            headless.upload(&Scene { zones: vec![unlit_zone()], draws, ..Default::default() }, &mut White);
+            let rgba = headless.render(&Camera { eye: vec3(0.0, 0.0, eye), target: vec3(0.0, 800.0, cloud), fov_x_deg: 60.0, near: 10.0, far: 10_000.0 }, &noon()).unwrap();
+            center_pixel(&rgba)[1]
+        };
+        for (eye, cloud, cloud_in_front) in [(300.0, 50.0, true), (300.0, -50.0, false), (-300.0, -50.0, true), (-300.0, 50.0, false)] {
+            // Each covers half of what is behind it: the sea lightens a cloud across it.
+            assert_eq!(picture(eye, cloud) < 96, cloud_in_front, "camera at {eye}, cloud at {cloud}");
+        }
+    }
+
     #[test]
     fn draws_sharing_one_tile_buffer_each_use_their_own_vertices_and_indices() {
         let Ok(mut headless) = Headless::new(64, 64) else { return };

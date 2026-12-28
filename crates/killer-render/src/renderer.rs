@@ -35,9 +35,11 @@ mod draws;
 mod tile_install;
 pub use tile_install::TileInstall;
 use draws::Draws;
+use sheets::{Sheets, Side};
 mod material_upload;
 mod pack;
 mod shared_materials;
+mod sheets;
 mod spawned;
 mod turns;
 use shared_materials::{Look, MaterialId, SharedMaterials};
@@ -134,6 +136,10 @@ struct GpuDraw {
     turn: u32,
     pass: Pass,
     sort_level: u8,
+    /// The height of a level see-through surface: see `sheets`.
+    sheet: Option<f32>,
+    /// The height that says on which side of the water a particle is. Its `center` is where its emitter stands.
+    middle: Option<f32>,
     center: glam::Vec3,
     radius: f32,
     zone: u32,
@@ -1285,7 +1291,8 @@ impl Renderer {
             })
         });
         self.made += 1;
-        Some(GpuDraw { instances, instance_count: draw.instances.len().max(1) as u32, projector: None, source: 0, moving: None, spawned: None, vertices, indices, base_vertex, first_index, index_count: draw.indices.len() as u32, number: self.made, place: pack::place(center), material, kind: draw.kind, fade: draw.fade, solid, turn: 0, pass: draw.pass, sort_level: draw.material.sorting_level, center, radius, zone, sector: draw.sector, actor: draw.actor, view, tile })
+        let sheet = sheets::height(draw, self.zone(zone).is_sky);
+        Some(GpuDraw { instances, instance_count: draw.instances.len().max(1) as u32, projector: None, source: 0, moving: None, spawned: None, vertices, indices, base_vertex, first_index, index_count: draw.indices.len() as u32, number: self.made, place: pack::place(center), material, kind: draw.kind, fade: draw.fade, solid, turn: 0, pass: draw.pass, sort_level: draw.material.sorting_level, sheet, middle: None, center, radius, zone, sector: draw.sector, actor: draw.actor, view, tile })
     }
 
     pub fn upload_character(&mut self, mesh: &CharacterMesh, textures: &mut dyn TextureSource) -> CharacterId {
@@ -1844,9 +1851,13 @@ impl Renderer {
             self.characters.get(instance.character).and_then(Option::as_ref).is_some_and(|character| character.sections.iter().any(|section| section.translucent))
         };
         let mut bodies: Vec<&DrawInstance> = self.instances.iter().filter(see_through).collect();
-        bodies.sort_by(|a, b| (b.center - eye).length_squared().total_cmp(&(a.center - eye).length_squared()));
-        let world_spheres: Vec<glam::Vec4> = if bodies.is_empty() { Vec::new() } else { world.iter().map(|draw| draw.center.extend(draw.radius)).collect() };
-        let places = places_between(&world_spheres, &bodies.iter().map(|body| body.center.extend(body.radius)).collect::<Vec<_>>(), eye);
+        if bodies.is_empty() {
+            return self.draw_all(pass, world);
+        }
+        let sheets = Sheets::new(world.iter().copied(), eye);
+        bodies.sort_by(|a, b| sheets.side(a.center.z).cmp(&sheets.side(b.center.z)).then((b.center - eye).length_squared().total_cmp(&(a.center - eye).length_squared())));
+        let world_spheres: Vec<_> = world.iter().map(|draw| (sheets.side_of(draw), draw.center.extend(draw.radius))).collect();
+        let places = places_between(&world_spheres, &bodies.iter().map(|body| (sheets.side(body.center.z), body.center.extend(body.radius))).collect::<Vec<_>>(), eye);
         let mut drawn = 0;
         let mut bodies = bodies.as_slice();
         for group in places.chunk_by(|a, b| a == b) {
@@ -1983,18 +1994,17 @@ impl Renderer {
             Pass::Layer(layer) => (layer, 0),
             _ => (0, 0),
         });
-        translucent.sort_by(|a, b| {
-            let da = (a.center - eye).length_squared();
-            let db = (b.center - eye).length_squared();
-            db.total_cmp(&da).then(a.sort_level.cmp(&b.sort_level))
-        });
+        let sheets = Sheets::new(translucent.iter().copied(), eye);
+        let mut translucent: Vec<_> = translucent.into_iter().map(|draw| (sheets.side_of(draw), (draw.center - eye).length_squared(), draw)).collect();
+        translucent.sort_by(|(a_side, a_far, a), (b_side, b_far, b)| a_side.cmp(b_side).then(b_far.total_cmp(a_far)).then(a.sort_level.cmp(&b.sort_level)));
+        let translucent = translucent.into_iter().map(|(_, _, draw)| draw);
         opaque.into_iter().chain(layers).chain(projectors).chain(translucent).collect()
     }
 }
 
-/// How many of the world's draws come before each body: all up to the first one that may be in front of it. Both are spheres,
-/// the world in the order it is drawn in, the bodies from far to near.
-fn places_between(world: &[glam::Vec4], bodies: &[glam::Vec4], eye: glam::Vec3) -> Vec<usize> {
+/// How many of the world's draws come before each body: all up to the first one that may be in front of it. Both are spheres
+/// on some side of the water, the world in the order it is drawn in, the bodies from far to near.
+fn places_between(world: &[(Side, glam::Vec4)], bodies: &[(Side, glam::Vec4)], eye: glam::Vec3) -> Vec<usize> {
     let mut places = vec![world.len(); bodies.len()];
     for index in (0..bodies.len()).rev() {
         // The parts of one body follow each other. And whoever is further away never comes after somebody nearer.
@@ -2003,12 +2013,16 @@ fn places_between(world: &[glam::Vec4], bodies: &[glam::Vec4], eye: glam::Vec3) 
             places[index] = limit;
             continue;
         }
-        let sight = bodies[index].truncate() - eye;
+        let (side, body) = bodies[index];
+        let sight = body.truncate() - eye;
         let length_squared = sight.length_squared().max(f32::EPSILON);
-        places[index] = world[..limit].iter().position(|draw| {
+        places[index] = world[..limit].iter().position(|(draw_side, draw)| {
+            if *draw_side != side {
+                return *draw_side > side;
+            }
             let to_draw = draw.truncate() - eye;
             let nearest = sight * (to_draw.dot(sight) / length_squared).clamp(0.0, 1.0);
-            (to_draw - nearest).length_squared() < (draw.w + bodies[index].w).powi(2)
+            (to_draw - nearest).length_squared() < (draw.w + body.w).powi(2)
         }).unwrap_or(limit);
     }
     places
@@ -2016,8 +2030,25 @@ fn places_between(world: &[glam::Vec4], bodies: &[glam::Vec4], eye: glam::Vec3) 
 
 #[cfg(test)]
 mod place_tests {
-    use super::places_between;
-    use glam::{Vec3, vec4};
+    use super::Side;
+    use glam::{Vec3, Vec4, vec4};
+    use std::cmp::Reverse;
+
+    /// Without any water.
+    fn places_between(world: &[Vec4], bodies: &[Vec4], eye: Vec3) -> Vec<usize> {
+        let dry = |spheres: &[Vec4]| spheres.iter().map(|&sphere| (Reverse(0), sphere)).collect::<Vec<(Side, Vec4)>>();
+        super::places_between(&dry(world), &dry(bodies), eye)
+    }
+
+    #[test]
+    fn a_body_on_the_cameras_side_of_the_water_comes_after_it_and_one_across_before() {
+        let far = vec4(0.0, 900.0, -500.0, 50.0);
+        let sea = vec4(0.0, 0.0, -100.0, 20_000.0);
+        let leaves = vec4(0.0, 100.0, 0.0, 50.0);
+        let world = [(Reverse(2), far), (Reverse(1), sea), (Reverse(0), leaves)];
+        let body = |side: usize, y: f32| (Reverse(side), vec4(0.0, y, 0.0, 40.0));
+        assert_eq!(super::places_between(&world, &[body(2, 300.0), body(0, 300.0), body(0, 5.0)], Vec3::ZERO), [1, 2, 3]);
+    }
 
     #[test]
     fn a_body_comes_after_what_is_behind_it_and_before_what_may_hide_it() {
