@@ -1,6 +1,6 @@
 use glam::Vec3;
 use killer_assets::client::Client;
-use killer_assets::collision::{resources::Resources, transform, world::{View, music_volume_at, physics_volume_at}};
+use killer_assets::collision::{resources::Resources, transform, world::{View, music_volume_at, physics_volume_at, water_surface}};
 use std::{path::PathBuf, sync::Arc};
 
 #[test]
@@ -174,4 +174,33 @@ fn interlude_water_volumes_are_placed_around_their_pre_pivot() {
     };
     assert!(water(&mut client, &mut resources, Vec3::new(-59000.0, 126700.0, -3679.0)));
     assert!(!water(&mut client, &mut resources, Vec3::new(-75392.0, 143104.0, -2900.0)));
+}
+
+/// The canal of Heine by the Fishing Guild's Litulon, as the server has it: water up to -3780 (Nikamura/l2c6-cn#366).
+#[test]
+#[ignore = "needs the Interlude client: reads its map of Heine"]
+fn the_canal_of_heine_is_drawn_where_its_water_ends_and_also_seen_from_below() {
+    use killer_assets::scene::{Pass, bsp, zone_lighting};
+    let root = PathBuf::from(std::env::var_os("KILLER_INTERLUDE_DIR").expect("KILLER_INTERLUDE_DIR"));
+    let mut client = Client::open(&root).unwrap();
+    let level = Arc::new(client.load_level("23_24").unwrap().level);
+    let views = [View { name: "23_24".into(), level: level.clone(), poses: Default::default() }];
+    let mut resources = Resources::default();
+    let mut surface = |z: f32, bottom: f32| water_surface(&mut client, &mut resources, &views, Vec3::new(106900.0, 217656.0, z), bottom).unwrap();
+    assert!(surface(-3740.0, -4000.0).is_some_and(|z| (z + 3780.0).abs() <= 1.0));
+    assert_eq!(surface(-3800.0, -4000.0), Some(-3800.0), "already in it");
+    assert_eq!(surface(-3700.0, -3750.0), None, "not that far down");
+    let draws = bsp::build(&mut client, &level.bsp_tree, &level.bsp_render, &zone_lighting(&level));
+    let (x, y) = (106900.0, 217656.0);
+    let over = |draw: &&killer_assets::scene::MeshDraw| {
+        draw.indices.as_chunks::<3>().0.iter().any(|corners| {
+            let [a, b, c] = corners.map(|index| draw.vertices[index as usize].position);
+            let side = |p: [f32; 3], q: [f32; 3]| (q[0] - p[0]) * (y - p[1]) - (q[1] - p[1]) * (x - p[0]);
+            let sides = [side(a, b), side(b, c), side(c, a)];
+            (a[2] + 3780.0).abs() < 1.0 && (sides.iter().all(|&s| s >= 0.0) || sides.iter().all(|&s| s <= 0.0))
+        })
+    };
+    let water: Vec<_> = draws.iter().filter(|draw| draw.pass == Pass::Translucent).filter(over).collect();
+    assert_eq!(water.len(), 1);
+    assert!(water[0].material.passes.iter().all(|pass| pass.two_sided && !pass.z_write));
 }

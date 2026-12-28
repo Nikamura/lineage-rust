@@ -1,16 +1,24 @@
-use super::{DrawKind, LightmapGroup, MeshDraw, Vertex, ZoneLighting, draw_pass, resolve_material, sun_affect};
+use super::{DrawKind, LightmapGroup, MeshDraw, Pass, Vertex, ZoneLighting, draw_pass, resolve_material, sun_affect};
 use crate::client::Client;
 use killer_platform::slices;
 use std::collections::BTreeMap;
-use ue2_level::{BspRender, BspTree, HIDDEN_SURFACE_FLAGS};
+use ue2_level::{BspRender, BspTree, HIDDEN_SURFACE_FLAGS, PF_L2WATER};
 
 const PF_UNLIT: u32 = 0x0040_0000;
 const PF_TWO_SIDED_OR_PORTAL: u32 = 0x0400_0100;
+/// The game's materials for the surface of water. A few lakes and pools lack `PF_L2WATER`.
+const WATER_SURFACES: &str = "fx_e_t.watersurfaceshaderset.";
 const TEXF_DXT1: u8 = 3;
 const COLOR_MODIFIER: &str = "colormodifier";
 
 pub fn fan_indices(corners: usize, base: u32) -> Vec<u32> {
     (1..corners.saturating_sub(1) as u32).flat_map(|i| [base, base + i, base + i + 1]).collect()
+}
+
+/// The surface of water, which a swimmer also sees from below. Some dungeon floors carry the flag as well, but nobody sees through them.
+fn is_water(flagged: bool, material: &str, pass: Pass) -> bool {
+    let named = material.get(..WATER_SURFACES.len()).is_some_and(|start| start.eq_ignore_ascii_case(WATER_SURFACES));
+    pass == Pass::Translucent && (flagged || named)
 }
 
 pub fn lightmap_groups(render: &BspRender) -> Vec<LightmapGroup> {
@@ -28,6 +36,10 @@ pub fn lightmap_groups(render: &BspRender) -> Vec<LightmapGroup> {
             }
         })
         .collect()
+}
+
+pub fn build(client: &mut Client, tree: &BspTree, render: &BspRender, zones: &[ZoneLighting]) -> Vec<MeshDraw> {
+    slices::finish(build_in_slices(client, tree, render, zones))
 }
 
 pub(super) async fn build_in_slices(client: &mut Client, tree: &BspTree, render: &BspRender, zones: &[ZoneLighting]) -> Vec<MeshDraw> {
@@ -56,7 +68,9 @@ pub(super) async fn build_in_slices(client: &mut Client, tree: &BspTree, render:
                 pass.lit = false;
             }
         }
-        if section.poly_flags & PF_TWO_SIDED_OR_PORTAL != 0 {
+        let flagged = nodes.iter().any(|&node| render.node_draws[node].surface_flags & PF_L2WATER != 0);
+        let water = is_water(flagged, &material_path, draw_pass(&material));
+        if section.poly_flags & PF_TWO_SIDED_OR_PORTAL != 0 || water {
             for pass in &mut material.passes {
                 pass.two_sided = true;
             }
@@ -70,15 +84,17 @@ pub(super) async fn build_in_slices(client: &mut Client, tree: &BspTree, render:
             .collect();
         let node_zone = |node: usize| tree.nodes.get(node).map_or(0, |node| node.zone_front);
         let node_sun = |node: usize| sun_affect(zones, node_zone(node));
-        let mut groups: BTreeMap<(bool, u8), Vec<u32>> = BTreeMap::new();
+        // Water at another height becomes another draw, so that what is seen through it can be sorted.
+        let height = |draw: &ue2_level::NodeDraw| if water { section.vertices.get(draw.first_vertex as usize).map_or(0, |vertex| vertex.position[2].round() as i32) } else { 0 };
+        let mut groups: BTreeMap<(bool, u8, i32), Vec<u32>> = BTreeMap::new();
         for &node in nodes {
             let draw = render.node_draws[node];
             let base = draw.first_vertex as u32;
-            let indices = groups.entry((node_sun(node), node_zone(node))).or_default();
+            let indices = groups.entry((node_sun(node), node_zone(node), height(&draw))).or_default();
             indices.extend(fan_indices(usize::from(draw.num_vertices), base));
         }
         let pass = draw_pass(&material);
-        for ((sun, zone), indices) in groups {
+        for ((sun, zone, _), indices) in groups {
             draws.push(MeshDraw {
                 instances: Vec::new(), vertices: vertices.clone(),
                 indices,
@@ -108,6 +124,15 @@ mod tests {
     fn convex_polygon_fans_from_the_first_corner() {
         let idx = fan_indices(5, 100);
         assert_eq!(idx, vec![100, 101, 102, 100, 102, 103, 100, 103, 104]);
+    }
+
+    #[test]
+    fn water_is_what_the_map_flags_or_names_so_if_it_is_see_through() {
+        let sea = "FX_E_T.WaterSurfaceShaderSet.WaterShader01";
+        assert!(is_water(true, sea, Pass::Translucent) && is_water(true, "FX_E_T.eva_effect.eva_effect_water00sh", Pass::Translucent));
+        assert!(is_water(false, sea, Pass::Translucent), "the lake at Oren has no flag");
+        assert!(!is_water(true, "SSQ_dungeon_T.SSQ_Original.SSQ_ground", Pass::Opaque), "a floor");
+        assert!(!is_water(false, "FX_E_T.theme_park_effect.theme_transparency_wall_t00", Pass::Translucent) && !is_water(false, "", Pass::Translucent));
     }
 
     #[test]

@@ -446,6 +446,22 @@ pub struct MusicZone {
 }
 
 pub fn water_surface_crossed(client: &mut Client, resources: &mut Resources, views: &[View], from: Vec3, to: Vec3) -> Result<bool,String> {
+    let mut crossed = false;
+    each_water_hit(client,resources,views,from,to,|_| { crossed = true; false })?;
+    Ok(crossed)
+}
+
+/// The height at which a line from `from` straight down to `bottom` first reaches water: `from` itself if that is in the water.
+pub fn water_surface(client: &mut Client, resources: &mut Resources, views: &[View], from: Vec3, bottom: f32) -> Result<Option<f32>,String> {
+    if bottom >= from.z { return Ok(None); }
+    if physics_volume_at(client,resources,views,from)?.l2_water { return Ok(Some(from.z)); }
+    let mut highest = None::<f32>;
+    each_water_hit(client,resources,views,from,from.with_z(bottom),|z| { highest = Some(highest.map_or(z,|best| best.max(z))); true })?;
+    Ok(highest)
+}
+
+/// Gives the height where the line meets each volume of water, until `next` has enough.
+fn each_water_hit(client: &mut Client, resources: &mut Resources, views: &[View], from: Vec3, to: Vec3, mut next: impl FnMut(f32) -> bool) -> Result<(),String> {
     for view in views {
         let tile = resources.tile(client,&view.name,&view.level)?;
         for volume in tile.volumes.iter().filter(|volume| volume.props.l2_water) {
@@ -457,8 +473,8 @@ pub fn water_surface_crossed(client: &mut Client, resources: &mut Resources, vie
             let transform = super::transform::actor(placement,actor.scale,volume.pre_pivot);
             let unscaled = actor.draw_scale == 1.0 && actor.draw_scale_3d == [1.0;3];
             let model = Model { tree:&data.tree,data:&data.render,transform:Some(transform),unscaled };
-            if model.trace_line(from.to_array(),to.to_array(),0).is_some() { return Ok(true); }
+            if let Some(hit) = model.trace_line(from.to_array(),to.to_array(),0) && !next(hit.position[2]) { return Ok(()); }
         }
     }
-    Ok(false)
+    Ok(())
 }

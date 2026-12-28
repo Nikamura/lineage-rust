@@ -55,7 +55,6 @@ mod ui2d;
 #[cfg(test)]
 mod viewer;
 mod flags;
-#[cfg(test)]
 mod flag_list;
 #[cfg(test)]
 mod board_capture;
