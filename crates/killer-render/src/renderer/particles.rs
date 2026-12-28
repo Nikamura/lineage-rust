@@ -431,6 +431,7 @@ impl Renderer {
                     write_buffer(&self.device, &self.queue, &mut draw.indices, bytemuck::cast_slice(&indices), wgpu::BufferUsages::INDEX);
                     draw.index_count = indices.len() as u32;
                     draw.center = Vec3::from(actor.system.actor.location);
+                    draw.middle = middle(&vertices);
                     draw.radius = vertices.iter().map(|v| Vec3::from(v.position).distance(draw.center)).fold(0.0, f32::max);
                     let material = self.shared.get(draw.material);
                     for pass in &material.passes {
@@ -445,6 +446,12 @@ impl Renderer {
             self.particle_seeded_random = actor.system.seeded_random;
         }
     }
+}
+
+/// Halfway between the lowest and the highest.
+fn middle(vertices: &[Vertex]) -> Option<f32> {
+    let heights = vertices.iter().map(|vertex| vertex.position[2]);
+    Some((heights.clone().reduce(f32::min)? + heights.reduce(f32::max)?) / 2.0)
 }
 
 fn copies(e: &ue2_level::SpriteEmitter) -> u32 { if e.mesh.as_ref().or(e.vertex_mesh.as_ref()).is_some_and(|m| m.own_blend) { e.max_particles } else { 1 } }
@@ -485,6 +492,29 @@ mod tests {
 
     fn disabled(renderer: &Renderer) -> Vec<bool> {
         renderer.particle_actors.iter().map(|actor| actor.system.actor.sprites[0].disabled).collect()
+    }
+
+    /// The bubbles of a spell cast under water, once they are above it.
+    #[test]
+    fn particles_that_rose_out_of_the_water_no_longer_count_as_where_their_emitter_is() {
+        use killer_assets::scene::{DrawKind, MeshDraw, texture_material};
+        let Ok(mut headless) = crate::headless::Headless::new(16, 16) else { return };
+        let camera = Camera { eye: Vec3::new(0.0, 0.0, 300.0), target: Vec3::new(0.0, 800.0, 0.0), fov_x_deg: 60.0, near: 10.0, far: 10_000.0 };
+        let mut side = |rise: f32| {
+            let mut spell = emitter([0.0, 800.0, -50.0], None, vec![], false);
+            spell.definition.sprites[0] = SpriteEmitter { class: "SpriteEmitter".into(), max_particles: 1, lifetime: [10.0; 2], automatic_initial_spawning: true, start_offset: [0.0, 0.0, rise], start_size: [[20.0; 2]; 3], ..Default::default() };
+            spell.parts[0].draws = vec![MeshDraw {
+                instances: Vec::new(), vertices: Vec::new(), indices: Vec::new(), material: texture_material(""), mask: None, kind: DrawKind::StaticMesh, sun_affect: false,
+                pass: Pass::Translucent, zone: 0, lightmap: None, modulate_2x: true, sector: None, fade: None, tint: None, actor: None,
+            }];
+            headless.renderer.upload(&Scene { emitters: vec![spell], ..Scene::default() }, &mut Checker);
+            headless.renderer.particle_delta = Some(15.0);
+            headless.renderer.prepare_particles(&camera, 1.0);
+            let draw = &headless.renderer.particle_actors[0].draws[0][0];
+            assert!(draw.index_count > 0 && draw.center.z == -50.0);
+            super::super::sheets::Sheets { eye: 300.0, heights: vec![0.0] }.side_of(draw).0
+        };
+        assert_eq!([side(0.0), side(100.0)], [2, 0]);
     }
 
     #[test]

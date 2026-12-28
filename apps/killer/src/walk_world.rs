@@ -96,7 +96,8 @@ pub fn solid_floor(client: &mut Client, resources: &mut Resources, views: &[View
     over_water(position.z, extent.z, floor, bottom, |head, bed| water_surface(client, resources, views, position.with_z(head), bed).ok()?)
 }
 
-/// `floor`, or the surface of the water if that is deep and hides it. Without this whoever swims appeared on the bed.
+/// `floor`, or the surface of the water if the floor is further down than the server can mean. Without this whoever swims
+/// appeared on the bed, from any depth.
 /// `surface` gives the height at which a line down from the head reaches water, which is the head itself under water.
 fn over_water(center: f32, height: f32, floor: Option<SolidFloor>, bottom: f32, surface: impl FnOnce(f32, f32) -> Option<f32>) -> Option<SolidFloor> {
     let (head, near) = (center + height, crate::ground::near(center - height, height));
@@ -104,11 +105,7 @@ fn over_water(center: f32, height: f32, floor: Option<SolidFloor>, bottom: f32, 
     if bed >= near {
         return floor;
     }
-    match surface(head, bed) {
-        // Whoever is wholly under water may walk on the bed, whose height the server knows less exactly.
-        Some(water) if water < head || bed < near - LOST_HEIGHT => Some(SolidFloor { z: water, steep: false, terrain: false, water: true }),
-        _ => floor,
-    }
+    surface(head, bed).map(|z| SolidFloor { z, steep: false, terrain: false, water: true }).or(floor)
 }
 
 /// What stopped a body on its way down, and whether it was already in something where it began.
@@ -882,7 +879,12 @@ mod tests {
         assert_eq!(height(-10.0, bed(-210.0), 0.0), Some((0.0, true)), "up to the neck");
         assert_eq!(height(40.0, None, 0.0), Some((0.0, true)), "a bed nobody finds");
         assert_eq!(height(-100.0, bed(-900.0), 0.0), Some((-77.0, true)), "far above a deep bed");
-        assert_eq!(height(-100.0, bed(-210.0), 0.0), Some((-210.0, false)), "a monster on the bed, at the server's height");
+        assert_eq!(height(-22.0, bed(-210.0), 0.0), Some((0.0, true)), "the head just over the surface");
+        assert_eq!(height(-24.0, bed(-210.0), 0.0), Some((-1.0, true)), "just under it");
+        assert_eq!(height(-100.0, bed(-210.0), 0.0), Some((-77.0, true)), "halfway down");
+        assert_eq!(height(-150.0, bed(-210.0), 0.0), Some((-127.0, true)), "over the bed");
+        assert_eq!(height(-180.0, bed(-210.0), 0.0), Some((-210.0, false)), "a monster on the bed, at the server's height");
+        assert_eq!(height(500.0, bed(-210.0), 0.0), Some((0.0, true)), "falling from high above");
         assert_eq!(height(-20.0, bed(-60.0), 0.0), Some((-60.0, false)), "wading");
         assert_eq!(height(40.0, bed(-210.0), -300.0), Some((-210.0, false)), "the water is below the ground");
         assert_eq!(over_water(40.0, 23.0, bed(-210.0), -870.0, |_, _| None), bed(-210.0));
@@ -900,36 +902,63 @@ mod tests {
         let views = [View { name: "23_24".into(), level: Arc::new(level), poses: Default::default() }];
         let mut resources = Resources::default();
         let surface = -3780.0;
-        let server = Vec3::new(106900.0, 217656.0, -3740.0);
-        assert!(ground.ground_at(server.x, server.y, surface, surface - 400.0).is_some_and(|bed| bed < surface - 100.0), "the canal is deep there");
-        let mut bot = crate::characters::demo_entity(1, killer_world::EntityKind::Npc { npc_id: 1, rhand: 0, chest: 0, lhand: 0, attackable: false }, server, 0, BODY.z);
-        bot.position = server;
-        bot.collision_radius = BODY.x;
-        let (mut world, mut state) = (killer_world::World { me: Some(bot), ..Default::default() }, WalkState::default());
-        for round in 0..3 {
-            // The server repeats its height from time to time.
-            let me = world.me.as_mut().unwrap();
-            me.position = server;
-            let body = me.body();
-            let solid = |top, bottom| solid_floor(&mut client, &mut resources, &views, server, body, top, bottom);
-            let stood = match (round, state.is_swimming(1)) {
-                (0, _) => ground.place_with(me, solid),
-                (_, true) => ground.unbury_with(me, 0.0, solid),
-                (_, false) => ground.settle_with(me, 0.0, solid),
-            };
-            assert_eq!(stood, if round == 0 { Stood::Afloat } else { Stood::Nowhere });
-            state.stood(1, stood, false);
-            for frame in 0..300 {
-                let before = state.snapshot(&world);
-                world.tick(1.0 / 60.0);
-                let (_, error) = walk_entities(&mut client, &mut resources, &mut state, &mut world, Frame { before: &before, views: &views, spawned: &[], dt: 1.0 / 60.0, options: &options });
-                assert_eq!(error, None);
-                let me = world.me.as_ref().unwrap();
-                assert!(me.position.z > surface - 2.0 * BODY.z, "sank to {} in frame {frame}", me.position);
+        let spot = Vec3::new(106900.0, 217656.0, surface);
+        let bed = ground.ground_at(spot.x, spot.y, surface, surface - 400.0).unwrap();
+        assert!(bed < surface - 100.0, "the canal is deep there");
+        let on_bed = bed + BODY.z + crate::ground::FLOOR_HOVER;
+        // The server's height, how they stand after the first packet and where they may be from then on.
+        for (server, first, highest, lowest) in [
+            (surface + 40.0, Stood::Afloat, surface + BODY.z, surface - 2.0 * BODY.z),
+            (surface - BODY.z - 1.0, Stood::Afloat, surface + BODY.z, surface - 3.0 * BODY.z),
+            ((surface + bed) / 2.0, Stood::Afloat, (surface + bed) / 2.0 + 5.0, (surface + bed) / 2.0 - 5.0),
+            (on_bed + 5.0, Stood::Ground, on_bed + 10.0, on_bed - 5.0),
+        ] {
+            let server = spot.with_z(server);
+            let mut bot = crate::characters::demo_entity(1, killer_world::EntityKind::Npc { npc_id: 1, rhand: 0, chest: 0, lhand: 0, attackable: false }, server, 0, BODY.z);
+            bot.collision_radius = BODY.x;
+            let (mut world, mut state) = (killer_world::World { me: Some(bot), ..Default::default() }, WalkState::default());
+            for round in 0..3 {
+                // The server repeats its height from time to time.
+                let me = world.me.as_mut().unwrap();
+                me.position = server;
+                let body = me.body();
+                let solid = |top, bottom| solid_floor(&mut client, &mut resources, &views, server, body, top, bottom);
+                let stood = match (round, state.is_swimming(1)) {
+                    (0, _) => ground.place_with(me, solid),
+                    (_, true) => ground.unbury_with(me, 0.0, solid),
+                    (_, false) => ground.settle_with(me, 0.0, solid),
+                };
+                if round == 0 { assert_eq!(stood, first, "placed at {server}"); }
+                state.stood(1, stood, false);
+                for frame in 0..200 {
+                    let before = state.snapshot(&world);
+                    world.tick(1.0 / 60.0);
+                    let (_, error) = walk_entities(&mut client, &mut resources, &mut state, &mut world, Frame { before: &before, views: &views, spawned: &[], dt: 1.0 / 60.0, options: &options });
+                    assert_eq!(error, None);
+                    let z = world.me.as_ref().unwrap().position.z;
+                    assert!(z > lowest, "from {server} down to {z} in frame {frame}");
+                }
+                let z = world.me.as_ref().unwrap().position.z;
+                assert!(state.is_swimming(1) && z < highest, "from {server} at {z}");
             }
-            let me = world.me.as_ref().unwrap();
-            assert!(state.is_swimming(1) && me.position.z < surface + BODY.z, "not in the water at {}", me.position);
         }
+        // From high above they fall into it, and aren't put there.
+        let server = spot.with_z(surface + 500.0);
+        let mut bot = crate::characters::demo_entity(1, killer_world::EntityKind::Npc { npc_id: 1, rhand: 0, chest: 0, lhand: 0, attackable: false }, server, 0, BODY.z);
+        bot.collision_radius = BODY.x;
+        let stood = ground.place_with(&mut bot, |top, bottom| solid_floor(&mut client, &mut resources, &views, server, BODY, top, bottom));
+        assert_eq!((stood, bot.position), (Stood::Afloat, server));
+        let (mut world, mut state) = (killer_world::World { me: Some(bot), ..Default::default() }, WalkState::default());
+        state.stood(1, stood, false);
+        let mut heights = vec![server.z];
+        for _ in 0..300 {
+            let before = state.snapshot(&world);
+            world.tick(1.0 / 60.0);
+            walk_entities(&mut client, &mut resources, &mut state, &mut world, Frame { before: &before, views: &views, spawned: &[], dt: 1.0 / 60.0, options: &options });
+            heights.push(world.me.as_ref().unwrap().position.z);
+        }
+        assert!(heights.windows(2).all(|pair| pair[0] - pair[1] < 60.0), "jumped: {heights:?}");
+        assert!(state.is_swimming(1) && heights[300] > bed + 50.0, "ends at {}", heights[300]);
     }
 
     /// The hill in the Forest of the Dead (Nikamura/l2c6-cn#199) is too steep to walk on, but the server lets people fight

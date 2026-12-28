@@ -138,6 +138,8 @@ struct GpuDraw {
     sort_level: u8,
     /// The height of a level see-through surface: see `sheets`.
     sheet: Option<f32>,
+    /// The height that says on which side of the water a particle is. Its `center` is where its emitter stands.
+    middle: Option<f32>,
     center: glam::Vec3,
     radius: f32,
     zone: u32,
@@ -1290,7 +1292,7 @@ impl Renderer {
         });
         self.made += 1;
         let sheet = sheets::height(draw, self.zone(zone).is_sky);
-        Some(GpuDraw { instances, instance_count: draw.instances.len().max(1) as u32, projector: None, source: 0, moving: None, spawned: None, vertices, indices, base_vertex, first_index, index_count: draw.indices.len() as u32, number: self.made, place: pack::place(center), material, kind: draw.kind, fade: draw.fade, solid, turn: 0, pass: draw.pass, sort_level: draw.material.sorting_level, sheet, center, radius, zone, sector: draw.sector, actor: draw.actor, view, tile })
+        Some(GpuDraw { instances, instance_count: draw.instances.len().max(1) as u32, projector: None, source: 0, moving: None, spawned: None, vertices, indices, base_vertex, first_index, index_count: draw.indices.len() as u32, number: self.made, place: pack::place(center), material, kind: draw.kind, fade: draw.fade, solid, turn: 0, pass: draw.pass, sort_level: draw.material.sorting_level, sheet, middle: None, center, radius, zone, sector: draw.sector, actor: draw.actor, view, tile })
     }
 
     pub fn upload_character(&mut self, mesh: &CharacterMesh, textures: &mut dyn TextureSource) -> CharacterId {

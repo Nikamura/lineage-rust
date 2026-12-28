@@ -22,8 +22,8 @@ pub(super) fn height(draw: &MeshDraw, is_sky: bool) -> Option<f32> {
 
 /// The surfaces of one frame, seen from one place.
 pub(super) struct Sheets {
-    eye: f32,
-    heights: Vec<f32>,
+    pub eye: f32,
+    pub heights: Vec<f32>,
 }
 
 /// What has the higher one is further back.
@@ -49,7 +49,7 @@ impl Sheets {
     pub fn side_of(&self, draw: &GpuDraw) -> Side {
         match draw.sheet {
             Some(height) => Reverse(2 * self.between(height).filter(|&&sheet| sheet != height).count() + 1),
-            None => self.side(draw.center.z),
+            None => self.side(draw.middle.unwrap_or(draw.center.z)),
         }
     }
 }

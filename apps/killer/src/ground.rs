@@ -261,7 +261,7 @@ pub enum Stood {
     Ground,
     /// Something too steep to stand on, at the height the server named. It lets them stand there all the same.
     Steep,
-    /// In deep water, or just over it. They swim there instead of standing on the bed.
+    /// In deep water, or over it. They swim there instead of standing on the bed, and fall if they are high above.
     Afloat,
 }
 
@@ -269,7 +269,9 @@ fn stand(entity: &mut Entity, floor: Option<SolidFloor>) -> Stood {
     let near = near(feet(entity), entity.collision_height);
     match floor {
         Some(surface) if surface.water => {
-            entity.position.z = entity.position.z.min(surface.z + entity.collision_height);
+            if surface.z >= near {
+                entity.position.z = entity.position.z.min(surface.z + entity.collision_height);
+            }
             Stood::Afloat
         }
         Some(floor) if stand_on(entity, Some(floor.z)) => if floor.steep && floor.z >= near { Stood::Steep } else { Stood::Ground },
@@ -745,7 +747,7 @@ mod tests {
     fn whoever_is_over_deep_water_floats_and_does_not_stand_on_the_bed() {
         let grid = GroundGrid::build(&scene());
         let water = |_: f32, _: f32| Some(SolidFloor { z: 300.0, steep: false, terrain: false, water: true });
-        for (server, floats_at) in [(340.0, 323.0), (310.0, 310.0), (285.0, 285.0)] {
+        for (server, floats_at) in [(340.0, 323.0), (310.0, 310.0), (285.0, 285.0), (200.0, 200.0), (800.0, 800.0)] {
             let at = || Entity { collision_height: 23.0, ..entity(Vec3::new(10.0, 10.0, server)) };
             let (mut placed, mut settled, mut swimmer) = (at(), at(), at());
             assert_eq!([grid.place_with(&mut placed, water), grid.settle_with(&mut settled, 0.0, water)], [Stood::Afloat; 2]);
