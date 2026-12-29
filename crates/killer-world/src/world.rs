@@ -981,6 +981,7 @@ pub enum WorldEvent {
     ShowMinimap(ShowMinimap),
     BossRecord(l2_net::game::interlude::BossRecord),
     Duel(DuelEvent),
+    TargetEffects(l2_net::game::interlude_target::TargetEffects),
     Refine(RefineEvent),
     CursedWeaponList(Vec<i32>),
     CursedWeaponLocation(Vec<l2_net::game::interlude::CursedWeaponLocation>),
@@ -1190,6 +1191,8 @@ pub struct World {
     pub target: Option<i32>,
     /// HP and max HP of the player who is the target, for a viewer. Whoever plays is never told.
     pub target_hp: Option<(i32, i32)>,
+    /// The debuffs of somebody who is or was the target, and when they were told; see [`World::target_debuffs`].
+    pub target_effects: Option<(l2_net::game::interlude_target::TargetEffects, Instant)>,
     pub etc_status: Option<EtcStatusUpdate>,
     pub buffs: Vec<Buff>,
     pub buffs_at: Option<Instant>,
@@ -1677,6 +1680,7 @@ impl World {
                 self.buffs = m.effects.clone();
                 self.buffs_at = Some(Instant::now());
             }
+            WorldEvent::TargetEffects(told) => self.target_effects = Some((told.clone(), Instant::now())),
             WorldEvent::PledgeStatusChanged(p) => {
                 self.pledge = Some(*p);
                 if p.clan_id > 0 {
@@ -2690,8 +2694,15 @@ impl World {
     fn take_target(&mut self, object_id: i32) {
         if self.target != Some(object_id) {
             self.target_hp = None;
+            self.target_effects = None;
         }
         self.target = Some(object_id);
+    }
+
+    /// The debuffs of the target, and when the server told their time left.
+    pub fn target_debuffs(&self) -> Option<(&[Buff], Instant)> {
+        let (told, at) = self.target_effects.as_ref()?;
+        (self.target == Some(told.object_id)).then_some((&told.effects[..], *at))
     }
 
     pub fn select(&mut self, object_id: i32) -> bool {

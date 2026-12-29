@@ -1,7 +1,7 @@
 //! What Interlude has beyond C4 for messages on the screen, party matching and clans: its packets in, its requests out.
 
 use crate::world::WorldEvent;
-use l2_net::game::{interlude_clan as clan, interlude_party as party, interlude_screen as screen};
+use l2_net::game::{interlude_clan as clan, interlude_party as party, interlude_screen as screen, interlude_target as target};
 use l2_net::wire::Result;
 
 /// `None` for a packet that isn't read here.
@@ -11,6 +11,7 @@ pub fn read(body: &[u8]) -> Option<Result<WorldEvent>> {
         screen::EX_SHOW_SCREEN_MESSAGE => screen::read_ex_show_screen_message(body).map(WorldEvent::ScreenMessage),
         party::EX_ASK_JOIN_PARTY_ROOM => party::read_ex_ask_join_party_room(body).map(WorldEvent::AskJoinPartyRoom),
         party::EX_LIST_PARTY_MATCHING_WAITING_ROOM => party::read_ex_list_party_matching_waiting_room(body).map(WorldEvent::PartyWaitingList),
+        target::EX_TARGET_EFFECTS => target::read_ex_target_effects(body).map(WorldEvent::TargetEffects),
         _ => return clan::read(sub, body).map(|event| event.map(WorldEvent::Clan)),
     })
 }

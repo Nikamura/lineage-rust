@@ -20,8 +20,10 @@ pub const ICON: i32 = 24;
 pub const ICON_INSET: i32 = 1;
 pub const ROW_STEP: i32 = 25;
 pub const ICONS_PER_ROW: usize = 10;
-pub const MAX_ROWS: usize = 3;
+/// The game had three rows for 24 effects. Ours allows more: 44 buffs, 28 songs and dances, and debuffs on top.
+pub const MAX_ROWS: usize = 9;
 pub const MAX_BUFFS: usize = ICONS_PER_ROW * MAX_ROWS;
+const STOCK_BUFFS: usize = 3 * ICONS_PER_ROW;
 pub const SKILL_ICON_TEXELS: i32 = 32;
 pub const TIMER_LIMIT: i32 = 60;
 pub const TIMER_COLOR: Argb = Argb(0xCCDCDCDC);
@@ -110,18 +112,28 @@ impl AbnormalView {
         self.buffs.is_empty() && self.short_buff.is_none() && self.etc.is_empty()
     }
 
-    pub fn extra_row(&self) -> i32 {
-        match self.buffs.len() {
-            0 => 0,
-            1..=10 => 1,
-            11..=20 => 2,
-            _ => 3,
+    /// At most `limit` effects, for a small screen. What harms stays, the last buffs go.
+    pub fn at_most(&self, limit: usize) -> std::borrow::Cow<'_, AbnormalView> {
+        let mut over = self.buffs.len().saturating_sub(limit);
+        if over == 0 {
+            return std::borrow::Cow::Borrowed(self);
         }
+        let mut fewer = self.clone();
+        for index in (0..fewer.buffs.len()).rev() {
+            if over > 0 && !fewer.buffs[index].debuff {
+                fewer.buffs.remove(index);
+                over -= 1;
+            }
+        }
+        std::borrow::Cow::Owned(fewer)
+    }
+
+    pub fn extra_row(&self) -> i32 {
+        self.buffs.len().min(MAX_BUFFS).div_ceil(ICONS_PER_ROW) as i32
     }
 
     pub fn rows(&self) -> i32 {
-        let buff_rows = self.buffs.len().min(MAX_BUFFS).div_ceil(ICONS_PER_ROW) as i32;
-        if self.short_buff.is_some() || !self.etc.is_empty() { self.extra_row() + 1 } else { buff_rows }
+        self.extra_row() + i32::from(self.short_buff.is_some() || !self.etc.is_empty())
     }
 
     pub fn height(&self) -> i32 {
@@ -133,13 +145,7 @@ impl AbnormalView {
         let extra = i32::from(self.short_buff.is_some()) + self.etc.len() as i32;
         let full = ICONS_X + ICONS_PER_ROW as i32 * CELL;
         if n > 10 {
-            return if n < 21 && extra == 0 {
-                (full, 2 * ROW_STEP + 1)
-            } else if n > 30 || (n > 20 && extra > 0) {
-                (full, 4 * ROW_STEP + 1)
-            } else {
-                (full, 3 * ROW_STEP + 1)
-            };
+            return (full, self.rows() * ROW_STEP + 1);
         }
         if extra == 0 {
             (n * CELL + ICONS_X, ROW_STEP + 1)
@@ -197,6 +203,9 @@ pub fn grid_index_sized(x: i32, y: i32, icon_size: i32) -> Option<i32> {
 }
 
 pub fn hit(view: &AbnormalView, x: i32, y: i32) -> Option<AbnormalHit> {
+    if view.buffs.len() > STOCK_BUFFS {
+        return hit_cell(view, x, y);
+    }
     let index = grid_index(x, y).filter(|index| (0..=HIT_MAX_INDEX).contains(index))? as usize;
     let rows = match view.buffs.len() {
         0 => 0,
@@ -214,6 +223,26 @@ pub fn hit(view: &AbnormalView, x: i32, y: i32) -> Option<AbnormalHit> {
         }
         slot -= 1;
     }
+    (slot < view.etc.len()).then_some(AbnormalHit::Etc(slot))
+}
+
+/// By the painted cells. The grid of the game is a little larger, which would be off by half an icon in the rows it never had.
+fn hit_cell(view: &AbnormalView, x: i32, y: i32) -> Option<AbnormalHit> {
+    let (column, row) = ((x - ICONS_X).div_euclid(CELL), y.div_euclid(ROW_STEP));
+    if !(0..ICONS_PER_ROW as i32).contains(&column) || row < 0 {
+        return None;
+    }
+    if row < view.extra_row() {
+        let index = row as usize * ICONS_PER_ROW + column as usize;
+        return (index < view.buffs.len().min(MAX_BUFFS)).then_some(AbnormalHit::Buff(index));
+    }
+    if row > view.extra_row() {
+        return None;
+    }
+    if view.short_buff.is_some() && column == 0 {
+        return Some(AbnormalHit::ShortBuff);
+    }
+    let slot = column as usize - usize::from(view.short_buff.is_some());
     (slot < view.etc.len()).then_some(AbnormalHit::Etc(slot))
 }
 
@@ -450,14 +479,34 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_view_paints_nothing_and_more_than_thirty_buffs_are_cut() {
+    fn an_empty_view_paints_nothing_and_every_effect_the_server_allows_has_a_place() {
         assert!(painted(&AbnormalView::default()).is_empty());
-        let view = AbnormalView { buffs: (0..35).map(|_| buff("a", None, false)).collect(), ..Default::default() };
-        assert_eq!(with_texture(&painted(&view), ABNORMAL_BACK).len(), 30);
-        assert_eq!(view.rows(), 3);
-        assert_eq!(view.height(), 101);
-        assert_eq!(buff_cell(30), None);
+        let buffs = |n: usize| -> Vec<BuffIcon> { (0..n).map(|_| buff("a", None, false)).collect() };
+        // 40 buffs, four more with Divine Inspiration, 28 songs and dances, and some debuffs.
+        let view = AbnormalView { buffs: buffs(80), short_buff: Some(buff("s", None, false)), ..Default::default() };
+        assert_eq!(with_texture(&painted(&view), ABNORMAL_BACK).len(), 81);
+        assert_eq!((view.rows(), view.height()), (9, 226));
+        for index in 0..80 {
+            let cell = buff_cell(index).unwrap();
+            assert_eq!(hit(&view, cell.x + 13, cell.y + 13), Some(AbnormalHit::Buff(index)));
+        }
+        let short = short_buff_cell(&view);
+        assert_eq!(hit(&view, short.x + 13, short.y + 13), Some(AbnormalHit::ShortBuff));
+        let view = AbnormalView { buffs: buffs(MAX_BUFFS + 5), ..Default::default() };
+        assert_eq!(with_texture(&painted(&view), ABNORMAL_BACK).len(), MAX_BUFFS);
+        assert_eq!((view.rows(), buff_cell(MAX_BUFFS)), (MAX_ROWS as i32, None));
         assert_eq!(buff_cell(29), Some(Rect::new(12 + 9 * 26, 50, 26, 26)));
+    }
+
+    #[test]
+    fn a_small_screen_drops_the_last_buffs_and_never_a_debuff() {
+        let mut buffs: Vec<BuffIcon> = (0..40).map(|i| BuffIcon { skill_id: i, ..buff("a", None, false) }).collect();
+        buffs[39].debuff = true;
+        buffs[35].debuff = true;
+        let view = AbnormalView { buffs, ..Default::default() };
+        let ids: Vec<i32> = view.at_most(30).buffs.iter().map(|b| b.skill_id).collect();
+        assert_eq!(ids, (0..28).chain([35, 39]).collect::<Vec<_>>());
+        assert_eq!(*view.at_most(40), view);
     }
 
     #[test]

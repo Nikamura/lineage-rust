@@ -460,7 +460,7 @@ impl Layout {
                     r.x = far_corner - r.w;
                     r.y = y;
                 }
-                Id::PET_STATUS | Id::SUMMONED_STATUS | Id::PARTY_STATUS | killer_ui::duel::WINDOW_ID => {}
+                Id::PET_STATUS | Id::SUMMONED_STATUS | Id::PARTY_STATUS | killer_ui::duel::WINDOW_ID | killer_ui::target_effects::WINDOW_ID => {}
                 Id::SHORTCUT => window.visible = false,
                 Id::TUTORIAL_VIEWER if self.portrait() && window.visible && drag != Some(id) => {
                     r.x = x + (panel_right - x - r.w).max(0) / 2;
@@ -476,6 +476,23 @@ impl Layout {
                 }
                 _ => {}
             }
+        }
+        self.place_target_effects(ui, units);
+    }
+
+    /// Under the target card. Whoever can be tapped there, and the own effects, come first.
+    fn place_target_effects(self, ui: &mut GameUi, units: f32) {
+        let id = killer_ui::target_effects::WINDOW_ID;
+        let Some((w, h)) = ui.desktop.window(id).filter(|w| w.visible).map(|w| (w.rect.w, w.rect.h)) else { return };
+        let card = self.target_card(ui);
+        let rect = killer_ui::window::Rect::new((card.center().x * units) as i32 - w / 2, (card.bottom() * units) as i32 + 2, w, h);
+        let free = [Id::PET_STATUS, Id::SUMMONED_STATUS, Id::PARTY_STATUS, killer_ui::duel::WINDOW_ID, Id::STATUS, Id::ABNORMAL_STATUS, Id::RADAR]
+            .into_iter()
+            .filter_map(|other| ui.desktop.window(other).filter(|w| w.visible).map(|w| w.rect))
+            .all(|other| rect.x + rect.w <= other.x || other.x + other.w <= rect.x || rect.y + rect.h <= other.y || other.y + other.h <= rect.y);
+        if let Some(window) = ui.desktop.window_mut(id) {
+            window.rect = rect;
+            window.visible = free;
         }
     }
 }
@@ -493,6 +510,7 @@ fn panel(id: Id) -> bool {
             | Id::SYSTEM_MSG
             | Id::MENU
             | killer_ui::duel::WINDOW_ID
+            | killer_ui::target_effects::WINDOW_ID
     )
 }
 
@@ -1606,6 +1624,36 @@ mod tests {
         }
         assert!(ui.board.scroll > 0);
         assert!(ui.take_commands().is_empty());
+    }
+
+    #[test]
+    fn the_debuffs_of_the_target_lie_under_its_card_and_over_nobody_who_can_be_tapped() {
+        use killer_ui::target_effects::WINDOW_ID;
+        for layout in [Layout::browser((844, 390), 1., [0.; 4]), Layout::browser((390, 844), 1., [0.; 4]), Layout::browser((360, 640), 1., [0.; 4])] {
+            let mut ui = fixture_ui((1024, 768));
+            let mut arranged = |opponents: i32| {
+                ui.keys.duel.view.opponents = (1..=opponents).map(|object_id| killer_ui::party::PartyMemberView {
+                    object_id, name: String::new(), class_id: 88, cp: (1, 1), hp: (1, 1), mp: (1, 1), leader: false, buffs: Vec::new(),
+                }).collect();
+                for (id, w, h) in [(killer_ui::duel::WINDOW_ID, 176, opponents * 46), (WINDOW_ID, 156, 26)] {
+                    let window = ui.desktop.window_mut(id).unwrap();
+                    window.visible = h > 0;
+                    (window.rect.w, window.rect.h) = (w, h);
+                }
+                let scale = layout.scale(Some(&ui), None);
+                layout.arrange(&mut ui, scale, false);
+                let units = layout.density / scale;
+                let window = |id| ui.desktop.window(id).filter(|w| w.visible).map(|w| Rect::from_min_size(pos2(w.rect.x as f32, w.rect.y as f32) / units, vec2(w.rect.w as f32, w.rect.h as f32) / units));
+                (window(WINDOW_ID), window(killer_ui::duel::WINDOW_ID), layout.target_card(&ui))
+            };
+            let (row, _, card) = arranged(0);
+            let row = row.unwrap();
+            assert!(row.top() >= card.bottom() && (row.center().x - card.center().x).abs() < 2. && layout.safe.contains_rect(row), "{row:?} {card:?}");
+            for opponents in 1..=9 {
+                let (row, duel, _) = arranged(opponents);
+                assert!(row.is_none_or(|row| !row.shrink(0.5).intersects(duel.unwrap())), "{opponents} {row:?} {duel:?}");
+            }
+        }
     }
 
     #[test]

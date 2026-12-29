@@ -841,6 +841,23 @@ pub fn abnormal_view(world: &World, tables: Option<&DatTables>, now: Instant) ->
     AbnormalView { buffs, short_buff, etc, etc_skills }
 }
 
+/// The debuffs of the target. One whose time is over goes at once, not only when the server says so.
+pub fn target_effects(world: &World, tables: Option<&DatTables>, now: Instant) -> Vec<BuffIcon> {
+    let Some((effects, at)) = world.target_debuffs() else { return Vec::new() };
+    effects
+        .iter()
+        .map(|effect| BuffIcon {
+            skill_id: effect.skill_id,
+            level: i32::from(effect.level),
+            icon: skill_icon(tables, effect.skill_id, i32::from(effect.level)),
+            remaining: remaining_seconds(effect.duration, Some(at), now),
+            debuff: true,
+            fade_ticks: 0,
+        })
+        .filter(|effect| effect.remaining != Some(0))
+        .collect()
+}
+
 pub struct GameUi {
     pub touch_layout: bool,
     pub chat_second: Option<killer_platform::time::Instant>,
@@ -1855,11 +1872,12 @@ impl GameUi {
             window.rect.h = height;
             window.grip = party::grip(height);
         }
-        let abnormal_interlude = self.interlude.as_ref().filter(|interlude| interlude.enabled).map(|interlude| interlude.abnormal_size(&views.abnormal));
+        let abnormal = self.shown_effects(&views.abnormal);
+        let abnormal_interlude = self.interlude.as_ref().filter(|interlude| interlude.enabled).map(|interlude| interlude.abnormal_size(&abnormal));
         if let Some(window) = self.desktop.window_mut(WindowId::ABNORMAL_STATUS) {
             let modern=self.shortcut.modern.is_some();
-            let (w, h) = if modern {crate::ui_modern_buffs::size(&views.abnormal)}else{views.abnormal.size()};
-            window.visible = !views.abnormal.is_empty();
+            let (w, h) = if modern {crate::ui_modern_buffs::size(&abnormal)}else{abnormal.size()};
+            window.visible = !abnormal.is_empty();
             match abnormal_interlude {
                 Some((w, h)) => {
                     window.rect.w = w;
@@ -1869,7 +1887,7 @@ impl GameUi {
                 None => {
                     window.rect.w = w;
                     window.rect.h = h;
-                    window.grip = if modern {Rect::new(0,0,12,h)}else{views.abnormal.grip()};
+                    window.grip = if modern {Rect::new(0,0,12,h)}else{abnormal.grip()};
                 }
             }
         }
@@ -2174,7 +2192,7 @@ impl GameUi {
         drop(button_map);
         if let Some(interlude) = self.interlude.as_ref().filter(|interlude| interlude.scripts_on_screen()) {
             let quads = list.quads.len();
-            interlude.paint_generic(&mut list, self.cursor, world, &views.party, &self.keys.inventory, &self.shortcut, &views.abnormal, killer_ui::xdat_view::MinimapState { town: None, player: world.me.as_ref().map(|me| (me.position.x as i32, me.position.y as i32)), yaw: views.radar.camera_yaw, targets: world.windows.radar.map_points.iter().map(|p| (p[0], p[1])).collect(), party: Vec::new() }, &self.chat.lists, &self.system_msg.list, &self.chat.input.text, self.html_tables.as_deref().map(|tables| &tables.sysstring), &self.small, self.alpha);
+            interlude.paint_generic(&mut list, self.cursor, world, &views.party, &self.keys.inventory, &self.shortcut, &self.shown_effects(&views.abnormal), killer_ui::xdat_view::MinimapState { town: None, player: world.me.as_ref().map(|me| (me.position.x as i32, me.position.y as i32)), yaw: views.radar.camera_yaw, targets: world.windows.radar.map_points.iter().map(|p| (p[0], p[1])).collect(), party: Vec::new() }, &self.chat.lists, &self.system_msg.list, &self.chat.input.text, self.html_tables.as_deref().map(|tables| &tables.sysstring), &self.small, self.alpha);
             list.solid_backs_from(quads);
         }
         if self.shortcut.modern.is_none() && let Some(window) = self.desktop.window(WindowId::CHAT).filter(|w| w.visible) {
@@ -2233,7 +2251,7 @@ impl GameUi {
                 return;
             }
             if let Some(interlude) = self.interlude.as_ref().filter(|interlude| interlude.enabled)
-                && interlude.paint(window.id, list, x, y, (self.cursor.0 - x, self.cursor.1 - y), self.desktop.size, world, target, &views.party, &self.keys.inventory, &self.shortcut, &views.abnormal, killer_ui::xdat_view::MinimapState { town: None, player: world.me.as_ref().map(|me| (me.position.x as i32, me.position.y as i32)), yaw: views.radar.camera_yaw, targets: world.windows.radar.map_points.iter().map(|p| (p[0], p[1])).collect(), party: Vec::new() }, self.zone_tracker.current_id, &self.chat.lists, &self.system_msg.list, self.chat.scroll, &self.chat.input.text, self.html_tables.as_deref().map(|tables| &tables.sysstring), &self.small, self.alpha)
+                && interlude.paint(window.id, list, x, y, (self.cursor.0 - x, self.cursor.1 - y), self.desktop.size, world, target, &views.party, &self.keys.inventory, &self.shortcut, &self.shown_effects(&views.abnormal), killer_ui::xdat_view::MinimapState { town: None, player: world.me.as_ref().map(|me| (me.position.x as i32, me.position.y as i32)), yaw: views.radar.camera_yaw, targets: world.windows.radar.map_points.iter().map(|p| (p[0], p[1])).collect(), party: Vec::new() }, self.zone_tracker.current_id, &self.chat.lists, &self.system_msg.list, self.chat.scroll, &self.chat.input.text, self.html_tables.as_deref().map(|tables| &tables.sysstring), &self.small, self.alpha)
             {
                 return;
             }
@@ -2282,7 +2300,7 @@ impl GameUi {
                     let hovered = window.rect.contains(self.cursor.0, self.cursor.1);
                     self.tutorial.quest_button.paint_quest(list, x, y, self.tutorial.quest_pressed && hovered, hovered, self.alpha);
                 }
-                WindowId::ABNORMAL_STATUS => paint_abnormal(list, x, y, &views.abnormal, &self.small, self.alpha),
+                WindowId::ABNORMAL_STATUS => paint_abnormal(list, x, y, &self.shown_effects(&views.abnormal), &self.small, self.alpha),
                 WindowId::MENU if self.viewer => {
                     let open = self.desktop.window(WindowId::INVENTORY).is_some_and(|window| window.visible);
                     menu::paint_bag(list, x, y, open, &self.small, self.alpha);
@@ -2400,8 +2418,30 @@ impl GameUi {
         }
     }
 
+    /// A phone has room for three rows of effects.
+    fn shown_effects<'a>(&self, abnormal: &'a AbnormalView) -> std::borrow::Cow<'a, AbnormalView> {
+        abnormal.at_most(if self.touch_layout { 3 * killer_ui::abnormal::ICONS_PER_ROW } else { killer_ui::abnormal::MAX_BUFFS })
+    }
+
+    /// On a phone `mobile.rs` has the last word on the place.
+    fn sync_target_effects(&mut self, world: &World, tables: Option<&DatTables>, now: Instant) {
+        use killer_ui::target_effects::{WINDOW_ID, position, size};
+        self.keys.target_effects = target_effects(world, tables, now);
+        let (w, h) = size(self.keys.target_effects.len());
+        let target = self.desktop.window(WindowId::TARGET).map(|window| window.rect);
+        let viewport = self.desktop.size;
+        if let Some(window) = self.desktop.window_mut(WINDOW_ID) {
+            window.visible = h > 0 && !self.viewer;
+            (window.rect.w, window.rect.h) = (w, h);
+            if let Some(target) = target {
+                (window.rect.x, window.rect.y) = position(target, (w, h), viewport);
+            }
+        }
+    }
+
     pub fn sync_windows(&mut self, world: &World, tables: Option<&DatTables>, now: killer_platform::time::Instant) {
         self.keys.duel.sync(world, &mut self.desktop);
+        self.sync_target_effects(world, tables, now);
         self.keys.target_skills = match world.targeted().map(|entity| &entity.kind) {
             Some(EntityKind::Npc { npc_id, .. }) if self.target_expanded => npc_skills(tables, *npc_id).into_iter().map(|(id, _)| id).collect(),
             _ => Vec::new(),
@@ -6190,6 +6230,39 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_debuffs_of_the_target_hang_under_its_window_and_run_out() {
+        use killer_ui::target_effects::WINDOW_ID;
+        use l2_net::game::interlude_target::TargetEffects;
+        let mut world = crate::characters::demo_world(glam::Vec3::ZERO, 0, 0);
+        let mut ui = fixture_ui((1280, 800));
+        let now = Instant::now();
+        let told = |object_id, seconds: &[i32]| killer_world::WorldEvent::TargetEffects(TargetEffects {
+            object_id,
+            effects: seconds.iter().map(|duration| l2_net::game::Buff { skill_id: 1263, level: 1, duration: *duration }).collect(),
+        });
+        let target = |object_id| killer_world::WorldEvent::MyTargetSelected(l2_net::game::MyTargetSelected { object_id, color: 0 });
+        let shown = |ui: &GameUi| ui.desktop.window(WINDOW_ID).filter(|window| window.visible).map(|window| window.rect);
+        world.apply_world(&target(7));
+        world.apply_world(&told(7, &[15, 200, -1]));
+        ui.sync_windows(&world, None, now);
+        let under = ui.desktop.window(WindowId::TARGET).unwrap().rect;
+        assert_eq!(shown(&ui), Some(Rect::new(under.x + 12, under.y + under.h + 2, 3 * 26, 26)));
+        ui.desktop.window_mut(WindowId::TARGET).unwrap().rect.y = 300;
+        ui.sync_windows(&world, None, now + Duration::from_secs(20));
+        assert_eq!(shown(&ui).map(|rect| (rect.y, rect.w)), Some((300 + under.h + 2, 2 * 26)), "the first one has run out");
+        world.apply_world(&told(7, &[]));
+        ui.sync_windows(&world, None, now);
+        assert_eq!(shown(&ui), None);
+        world.apply_world(&told(7, &[15]));
+        world.apply_world(&target(8));
+        ui.sync_windows(&world, None, now);
+        assert_eq!(shown(&ui), None, "somebody else");
+        world.apply_world(&target(7));
+        ui.sync_windows(&world, None, now);
+        assert_eq!(shown(&ui), None, "what was told before says nothing now");
+    }
+
+    #[test]
     fn npc_and_menus_capture_creation_independently_of_saved_positions() {
         for saved in [false, true] {
             let ini = if saved { "[7]\nposX=900\nposY=200\n[25]\nposX=700\nposY=300\n" } else { "" };
@@ -6353,16 +6426,16 @@ pub(crate) mod tests {
         use killer_ui::window_owner::{WindowOwner, WindowParent};
         assert_eq!(ui.desktop.window(WindowId::SYSTEM_MSG).unwrap().owner, Some(WindowOwner { parent: WindowParent::Window(WindowId::CHAT), slot: 0x1a0 }));
         assert_eq!(ui.desktop.window(WindowId::OPTION).unwrap().owner, Some(WindowOwner { parent: WindowParent::SecondaryRoot, slot: 0xf4 }));
-        assert_eq!(ui.desktop.windows.iter().filter(|w| w.owner.is_some_and(|owner| owner.parent == WindowParent::PrimaryRoot)).count(), 94);
+        assert_eq!(ui.desktop.windows.iter().filter(|w| w.owner.is_some_and(|owner| owner.parent == WindowParent::PrimaryRoot)).count(), 95);
         let virtual_root = killer_ui::window_owner::VIRTUAL_ROOT_CHILDREN;
         assert!(ui.desktop.windows.iter().all(|w| w.owner.is_some() || virtual_root.contains(&w.id)));
         assert!(ui.desktop.windows.iter().all(|w| w.registration.is_some() || virtual_root.contains(&w.id)));
         let instances: std::collections::HashSet<_> = ui.desktop.windows.iter().map(Window::instance).collect();
-        assert_eq!(instances.len(), 111);
+        assert_eq!(instances.len(), 112);
         for window in &ui.desktop.windows {
             assert_eq!(ui.desktop.instance(&window.instance()).unwrap().id, window.id);
         }
-        assert_eq!(ui.window_registry.manager.count, 101);
+        assert_eq!(ui.window_registry.manager.count, 102);
         assert_eq!(ui.window_registry.manager.roots.len(), 5);
         for window in ui.desktop.windows.iter().filter(|window| !virtual_root.contains(&window.id)) {
             let instance = window.instance();
@@ -6387,7 +6460,7 @@ pub(crate) mod tests {
             calls.push(ui.desktop.instance(instance).unwrap().registration.unwrap().call_address);
             node = primary.children.next(current);
         }
-        assert_eq!(calls.len(), 94);
+        assert_eq!(calls.len(), 95);
         assert!(calls.windows(2).all(|pair| pair[0] < pair[1]));
     }
 

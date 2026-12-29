@@ -564,6 +564,8 @@ pub struct KeyWindows {
     pending_gm_event: Vec<killer_ui::gm_event::GmEventAction>,
     pub olympiad: crate::ui_olympiad::OlympiadWindows,
     pub duel: crate::ui_duel::DuelWindow,
+    /// The debuffs of the target.
+    pub target_effects: Vec<killer_ui::abnormal::BuffIcon>,
     pub refine: crate::ui_refine::RefineWindow,
     calc_tick: Option<killer_platform::time::Instant>,
     broadcast_tick: Option<killer_platform::time::Instant>,
@@ -711,6 +713,7 @@ impl KeyWindows {
             pending_gm_event: Vec::new(),
             olympiad: crate::ui_olympiad::OlympiadWindows::new(lookup),
             duel: Default::default(),
+            target_effects: Vec::new(),
             refine: crate::ui_refine::RefineWindow::new(lookup),
             calc_tick: None,
             broadcast_tick: None,
@@ -1189,6 +1192,11 @@ impl KeyWindows {
             add(olympiad::TARGET_ID, olympiad::target_default_position(viewport), olympiad::TARGET_SIZE, olympiad::target_grip(), olympiad::TARGET_INITIAL_POSITION);
             use killer_ui::duel;
             add(duel::WINDOW_ID, duel::default_position(viewport), (duel::WIDTH, duel::height(1)), duel::grip(duel::height(1)), duel::INITIAL_POSITION);
+            // It has no place of its own: it goes where the target window is.
+            let mut effects = Window::new(killer_ui::target_effects::WINDOW_ID, Rect::default(), Rect::default())
+                .with_initial_position(killer_ui::initial_position::DISABLED_INITIAL_POSITION);
+            effects.visible = false;
+            desktop.windows.push(effects);
         }
         let (x, y) = windows_info.position(WindowId::GM_EVENT).unwrap_or_else(|| killer_ui::gm_event::default_position(viewport));
         let mut gm_event = Window::new(WindowId::GM_EVENT, Rect::new(x, y, killer_ui::gm_event::SIZE.0, killer_ui::gm_event::SIZE.1), killer_ui::gm_event::grip())
@@ -3737,6 +3745,7 @@ impl KeyWindows {
             WindowId::OLYMPIAD_ABNORMAL_1 => abnormal::paint_abnormal(list, x, y, &self.olympiad.abnormal[0], font, alpha),
             WindowId::OLYMPIAD_ABNORMAL_2 => abnormal::paint_abnormal(list, x, y, &self.olympiad.abnormal[1], font, alpha),
             killer_ui::duel::WINDOW_ID => self.duel.view.paint(list, x, y, font, alpha),
+            killer_ui::target_effects::WINDOW_ID => killer_ui::target_effects::paint(list, x, y, &self.target_effects, font, alpha),
             WindowId::OLYMPIAD_TARGET => self.olympiad.target.paint(list, (x, y), font, alpha),
             WindowId::GM => self.gm.paint(list, (x, y), font, alpha),
             WindowId::GM_EVENT => self.gm_event.paint(list, (x, y), font, alpha, &|id| self.sysstrings.get(&id).cloned()),
@@ -5060,12 +5069,16 @@ impl KeyWindows {
     /// vem direto da tabela `skillname-e.dat` (`self.skillname`, id+level), igual ao que
     /// `sync_skills` já faz para popular `SkillView::name`.
     fn abnormal_tooltip(&self, icon: &killer_ui::abnormal::BuffIcon) -> Option<Tooltip> {
+        self.effect_tooltip(icon, icon.shows_time_left())
+    }
+
+    fn effect_tooltip(&self, icon: &killer_ui::abnormal::BuffIcon, shows_time_left: bool) -> Option<Tooltip> {
         let key = (u32::try_from(icon.skill_id).ok()?, u32::try_from(icon.level).ok()?);
         let name = self.skillname.get(&key)?;
         let text = |id: u32| self.sysstrings.get(&id).cloned().unwrap_or_else(|| format!("sysstring {id}"));
         let level = self.skill_tips.get(&key).map_or(icon.level, |tip| i32::try_from(tip.display_level(key.1)).unwrap_or(icon.level));
         let lines = match icon.remaining {
-            Some(seconds) if icon.shows_time_left() => vec![TooltipLine {
+            Some(seconds) if shows_time_left => vec![TooltipLine {
                 label: text(abnormal::TIME_LEFT_SYSSTRING),
                 value: abnormal::short_time_text(seconds, &text(abnormal::HOUR_SYSSTRING), &text(abnormal::MINUTE_SYSSTRING)),
                 color: VALUE_COLOR,
@@ -5324,6 +5337,8 @@ impl KeyWindows {
                     ..Default::default()
                 })
             }),
+            Some((killer_ui::target_effects::WINDOW_ID, x, y)) => killer_ui::target_effects::hit(self.target_effects.len(), x, y)
+                .and_then(|index| self.effect_tooltip(&self.target_effects[index], true)),
             Some((WindowId::ABNORMAL_STATUS, x, y)) => match if bar.modern.is_some() {crate::ui_modern_buffs::hit(&self.abnormal,x,y)}else{abnormal::hit(&self.abnormal, x, y)} {
                 Some(AbnormalHit::Buff(index)) => self.abnormal.buffs.get(index).and_then(|b| self.abnormal_tooltip(b)),
                 Some(AbnormalHit::ShortBuff) => self.abnormal.short_buff.as_ref().and_then(|b| self.abnormal_tooltip(b)),

@@ -7,6 +7,7 @@ pub mod interlude_duel;
 pub mod interlude_party;
 pub mod interlude_refine;
 pub mod interlude_screen;
+pub mod interlude_target;
 pub mod names;
 pub mod packets;
 

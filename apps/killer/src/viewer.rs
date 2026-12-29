@@ -5,7 +5,7 @@
 
 use crate::characters::{Label, label_rects};
 use crate::ui2d::{DEFAULT_CHAT_HEIGHT, GameUi};
-use killer_ui::abnormal::{CELL, ICONS_PER_ROW, ICONS_X, MAX_ROWS, ROW_STEP};
+use killer_ui::abnormal::{CELL, ICONS_PER_ROW, ICONS_X, ROW_STEP};
 use killer_ui::chat::{CHAT_WIDTH, MAX_HEIGHT, MIN_HEIGHT};
 use killer_ui::duel::Columns;
 use killer_ui::inventory::{GRID_RECT, GRID_ROWS, INVENTORY_SIZE, InventoryHit};
@@ -30,7 +30,8 @@ const ROOMY: (f32, f32) = (900., 506.);
 const SMALLEST: f32 = 0.7;
 /// A picture narrower than this has an arrangement of its own.
 const LARGE: i32 = 1000;
-const EFFECTS: (i32, i32) = (ICONS_X + ICONS_PER_ROW as i32 * CELL, (MAX_ROWS as i32 + 1) * ROW_STEP + 1);
+/// Three rows of effects and one of what the weight and the like do. More than that is rare, and moves the rest.
+const EFFECTS: (i32, i32) = (ICONS_X + ICONS_PER_ROW as i32 * CELL, 4 * ROW_STEP + 1);
 /// The compass is drawn this wide (`killer_render::radar::viewport`), more than the window it has in the game.
 const RADAR_SIZE: (i32, i32) = (128, 102);
 const PARTY_BUFFS: i32 = BUFFS_PER_ROW as i32 * BUFF_ICON;
