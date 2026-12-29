@@ -2520,6 +2520,8 @@ impl GameUi {
             self.keys.party_looting = runtime.console_looting;
         }
         self.keys.sync(world, tables, &mut self.shortcut, now);
+        // The tooltip and the modern look read this one, and must count the same icons as are drawn.
+        self.keys.abnormal = self.shown_effects(&self.keys.abnormal).into_owned();
         self.keys.sync_refine(tables, &self.desktop, now);
         if let (Some(tables), Some(me)) = (tables, world.me.as_ref()) {
             self.update_zone(tables, (me.position.x, me.position.y, me.position.z), now);
@@ -7532,6 +7534,21 @@ pub(crate) mod tests {
         assert_eq!(bare.desktop.window(WindowId::ABNORMAL_STATUS).unwrap().rect, Rect::new(172, 0, 252, 50));
         let list = ui.frame(&world(), &[], &[], None, &WorldViews::default());
         assert!(with_texture(&list.quads, ABNORMAL_BACK).is_empty());
+    }
+
+    #[test]
+    fn on_a_phone_the_tooltip_counts_the_effects_that_are_drawn() {
+        let now = Instant::now();
+        let mut world = world();
+        world.buffs = (0..40).map(|id| Buff { skill_id: 100 + id, level: 1, duration: 60 }).collect();
+        world.buffs_at = Some(now);
+        for (touch, count) in [(true, 30), (false, 40)] {
+            let mut ui = game_ui((1558, 933));
+            ui.touch_layout = touch;
+            ui.sync_windows(&world, None, now);
+            assert_eq!(ui.keys.abnormal.buffs.len(), count);
+            assert_eq!(ui.keys.abnormal, *ui.shown_effects(&world_views(&world, None, now).abnormal));
+        }
     }
 
     #[test]
