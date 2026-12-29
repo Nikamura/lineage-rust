@@ -465,6 +465,8 @@ const ENTRY_DEPTH: f32 = 1.0;
 
 /// Where the way between two places first gets into water. What counts is the volume that has priority there, so nobody gets
 /// wet in a dry cave under the sea.
+/// Only water is looked for, so a dry volume of higher priority across the surface would hide the water below it. The
+/// Interlude maps have no dry volumes (Nikamura/l2c6-cn#382).
 pub fn water_entry(client: &mut Client, resources: &mut Resources, views: &[View], from: Vec3, to: Vec3) -> Result<Option<Vec3>,String> {
     let mut hits = Vec::new();
     each_water_hit(client,resources,views,from,to,|at| { hits.push(at.distance(from)); true })?;

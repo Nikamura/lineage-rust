@@ -1941,7 +1941,8 @@ mod tests {
 
     #[test]
     fn a_fall_of_200_ms_ends_at_the_surface_and_not_on_the_bed() {
-        for (mine, wall_x) in [(true, None), (false, None), (false, Some(11.0))] {
+        // The wall is so close that the first move goes nowhere and the slide down it does it all.
+        for (mine, wall_x) in [(true, None), (false, None), (false, Some(10.5))] {
             let fall = |water_entry_blocked| {
                 let mut walker = Walker::new(Vec3::new(0.0, 0.0, 210.0), 10.0, 20.0);
                 walker.my_controller = mine;
