@@ -43,6 +43,16 @@ impl Sweep for WorldSweep<'_> {
         }
     }
 
+    fn water_entry(&mut self, from: Vec3, to: Vec3) -> Option<Vec3> {
+        match killer_assets::collision::world::water_entry(self.client, self.resources, self.views, from, to) {
+            Ok(entry) => entry,
+            Err(error) => {
+                self.error.get_or_insert(error);
+                None
+            }
+        }
+    }
+
     fn sweep(&mut self, start: Vec3, end: Vec3, extent: Vec3, flags: u32) -> Option<SweepHit> {
         self.line_check(start, end, extent, flags).map(|(hit, _)| hit)
     }
@@ -683,7 +693,10 @@ pub fn walk_entities(client: &mut Client, resources: &mut Resources, state: &mut
                     walker.velocity = velocity;
                 }
                 Outcome::Swimming { remaining: left } => {
-                    enter_swimming(&mut sweep, &mut walker, from, old_velocity, dt, left, 0);
+                    // Whoever fell in from above is at the surface already. This would lift them to where the frame began.
+                    if body.l2_water {
+                        enter_swimming(&mut sweep, &mut walker, from, old_velocity, dt, left, 0);
+                    }
                     state.swimming.insert(object_id);
                     entity.swimming = true;
                     entity.on_water_floor = false;
@@ -959,6 +972,27 @@ mod tests {
         }
         assert!(heights.windows(2).all(|pair| pair[0] - pair[1] < 60.0), "jumped: {heights:?}");
         assert!(state.is_swimming(1) && heights[300] > bed + 50.0, "ends at {}", heights[300]);
+        // Also when a frame is long enough to get from the air to the bed: my own character and somebody else, from several
+        // heights, so that they meet the water at different moments of the frame.
+        for (own, above) in [true, false].into_iter().flat_map(|own| (300..700).step_by(20).map(move |above| (own, above as f32))) {
+            let server = spot.with_z(surface + above);
+            let mut bot = crate::characters::demo_entity(1, killer_world::EntityKind::Npc { npc_id: 1, rhand: 0, chest: 0, lhand: 0, attackable: false }, server, 0, BODY.z);
+            bot.collision_radius = BODY.x;
+            let mut world = killer_world::World::default();
+            if own { world.me = Some(bot); } else { world.entities.insert(1, bot); }
+            let mut state = WalkState::default();
+            let mut swam = false;
+            for frame in 0..30 {
+                let before = state.snapshot(&world);
+                world.tick(0.2);
+                let (_, error) = walk_entities(&mut client, &mut resources, &mut state, &mut world, Frame { before: &before, views: &views, spawned: &[], dt: 0.2, options: &options });
+                assert_eq!(error, None);
+                let z = world.me.as_ref().or(world.entities.get(&1)).unwrap().position.z;
+                swam |= state.is_swimming(1);
+                assert!(if swam { (z - surface).abs() < 5.0 } else { z > surface - 1.0 }, "own {own}, from {above} above: at {} of the surface in frame {frame}", z - surface);
+            }
+            assert!(state.is_swimming(1), "own {own}, from {above} above");
+        }
     }
 
     /// The hill in the Forest of the Dead (Nikamura/l2c6-cn#199) is too steep to walk on, but the server lets people fight

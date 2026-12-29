@@ -456,12 +456,28 @@ pub fn water_surface(client: &mut Client, resources: &mut Resources, views: &[Vi
     if bottom >= from.z { return Ok(None); }
     if physics_volume_at(client,resources,views,from)?.l2_water { return Ok(Some(from.z)); }
     let mut highest = None::<f32>;
-    each_water_hit(client,resources,views,from,from.with_z(bottom),|z| { highest = Some(highest.map_or(z,|best| best.max(z))); true })?;
+    each_water_hit(client,resources,views,from,from.with_z(bottom),|at| { highest = Some(highest.map_or(at.z,|best| best.max(at.z))); true })?;
     Ok(highest)
 }
 
-/// Gives the height where the line meets each volume of water, until `next` has enough.
-fn each_water_hit(client: &mut Client, resources: &mut Resources, views: &[View], from: Vec3, to: Vec3, mut next: impl FnMut(f32) -> bool) -> Result<(),String> {
+/// How far under the surface whoever gets into water is put, so that the next frame finds them in it.
+const ENTRY_DEPTH: f32 = 1.0;
+
+/// Where the way between two places first gets into water. What counts is the volume that has priority there, so nobody gets
+/// wet in a dry cave under the sea.
+pub fn water_entry(client: &mut Client, resources: &mut Resources, views: &[View], from: Vec3, to: Vec3) -> Result<Option<Vec3>,String> {
+    let mut hits = Vec::new();
+    each_water_hit(client,resources,views,from,to,|at| { hits.push(at.distance(from)); true })?;
+    hits.sort_by(f32::total_cmp);
+    for distance in hits {
+        let at = from+(to-from).clamp_length_max(distance+ENTRY_DEPTH);
+        if physics_volume_at(client,resources,views,at)?.l2_water { return Ok(Some(at)); }
+    }
+    Ok(None)
+}
+
+/// Gives the place where the line meets each volume of water, until `next` has enough.
+fn each_water_hit(client: &mut Client, resources: &mut Resources, views: &[View], from: Vec3, to: Vec3, mut next: impl FnMut(Vec3) -> bool) -> Result<(),String> {
     for view in views {
         let tile = resources.tile(client,&view.name,&view.level)?;
         for volume in tile.volumes.iter().filter(|volume| volume.props.l2_water) {
@@ -473,7 +489,7 @@ fn each_water_hit(client: &mut Client, resources: &mut Resources, views: &[View]
             let transform = super::transform::actor(placement,actor.scale,volume.pre_pivot);
             let unscaled = actor.draw_scale == 1.0 && actor.draw_scale_3d == [1.0;3];
             let model = Model { tree:&data.tree,data:&data.render,transform:Some(transform),unscaled };
-            if let Some(hit) = model.trace_line(from.to_array(),to.to_array(),0) && !next(hit.position[2]) { return Ok(()); }
+            if let Some(hit) = model.trace_line(from.to_array(),to.to_array(),0) && !next(Vec3::from(hit.position)) { return Ok(()); }
         }
     }
     Ok(())
