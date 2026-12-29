@@ -77,6 +77,11 @@ pub trait Sweep {
         false
     }
 
+    /// Where somebody on the way from one place to another gets into water, just under its surface.
+    fn water_entry(&mut self, _from: Vec3, _to: Vec3) -> Option<Vec3> {
+        None
+    }
+
     fn controller_call(&mut self, _call: ControllerCall) {}
 
     fn line_check(&mut self, start: Vec3, end: Vec3, extent: Vec3, flags: u32) -> Option<(SweepHit, Vec3)> {
@@ -652,12 +657,27 @@ pub fn phys_falling<S: Sweep>(sweep: &mut S, walker: &mut Walker, dt: f32, mut i
     if air_accel * air_accel < walker.acceleration.length_squared() {
         walker.acceleration = safe_normal(walker.acceleration) * air_accel;
     }
-    let outcome = fall_loop(sweep, walker, dt, &mut iterations, speed_limit, extent);
+    let outcome = fall_loop(sweep, walker, dt, &mut iterations, speed_limit);
     walker.acceleration = saved_acceleration;
     outcome
 }
 
-fn fall_loop<S: Sweep>(sweep: &mut S, walker: &mut Walker, dt: f32, iterations: &mut u32, speed_limit: f32, extent: Vec3) -> Outcome {
+/// Moves somebody who falls, and says whether that ends in water. A long frame could otherwise take them through all of it
+/// and onto the bed, because `volume` is only where they were at the start.
+fn fall_move<S: Sweep>(sweep: &mut S, walker: &mut Walker, delta: Vec3) -> (SweepHit, bool) {
+    let from = walker.location;
+    let extent = walker.extent;
+    let hit = move_actor(sweep, &mut walker.location, extent, delta);
+    if walker.water_entry_blocked || walker.volume.water {
+        return (hit, false);
+    }
+    let entry = sweep.water_entry(from, walker.location);
+    walker.location = entry.unwrap_or(walker.location);
+    (hit, entry.is_some())
+}
+
+/// `Outcome::Swimming` leaves whoever started outside the water at its surface.
+fn fall_loop<S: Sweep>(sweep: &mut S, walker: &mut Walker, dt: f32, iterations: &mut u32, speed_limit: f32) -> Outcome {
     let mut remaining = dt;
     loop {
         if remaining <= 0.0 || *iterations > 7 {
@@ -690,7 +710,10 @@ fn fall_loop<S: Sweep>(sweep: &mut S, walker: &mut Walker, dt: f32, iterations: 
         if delta.z > MAX_UP_STEP {
             delta.z = MAX_UP_STEP;
         }
-        let mut hit = move_actor(sweep, &mut walker.location, extent, delta);
+        let (mut hit, mut wet) = fall_move(sweep, walker, delta);
+        if wet {
+            return Outcome::Swimming { remaining };
+        }
         if walker.volume.water && !walker.water_entry_blocked {
             remaining += (1.0 - hit.time) * step;
             return Outcome::Swimming { remaining };
@@ -709,7 +732,10 @@ fn fall_loop<S: Sweep>(sweep: &mut S, walker: &mut Walker, dt: f32, iterations: 
             let mut adjusted = adjusted;
             if adjusted.dot(delta) >= 0.0 {
                 let first = normal;
-                hit = move_actor(sweep, &mut walker.location, extent, adjusted);
+                (hit, wet) = fall_move(sweep, walker, adjusted);
+                if wet {
+                    return Outcome::Swimming { remaining };
+                }
                 if hit.time < 1.0 {
                     if f64::from(WALKABLE_Z) <= f64::from(hit.normal.z) {
                         return Outcome::Landed { remaining, iterations: *iterations };
@@ -717,7 +743,10 @@ fn fall_loop<S: Sweep>(sweep: &mut S, walker: &mut Walker, dt: f32, iterations: 
                     let desired = safe_normal(delta);
                     two_wall_adjust(desired, &mut adjusted, hit.normal, first, hit.time);
                     let crease = first.z > 0.0 && hit.normal.z > 0.0 && adjusted.z == 0.0 && first.dot(hit.normal) < 0.0;
-                    hit = move_actor(sweep, &mut walker.location, extent, adjusted);
+                    (hit, wet) = fall_move(sweep, walker, adjusted);
+                    if wet {
+                        return Outcome::Swimming { remaining };
+                    }
                     if crease || f64::from(WALKABLE_Z) <= f64::from(hit.normal.z) {
                         return Outcome::Landed { remaining, iterations: *iterations };
                     }
@@ -1895,6 +1924,37 @@ mod tests {
         }
         assert_eq!(world.calls, vec![ControllerCall::NotifyJumpApex]);
         assert!(!walker.notify_apex && !walker.jump_over_wall);
+    }
+
+    /// A bed at 0 under water 200 deep.
+    struct Pool(Plane);
+
+    impl Sweep for Pool {
+        fn sweep(&mut self, start: Vec3, end: Vec3, extent: Vec3, flags: u32) -> Option<SweepHit> {
+            self.0.sweep(start, end, extent, flags)
+        }
+
+        fn water_entry(&mut self, from: Vec3, to: Vec3) -> Option<Vec3> {
+            (from.z > 200.0 && to.z < 200.0).then(|| from.lerp(to, (from.z - 200.0) / (from.z - to.z)))
+        }
+    }
+
+    #[test]
+    fn a_fall_of_200_ms_ends_at_the_surface_and_not_on_the_bed() {
+        // The wall is so close that the first move goes nowhere and the slide down it does it all.
+        for (mine, wall_x) in [(true, None), (false, None), (false, Some(10.5))] {
+            let fall = |water_entry_blocked| {
+                let mut walker = Walker::new(Vec3::new(0.0, 0.0, 210.0), 10.0, 20.0);
+                walker.my_controller = mine;
+                walker.velocity = Vec3::new(if wall_x.is_some() { 100.0 } else { 0.0 }, 0.0, -1250.0);
+                walker.water_entry_blocked = water_entry_blocked;
+                (phys_falling(&mut Pool(Plane { floor_until: None, floor: 0.0, wall_x, step: None }), &mut walker, 0.2, 0), walker.location.z)
+            };
+            let (outcome, z) = fall(false);
+            assert!(matches!(outcome, Outcome::Swimming { .. }) && (z - 200.0).abs() < 0.1, "{outcome:?} at {z}");
+            let (outcome, z) = fall(true);
+            assert!(matches!(outcome, Outcome::Landed { .. }) && z < 23.0, "{outcome:?} at {z}");
+        }
     }
 
     #[test]

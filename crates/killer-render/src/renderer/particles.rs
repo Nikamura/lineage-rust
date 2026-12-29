@@ -431,8 +431,7 @@ impl Renderer {
                     write_buffer(&self.device, &self.queue, &mut draw.indices, bytemuck::cast_slice(&indices), wgpu::BufferUsages::INDEX);
                     draw.index_count = indices.len() as u32;
                     draw.center = Vec3::from(actor.system.actor.location);
-                    draw.middle = middle(&vertices);
-                    draw.radius = vertices.iter().map(|v| Vec3::from(v.position).distance(draw.center)).fold(0.0, f32::max);
+                    (draw.radius, draw.middle) = reach(&vertices, draw.center);
                     let material = self.shared.get(draw.material);
                     for pass in &material.passes {
                         let mut gpu = MaterialGpu::new(&material.material, &material.material.passes[pass.pass], &material.context, state.elapsed);
@@ -448,10 +447,12 @@ impl Renderer {
     }
 }
 
-/// Halfway between the lowest and the highest.
-fn middle(vertices: &[Vertex]) -> Option<f32> {
-    let heights = vertices.iter().map(|vertex| vertex.position[2]);
-    Some((heights.clone().reduce(f32::min)? + heights.reduce(f32::max)?) / 2.0)
+/// How far the vertices get from `center`, and the height halfway between the lowest and the highest.
+fn reach(vertices: &[Vertex], center: Vec3) -> (f32, Option<f32>) {
+    let (squared, low, high) = vertices.iter().map(|vertex| Vec3::from(vertex.position)).fold((0.0_f32, f32::INFINITY, f32::NEG_INFINITY), |(squared, low, high), at| {
+        (squared.max(at.distance_squared(center)), low.min(at.z), high.max(at.z))
+    });
+    (squared.sqrt(), (low <= high).then_some((low + high) / 2.0))
 }
 
 fn copies(e: &ue2_level::SpriteEmitter) -> u32 { if e.mesh.as_ref().or(e.vertex_mesh.as_ref()).is_some_and(|m| m.own_blend) { e.max_particles } else { 1 } }
@@ -492,6 +493,13 @@ mod tests {
 
     fn disabled(renderer: &Renderer) -> Vec<bool> {
         renderer.particle_actors.iter().map(|actor| actor.system.actor.sprites[0].disabled).collect()
+    }
+
+    #[test]
+    fn the_reach_of_particles_is_their_farthest_vertex_and_their_middle_height() {
+        let at = |position| Vertex { position, ..bytemuck::Zeroable::zeroed() };
+        assert_eq!(reach(&[at([3.0, 4.0, 10.0]), at([0.0, 0.0, 30.0]), at([0.0, 0.0, 12.0])], Vec3::new(0.0, 0.0, 10.0)), (20.0, Some(20.0)));
+        assert_eq!(reach(&[], Vec3::ZERO), (0.0, None));
     }
 
     /// The bubbles of a spell cast under water, once they are above it.
