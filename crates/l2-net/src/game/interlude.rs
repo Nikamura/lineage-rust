@@ -32,10 +32,15 @@ pub fn protocol_version() -> Vec<u8> {
     w.into_bytes()
 }
 
-/// The server reads 104 bytes after the opcode and ignores their content.
+/// Servers read 104 bytes after the opcode and ignore their content, except ours: see [`interlude_target::OUR_CLIENT`].
+///
+/// [`interlude_target::OUR_CLIENT`]: super::interlude_target::OUR_CLIENT
 pub fn enter_world() -> Vec<u8> {
+    use super::interlude_target::{OUR_CLIENT, SHOWS_TARGET_EFFECTS};
     let mut body = vec![0u8; 105];
     body[0] = c4::OP_ENTER_WORLD;
+    body[1..=OUR_CLIENT.len()].copy_from_slice(OUR_CLIENT);
+    body[1 + OUR_CLIENT.len()] = SHOWS_TARGET_EFFECTS;
     body
 }
 

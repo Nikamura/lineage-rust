@@ -143,7 +143,7 @@ fn generated_routes_are_registered_and_reach_native_paint() {
         let mut routed = DrawList::default();
         ui.keys.paint(*id, &mut direct, window.rect.x, window.rect.y, &world, &ui.small, ui.alpha);
         ui.paint_window(&mut routed, window, &world, &[], None, &views);
-        let party = matches!(*id, WindowId::BROADCAST_PARTY_0 | WindowId::BROADCAST_PARTY_1 | WindowId::OLYMPIAD_ABNORMAL_1 | WindowId::OLYMPIAD_ABNORMAL_2);
+        let party = matches!(*id, WindowId::BROADCAST_PARTY_0 | WindowId::BROADCAST_PARTY_1 | WindowId::OLYMPIAD_ABNORMAL_1 | WindowId::OLYMPIAD_ABNORMAL_2 | killer_ui::target_effects::WINDOW_ID);
         assert!(party || !direct.quads.is_empty(), "no paint {id:?}");
         assert_eq!(direct, routed, "lost route {id:?}");
     }
@@ -456,6 +456,70 @@ fn new_windows_receive_events_and_minimized_match_restores_in_both_themes() {
         assert!(!ui.keys.minimized.party_match.visible);
         assert_eq!(ui.keys.minimized.party_match.rect, icon);
         assert!(ui.keys.take_commands().iter().any(|command| matches!(command, crate::ui_keys::UiCommand::InterfaceSound("itemsound.window_open"))));
+    }
+}
+
+/// Seven debuffs on a monster, 77 own effects, and the tooltip over a debuff.
+#[test]
+#[ignore]
+fn capture_target_debuffs_and_a_full_effect_bar_in_both_themes() {
+    use killer_world::WorldEvent;
+    use l2_net::game::{Buff, MagicEffectIcons, MyTargetSelected, interlude_target::TargetEffects};
+    let root = std::env::var_os("KILLER_CLIENT_DIR").unwrap();
+    let directory = std::env::var_os("KILLER_UI_AUDIT_DIR").unwrap();
+    let mut client = Client::open(Path::new(&root)).unwrap();
+    let tables = client.tables().unwrap();
+    let mut ui = GameUi::load(&mut client, (SIZE.0 as i32, SIZE.1 as i32)).unwrap();
+    let mut world = crate::characters::demo_world(glam::Vec3::ZERO, 0, 0);
+    crate::ui_keys::demo_fill(&mut world);
+    let monster = *world.entities.iter().find(|(_, entity)| matches!(entity.kind, killer_world::world::EntityKind::Npc { .. })).unwrap().0;
+    let effect = |skill_id, duration| Buff { skill_id, level: 1, duration };
+    world.apply_world(&WorldEvent::MyTargetSelected(MyTargetSelected { object_id: monster, color: 0 }));
+    world.apply_world(&WorldEvent::TargetEffects(TargetEffects {
+        object_id: monster,
+        effects: [(1263, 14), (1168, 27), (1164, 8), (1160, 119), (1069, 45), (1222, 3700), (1269, -1)].map(|(id, time)| effect(id, time)).to_vec(),
+    }));
+    world.apply_world(&WorldEvent::MagicEffectIcons(MagicEffectIcons {
+        effects: (0..75).map(|index| effect([1040, 1068, 1035, 1204, 271, 264, 1085][index % 7], 1200)).chain([effect(1263, 12), effect(1168, 30)]).collect(),
+    }));
+    let mut gpu = Headless::new(SIZE.0, SIZE.1).unwrap();
+    let mut bank = TextureBank::new();
+    for (name, data) in ui.texture_bank.textures() { bank.insert_shared(&name, data); }
+    let ctx = egui::Context::default();
+    let mut hud = ModernHud::default();
+    let mut painter = egui_wgpu::Renderer::new(gpu.renderer_mut().device(), wgpu::TextureFormat::Rgba8Unorm, Default::default());
+    let camera = Camera { eye: glam::vec3(0.0, -300.0, 0.0), target: glam::Vec3::ZERO, fov_x_deg: 60.0, near: 1.0, far: 5000.0 };
+    for modern in [false, true] {
+        ui.shortcut.modern = modern.then(Default::default);
+        let now = Instant::now();
+        let views = world_views(&world, Some(&tables), now);
+        ui.show_pet_window(&views);
+        for window in &mut ui.desktop.windows {
+            window.visible = matches!(window.id, WindowId::TARGET | WindowId::ABNORMAL_STATUS);
+            if window.id == WindowId::TARGET { (window.rect.x, window.rect.y) = (420, 20); }
+            if window.id == WindowId::ABNORMAL_STATUS { (window.rect.x, window.rect.y) = (20, 20); }
+        }
+        ui.sync_windows(&world, Some(&tables), now);
+        let entity = world.targeted().unwrap();
+        let target = crate::ui2d::target_view(&world, entity, "Monster".into(), Some(&tables));
+        let row = ui.desktop.window(killer_ui::target_effects::WINDOW_ID).unwrap().rect;
+        ui.mouse_move(row.x + 13, row.y + 13);
+        let native = ui.frame(&world, &[], &[], Some(&target), &views);
+        for quad in &native.quads { bank.texture(client.catalog(), &quad.texture); }
+        let pixels = if modern {
+            hud.capture_windows(&ui, &world, &[], Some(&target), &views);
+            hud.prepare_icons(&ctx, &ui, &mut client);
+            ctx.begin_pass(egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(SIZE.0 as f32, SIZE.1 as f32))),
+                ..Default::default()
+            });
+            hud.paint(&ctx, &ui, &world, &[], 1.0);
+            modern_pixels(&mut gpu, &mut painter, &ctx, ctx.end_pass(), SIZE, None).0
+        } else {
+            gpu.renderer_mut().set_ui(&native, &mut BankSource { bank: &mut bank, catalog: client.catalog() });
+            gpu.render(&camera, &Environment::default()).unwrap()
+        };
+        write_png(&Path::new(&directory).join(if modern { "target-debuffs-modern.png" } else { "target-debuffs-classic.png" }), SIZE.0, SIZE.1, &pixels).unwrap();
     }
 }
 
