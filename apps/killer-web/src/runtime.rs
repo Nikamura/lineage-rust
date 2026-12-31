@@ -1534,6 +1534,7 @@ impl Runtime {
         let Some(position)=self.world.me.as_ref().map(|me|me.position) else {return;};
         if self.picture_gone {return;}
         for name in self.neighbours.follow(position) {renderer.remove_tile(&name);}
+        if self.options.sees_beyond() {self.neighbours.look_ahead(position);}
         self.advance_tile_work(position,renderer);
         let drawn=self.neighbours.drawn(position,self.options.clipping.actor);
         for name in self.neighbours.tiles.keys().chain(std::iter::once(&self.tile)) {

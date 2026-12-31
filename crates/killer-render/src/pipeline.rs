@@ -241,7 +241,8 @@ impl MaterialGpu {
             zone: context.zone,
             lit: u32::from(pass.lit),
             light_after: pass.light_after.min(MAX_STAGES) as u32,
-            has_mask: u32::from(context.has_mask),
+            // 2: a layer of the ground with holes of its own, such as moss on a rock.
+            has_mask: if context.has_mask && context.kind == DrawKind::Terrain && material.transparent { 2 } else { u32::from(context.has_mask) },
             lightmap_slices: context.lightmap_slices,
             modulate_2x: u32::from(context.modulate_2x),
             fade: context.fade.unwrap_or([0.0; 2]),
@@ -668,6 +669,7 @@ mod tests {
             for (lightmap_slices, modulate_2x) in [(0, 0), (0, 1), (8, 0), (8, 1)] {
                 materials.push(MaterialGpu { kind, lightmap_slices, modulate_2x, ..plain });
             }
+            materials.push(MaterialGpu { kind, has_mask: 2, ..plain });
             materials.push(MaterialGpu { kind, has_mask: 1, alpha_test: 1, alpha_ref: 0.5, fade: [1.0, 2.0], ..two_stages(&plain, 2, 0, 5 << 4) });
         }
         let recipes: std::collections::HashSet<_> = materials.iter().map(Recipe::of).collect();

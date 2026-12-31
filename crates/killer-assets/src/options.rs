@@ -7,6 +7,8 @@ pub const ENV_INT_FIXTURE: &str = include_str!("env.int.txt");
 const RANGE_MIN: f32 = 1.0;
 const RANGE_MAX: f32 = 16.0;
 const RANGE_UNITS: f32 = 2048.0;
+/// The "Terrain" of the farthest view in the game's options.
+const FARTHEST_TERRAIN: f32 = 8.0;
 const FOG_LEVELS: usize = 5;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -142,9 +144,16 @@ impl ClientOptions {
         }
     }
 
+    /// The game's options end at `FARTHEST_TERRAIN`. A view beyond that moves the fog away with it.
     pub fn fog_range(&self) -> (f32, f32) {
         let level = fog_index(self.clipping.terrain, self.keep_min_frame_rate) - 1;
-        (self.fog.start[level] * RANGE_UNITS, self.fog.end[level] * RANGE_UNITS)
+        let beyond = if self.sees_beyond() { self.clipping.terrain.min(RANGE_MAX) / FARTHEST_TERRAIN } else { 1.0 };
+        (self.fog.start[level] * RANGE_UNITS * beyond, self.fog.end[level] * RANGE_UNITS * beyond)
+    }
+
+    /// Whether the view goes farther than the game's own options allow, so that more of the map must be there in time.
+    pub fn sees_beyond(&self) -> bool {
+        !self.keep_min_frame_rate && self.clipping.terrain > FARTHEST_TERRAIN
     }
 }
 
@@ -362,6 +371,12 @@ mod tests {
     fn the_fog_ranges_in_use_come_from_the_selected_index() {
         let options = ClientOptions::parse(OPTION_INI, L2_INI_RENDER, ENV_INT_FIXTURE);
         assert_eq!(options.fog_range(), (8192.0, 20480.0));
+        assert!(!options.sees_beyond());
+        let mut far = options.clone();
+        far.clipping.terrain = 12.0;
+        assert_eq!((far.fog_range(), far.sees_beyond()), ((12288.0, 30720.0), true));
+        far.keep_min_frame_rate = true;
+        assert_eq!((far.fog_range(), far.sees_beyond()), ((2048.0, 8192.0), false));
     }
 
     #[test]

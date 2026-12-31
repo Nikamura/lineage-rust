@@ -598,6 +598,17 @@ function guarded(target) {
     }});
 }
 
+// The last choice a viewer made beside the picture. The engine takes it between two frames, and not while a map loads.
+let viewerSettings=null;
+function takeViewerSettings() {
+    if (!viewerSettings || loading) return;
+    const {text,frameLimit}=viewerSettings;
+    viewerSettings=null;
+    client.set_frame_limit(frameLimit || 0);
+    try {client.set_viewer_settings(text);}
+    catch (error) {if (error instanceof WebAssembly.RuntimeError) throw error;console.warn('Settings:',error.message || error);}
+}
+
 function beginFrames(initialPreferences) {
     let preferences = initialPreferences;
     let settingsRevision = client.settings_revision();
@@ -610,6 +621,7 @@ function beginFrames(initialPreferences) {
         if (depth>0 || !pacer.due(time)) {requestAnimationFrame(frame);return;}
         try {
             const frameStarted=performance.now();
+            takeViewerSettings();
             client.frame(time / 1000);
             if (client.exchanged?.() && watching?.name) postMessage({type:'entered',name:watching.name});
             tiles?.poll();
@@ -690,7 +702,7 @@ function handle(data) {
         waiter?.(Boolean(data.files));
         return;
     }
-    if ((loading || returning) && !['resize','audioAvailable','audioEnded','upgrade'].includes(data.type)) return;
+    if ((loading || returning) && !['viewerSettings','resize','audioAvailable','audioEnded','upgrade'].includes(data.type)) return;
     try {
         if (data.type === 'audioAvailable') client.audio_available(data.value);
         else if (data.type === 'audioEnded') client.audio_ended(data.id);
@@ -715,6 +727,7 @@ function handle(data) {
         else if (data.type === 'focus') client.focus(data.focused);
         else if (data.type === 'interface') client.show_interface(data.value);
         else if (data.type === 'director') client.direct(data.value);
+        else if (data.type === 'viewerSettings') viewerSettings=data;
         else if (data.type === 'login') {
             const url = new URL(data.gateway);
             if (!['ws:','wss:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) throw new Error('Invalid gateway address');

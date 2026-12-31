@@ -175,6 +175,34 @@ impl Runtime {
         Ok(())
     }
 
+    /// Takes over a whole option file while the picture goes on. Only the page around a viewer's picture sends one.
+    pub fn apply_viewer_settings(&mut self,renderer: &mut Renderer,adapter: &wgpu::Adapter,text: &str) -> Result<(),String> {
+        let before=self.client.read_system_text("option.ini").map_err(|e|e.to_string())?;
+        self.client.write_system_text("option.ini",text).map_err(|e|e.to_string())?;
+        let option=parse_ini(text);
+        for (channel,key) in [(AudioChannel::Sound,"SoundVolume"),(AudioChannel::Music,"MusicVolume")] {
+            if let Some(volume)=option.get("Audio",key).and_then(|volume|volume.trim().parse::<f32>().ok()) {self.audio.set_volume(channel,volume.clamp(0.0,1.0));}
+        }
+        // Every step of a volume slider comes through here.
+        if crate::computer_options::same_but_for_volumes(&before,text) {return Ok(());}
+        let options=killer_assets::options::ClientOptions::load(&mut self.client).map_err(|e|e.to_string())?;
+        let size=(self.ui.desktop.size.0.max(1) as u32,self.ui.desktop.size.1.max(1) as u32);
+        let video=Video::load(&mut self.client,&options,renderer,adapter,size)?;
+        let detail=self.video.as_ref().map(Video::texture_detail);
+        let grass=self.options.render_deco!=options.render_deco || self.options.keep_min_frame_rate!=options.keep_min_frame_rate;
+        self.options=options;
+        if detail!=Some(video.texture_detail()) {self.texture_queue.change_detail(renderer,video.texture_detail());}
+        self.initialize_video(renderer,adapter,video)?;
+        if grass {
+            let viewer=self.world.me.as_ref().map_or(glam::Vec2::ZERO,|me|me.position.truncate());
+            self.grass_queue.replant(&self.neighbours,viewer,renderer);
+        }
+        // A map that is being built has the old options.
+        self.restart_tile(renderer);
+        self.client.catalog().release_files();
+        Ok(())
+    }
+
     pub fn sync_video_page(&mut self) {
         let open=self.ui.desktop.window(WindowId::OPTION).is_some_and(|window|window.visible);
         if let Some(video)=&mut self.video {

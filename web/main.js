@@ -6,7 +6,7 @@ import {config} from './config.mjs';
 import {BrowserAudio} from './audio.mjs';
 import {PointerDelta,TapFilter,TouchPointers,CursorBank,mobileControls,textTarget} from './pointer.mjs';
 import {isPasteShortcut} from './paste-key.mjs';
-import {savedState,keepState,pictureSize,followPicture} from './page-state.mjs';
+import {savedState,keepState,pictureSize,followPicture,viewerSettings,savedViewerOptions,keepViewerOptions} from './page-state.mjs';
 import {LoadingModel,LoadingView,LOBBY_STAGES,WORLD_STAGES,WATCH_STAGES} from './loading.mjs';
 import {attachTouchKeyboard,touchDevice} from './touch-keyboard.mjs';
 const canvas = document.querySelector('#game');
@@ -109,11 +109,19 @@ function tune(name) {
 }
 if (spectator) {
     let hiddenTimer=0,paused='';
+    const setViewer=chosen=>{
+        const options=keepViewerOptions(storage,chosen,touchDevice());
+        worker.postMessage({type:'viewerSettings',text:viewerSettings(options),frameLimit:options.frames});
+        tell({type:'options',value:options});
+    };
+    tell({type:'options',value:savedViewerOptions(storage,touchDevice())});
     addEventListener('message',({data,origin,source})=>{
         if (origin!==location.origin || source!==parent) return;
         if (data?.type==='interface' || data?.type==='director') {worker.postMessage({type:data.type,value:Boolean(data.value)});return;}
         // Who can be clicked. The page switches to them after `pick`.
         if (data?.type==='channels' && Array.isArray(data.names)) {worker.postMessage({type:'channels',names:data.names.filter(name=>typeof name==='string')});return;}
+        // Graphics and volumes, from the settings beside the picture. An empty choice goes back to the defaults.
+        if (data?.type==='options') {setViewer(data.value);return;}
         if (data?.type==='mute') {audio.mute(Boolean(data.value));return;}
         if (data?.type!=='watch' || typeof data.name!=='string') return;
         if (paused) paused=data.name; else if (data.name!==watching) tune(data.name);
@@ -145,7 +153,7 @@ function boot() {
     canvas.width = width;
     canvas.height = height;
     const surface = canvas.transferControlToOffscreen();
-    const saved = savedState(storage,spectator,document.querySelector('#hud-style').value,warn);
+    const saved = savedState(storage,spectator,document.querySelector('#hud-style').value,warn,touchDevice());
     const chronicle = new URLSearchParams(location.search).get('chronicle') || config.chronicle || '';
     mobile=!spectator && mobileControls(controls.value);
     if (mobile) {

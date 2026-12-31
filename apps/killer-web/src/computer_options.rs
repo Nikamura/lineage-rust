@@ -52,6 +52,28 @@ pub fn with_shadows(text: &str) -> Option<String> {
     Some(edit_ini(text, &edits))
 }
 
+/// Says in the player's option file that `with_distance` has been through it.
+const DISTANCE_MARK: (&str, &str) = ("Video", "FarOnComputers");
+/// The shortest and the longest "Terrain" of the game's options. The game ships with the first.
+const SHIPPED_RANGES: [(&str, f32); 4] = [("Terrain", 4.0), ("Actor", 4.0), ("StaticMesh", 2.0), ("StaticMeshLod", 4.0)];
+const FAR_RANGES: [(&str, f32); 4] = [("Terrain", 8.0), ("Actor", 6.0), ("StaticMesh", 4.0), ("StaticMeshLod", 6.0)];
+
+/// The option file with the farthest view the options offer instead of the nearest, or nothing if that has been done before.
+///
+/// Whoever has another distance has chosen it, and whoever went back to "Lower Detail" sees no farther than that allows.
+pub fn with_distance(text: &str) -> Option<String> {
+    let ini = parse_ini(text);
+    if ini.get(DISTANCE_MARK.0, DISTANCE_MARK.1).is_some() {
+        return None;
+    }
+    let shipped = |(key, shipped)| ini.get("ClippingRange", key).and_then(|range| range.trim().parse::<f32>().ok()) == Some(shipped);
+    let mut edits = vec![ConfigEdit::boolean(DISTANCE_MARK.0, DISTANCE_MARK.1, 1)];
+    if SHIPPED_RANGES.into_iter().all(shipped) {
+        edits.extend(FAR_RANGES.map(|(key, range)| ConfigEdit::new("ClippingRange", key, format!("{range:.6}"))));
+    }
+    Some(edit_ini(text, &edits))
+}
+
 /// Says in the player's option file that `with_sound` has been through it.
 const SOUND_MARK: (&str, &str) = ("Audio", "StartsWithSound");
 const SHIPPED_VOLUMES: [(&str, f32); 4] = [("SoundVolume", 0.0), ("MusicVolume", 0.005), ("WavVoiceVolume", 0.0), ("OggVoiceVolume", 0.0)];
@@ -94,9 +116,24 @@ pub fn mute_is_heeded(text: &str) -> Option<String> {
     Some(edit_ini(text, &edits))
 }
 
+/// Whether two option files of a viewer differ in nothing but how loud it is.
+pub fn same_but_for_volumes(a: &str,b: &str) -> bool {
+    fn rest(text: &str) -> impl Iterator<Item=&str> {
+        text.lines().filter(|line|!line.starts_with("SoundVolume=") && !line.starts_with("MusicVolume="))
+    }
+    rest(a).eq(rest(b))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_volume_alone_is_no_change_of_the_picture() {
+        let text="[ClippingRange]\r\nTerrain=8\r\n[Audio]\r\nSoundVolume=0.5\r\nMusicVolume=0.3\r\n";
+        assert!(same_but_for_volumes(text,&text.replace("0.5","0").replace("0.3","1")));
+        assert!(!same_but_for_volumes(text,&text.replace("=8","=12")));
+    }
 
     const MUTED: &str = "[Audio]\r\nSoundVolume=0.000000\r\nMusicVolume=0.005000\r\nWavVoiceVolume=0.000000\r\nOggVoiceVolume=0.000000\r\nAudioMuteOn=True\r\n\r\n[Video]\r\nGamma=1.0\r\n";
 
@@ -124,6 +161,19 @@ mod tests {
             assert_eq!(parse_ini(&once).get("Audio", &volume[..11]), parse_ini(&saved).get("Audio", &volume[..11]));
             assert_eq!(mute_is_heeded(&edit_ini(&once, &[ConfigEdit::boolean("Audio", "AudioMuteOn", 1)])), None, "a later tick stays");
         }
+    }
+
+    #[test]
+    fn everybody_sees_farther_once_unless_they_chose_a_distance() {
+        const NEAR: &str = "[ClippingRange]\r\nTerrain=4.000000\r\nActor=4.000000\r\nStaticMesh=2.000000\r\nStaticMeshLod=4.000000\r\nPawn=1.000000\r\n";
+        let ranges = |text: &str| ["Terrain", "Actor", "StaticMesh", "StaticMeshLod", "Pawn"].map(|key| parse_ini(text).get("ClippingRange", key).unwrap().parse::<f32>().unwrap());
+        let far = with_distance(NEAR).unwrap();
+        assert_eq!(ranges(&far), [8.0, 6.0, 4.0, 6.0, 1.0]);
+        assert_eq!(with_distance(&far), None);
+        let near_again = edit_ini(&far, &SHIPPED_RANGES.map(|(key, range)| ConfigEdit::new("ClippingRange", key, format!("{range:.6}"))));
+        assert_eq!(with_distance(&near_again), None, "a later choice stays");
+        let chosen = NEAR.replace("Terrain=4.0", "Terrain=6.0").replace("StaticMesh=2.0", "StaticMesh=3.0");
+        assert_eq!(ranges(&with_distance(&chosen).unwrap()), ranges(&chosen));
     }
 
     #[test]

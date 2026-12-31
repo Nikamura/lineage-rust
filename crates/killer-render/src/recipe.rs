@@ -88,6 +88,8 @@ pub struct Recipe {
     lightmap: bool,
     modulate_2x: bool,
     mask: bool,
+    /// The mask lets the holes of the texture be, instead of taking their place.
+    mask_holes: bool,
     fade: bool,
     alpha_test: bool,
 }
@@ -114,7 +116,8 @@ impl Recipe {
             light_after: (material.lit == 1 && material.light_after as usize <= count).then_some(material.light_after as u8),
             lightmap: matches!(kind, BSP | TERRAIN) && material.lightmap_slices != 0,
             modulate_2x: !matches!(kind, TERRAIN | ACTOR | SPRITE | PARTICLE | PROJECTOR) && material.modulate_2x != 0,
-            mask: material.has_mask == 1,
+            mask: material.has_mask != 0,
+            mask_holes: material.has_mask == 2,
             fade: material.fade[1] > 0.0,
             // No alpha is below a reference of zero.
             alpha_test: material.alpha_test == 1 && material.alpha_ref > 0.0,
@@ -199,7 +202,8 @@ impl Recipe {
             code += "    current = overlaid(current);\n";
         }
         if self.mask {
-            code += "    current.a = textureSampleBias(mask_texture, mask_sampler, input.mask_uv, DEFAULT_TEX_MIP_BIAS).a;\n";
+            let texture = if self.mask_holes { "current.a * " } else { "" };
+            let _ = writeln!(code, "    current.a = {texture}textureSampleBias(mask_texture, mask_sampler, input.mask_uv, DEFAULT_TEX_MIP_BIAS).a;");
         }
         if self.fade {
             code += "    current.a = current.a * deco_fade(input);\n";
@@ -349,6 +353,22 @@ mod tests {
         assert_eq!(bound(&material(DrawKind::Terrain)), [0]);
         assert_eq!(bound(&MaterialGpu { has_mask: 1, ..material(DrawKind::StaticMesh) }), [0]);
         assert_eq!(bound(&with_stages(DrawKind::Actor, &[stage(2, FACTOR, 0), stage(2, CUBE, CAMERA_REFLECTION), stage(5, 0, STREAM_1), stage(2, DIFFUSE, 0)])), [2]);
+    }
+
+    /// Goddard's rocks have a layer of moss. Its texture is black where there is none.
+    #[test]
+    fn a_mask_keeps_the_holes_of_a_transparent_layer_of_the_ground_only() {
+        let keeps = |kind, transparent| {
+            let mut material = texture_material("Pack.Tex");
+            material.transparent = transparent;
+            let context = DrawContext { ambient: Default::default(), kind, sun_affect: true, zone: 0, has_mask: true, lightmap_slices: 8, modulate_2x: true, fade: None, tint: None };
+            let code = Recipe::of(&MaterialGpu::new(&material, &material.passes[0], &context, 0.0)).fragment(false);
+            assert!(code.contains("mask_texture"));
+            code.contains("current.a * textureSampleBias(mask_texture")
+        };
+        assert!(keeps(DrawKind::Terrain, true));
+        assert!(!keeps(DrawKind::Terrain, false));
+        assert!(!keeps(DrawKind::Projector, true));
     }
 
     #[test]

@@ -429,6 +429,13 @@ impl WebClient {
         if let Some(runtime)=&mut self.runtime {runtime.show_interface=show;}
     }
 
+    /// The option file of somebody who watches, at once and for every map from here on.
+    pub fn set_viewer_settings(&mut self,text: &str) -> Result<(),JsValue> {
+        if let Some(runtime)=&mut self.runtime {return runtime.apply_viewer_settings(&mut self.renderer,&self.adapter,text).map_err(error);}
+        let mut client=killer_assets::client::Client::open(std::path::Path::new("/client")).map_err(error)?;
+        client.write_system_text("option.ini",text).map_err(error)
+    }
+
     /// Where a viewer put the windows, kept by the page apart from the settings of the game.
     pub fn viewer_layout(&self) -> String {self.runtime.as_ref().map_or(&self.viewer,|runtime|&runtime.viewer).to_text()}
 
@@ -802,11 +809,13 @@ impl WebClient {
         Ok(count)
     }
 
-    /// Gives this browser the options a computer starts with, once, and shadows to one that got them before shadows were among them.
+    /// Gives this browser the options a computer starts with, once, and to one that got them earlier what has been added since.
     pub fn start_sharp(&mut self) -> Result<(), JsValue> {
         let mut client = killer_assets::client::Client::open(std::path::Path::new("/client")).map_err(error)?;
         let saved = client.read_system_text("option.ini").map_err(error)?;
-        if let Some(text) = crate::computer_options::for_a_computer(&saved).or_else(|| crate::computer_options::with_shadows(&saved)) {
+        let sharp = crate::computer_options::for_a_computer(&saved).or_else(|| crate::computer_options::with_shadows(&saved));
+        let far = crate::computer_options::with_distance(sharp.as_deref().unwrap_or(&saved));
+        if let Some(text) = far.or(sharp) {
             client.write_system_text("option.ini", &text).map_err(error)?;
         }
         Ok(())
