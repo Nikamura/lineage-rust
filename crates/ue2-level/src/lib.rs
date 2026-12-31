@@ -73,7 +73,7 @@ pub struct Actor {
     pub movement_event: Option<String>,
     pub mover: Option<movers::Mover>,
     pub server_id: Option<i32>,
-    /// `bHidden`: `FilterActor` drops it.
+    /// `bHidden`: `FilterActor` drops it. The lights are hidden by default, whatever mesh the editor left on them.
     pub hidden: bool,
     /// `bStatic`: distributed by BSP leaf, never ticked by the level.
     pub is_static: bool,
@@ -291,6 +291,7 @@ fn actor(package: &Package, file: &[u8], export: usize, properties: &[Property<'
         _ => Vec::new(),
     };
     let class = exports.get(export).map(|export| package.class_name(export).to_owned()).unwrap_or_default();
+    let hidden_class = ["Light", "Spotlight", "NMovableSunLight"].iter().any(|light| class.eq_ignore_ascii_case(light));
     Ok(Actor {
         movement: movement::read(&class, properties, placement(properties)),
         l2_movement: movers::read_movement(package, &class, properties, placement(properties)),
@@ -322,7 +323,7 @@ fn actor(package: &Package, file: &[u8], export: usize, properties: &[Property<'
         owner: get("Owner").and_then(|p| p.object(package)).filter(|r| !matches!(r, ObjectRef::Null)).map(|r| package.object_name(r).to_owned()),
         use_owner_ambient: get("bUseOwnerAmbient").and_then(Property::bool).unwrap_or(false),
         lighting,
-        hidden: get("bHidden").and_then(Property::bool).unwrap_or(false),
+        hidden: get("bHidden").and_then(Property::bool).unwrap_or(hidden_class),
         is_static: get("bStatic").and_then(Property::bool).unwrap_or(false),
         ignored_range: get("bIgnoredRange").and_then(Property::bool).unwrap_or(false),
         time_reactor: get("bTimeReactor").and_then(Property::bool).unwrap_or(false).then(|| {

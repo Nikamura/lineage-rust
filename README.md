@@ -315,6 +315,14 @@ The page around `?watch=` can post `{type:'channels',names:[…]}` with everybod
 people, in the party window and in the picture, and a click or tap posts `{type:'pick',name}` back. Switching is up to the page.
 Without a list nobody can be clicked.
 
+## Settings while watching
+
+A viewer's graphics and sound are not the player's: `?watch=` ignores the saved `option.ini` and builds one from
+`{detail:'low'|'medium'|'high',distance:'near'|'normal'|'far'|'farthest',frames:0|60|30,sound:0–1,music:0–1}` (`web/page-state.mjs`).
+The page around it can post `{type:'options',value:{…}}`. The client replaces anything invalid or missing with its default, keeps the result
+in `killer.viewer-options`, applies it without a reload and posts `{type:'options',value}` back. It also posts that once at the start.
+An empty `value` resets everything.
+
 ## Project layout
 
 ```

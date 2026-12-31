@@ -25,6 +25,9 @@ test('cache namespace changes with original assets, options and compiled engine'
     const original=await cacheKey(files,'{"b":"2","a":"1"}','a','build');
     assert.equal(original,await cacheKey([...files].reverse(),'{"a":"1","b":"2"}','a','build'));
     assert.equal(original,await cacheKey(files,'{"a":"1","b":"2","windowsinfo.ini":"[7]"}','a','build'));
+    const options=(volume,terrain)=>cacheKey(files,JSON.stringify({'option.ini':`[Audio]\r\nSoundVolume=${volume}\r\n[ClippingRange]\r\nTerrain=${terrain}\r\n`}),'a','build');
+    assert.equal(await options(.5,8),await options(0,8));
+    assert.notEqual(await options(.5,8),await options(.5,12));
     for (const [source,settings,tile,build] of [
         [[['L2/maps/a.unr',{size:123,lastModified:6}],files[1]],'{"a":"1","b":"2"}','a','build'],
         [files,'{"a":"2","b":"2"}','a','build'],[files,'{"a":"1","b":"2"}','b','build'],

@@ -125,3 +125,29 @@ fn no_actor_of_the_143_tiles_is_a_visible_dt_sprite() {
     assert!(visible_sprites.is_empty(), "{visible_sprites:?}");
     assert!(seen.keys().all(|class| !matches!(class.as_str(), "Light" | "Camera" | "PlayerStart" | "PathNode" | "AmbientSound" | "ZoneInfo")) || seen["Light"].0 == seen["Light"].2);
 }
+
+/// A light may carry a mesh the editor left on it, as one in Goddard's smithy does. Every mover has a draw type of its own.
+#[test]
+#[ignore]
+fn every_mesh_the_client_draws_has_the_draw_type_of_a_mesh() {
+    use std::collections::{BTreeMap, HashMap};
+    const DT_STATIC_MESH: u8 = 8;
+    let root = PathBuf::from(std::env::var("KILLER_CLIENT_DIR").unwrap());
+    let mut client = Client::open(&root).unwrap();
+    let packages = load_packages(&mut client);
+    let mut classes: HashMap<String, (Option<u8>, Option<bool>)> = HashMap::new();
+    let mut wrong: BTreeMap<(String, Option<u8>, Option<bool>), Vec<String>> = BTreeMap::new();
+    let mut tiles: Vec<String> = std::fs::read_dir(root.join("maps")).unwrap()
+        .filter_map(|entry| entry.unwrap().file_name().to_str()?.strip_suffix(".unr").map(str::to_owned)).collect();
+    tiles.sort();
+    for tile in tiles {
+        let Ok(loaded) = client.load_level(&tile) else { continue };
+        for actor in loaded.level.actors.iter().filter(|actor| !actor.hidden && actor.static_mesh.is_some() && actor.class != "Mover") {
+            let (draw_type, hidden) = *classes.entry(actor.class.clone()).or_insert_with(|| effective(&packages, &actor.class).map_or((None, None), |class| (class.draw_type, class.hidden)));
+            if draw_type.is_some_and(|draw_type| draw_type != DT_STATIC_MESH) || hidden == Some(true) {
+                wrong.entry((actor.class.clone(), draw_type, hidden)).or_default().push(format!("{tile} {}", actor.name));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
+}

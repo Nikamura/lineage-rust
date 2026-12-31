@@ -142,6 +142,22 @@ impl NeighbourSet {
         purged
     }
 
+    /// Asks for one more tile while the window wants none: the nearest of those whose side of the tile somebody is on. The window
+    /// itself only asks 8192 u before the edge, which a view beyond the game's own shows as the end of the world. `attach`
+    /// keeps `MAX_NEIGHBOURS`, so none is asked for beyond that.
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub fn look_ahead(&mut self, position: Vec3) {
+        if self.running.is_some() || !self.jobs.is_empty() || self.window.pending().is_some() { return; }
+        if self.window.neighbours.len() >= killer_assets::tiles::window::MAX_NEIGHBOURS { return; }
+        let here = TileId::of(position.x, position.y);
+        let away = |tile: TileId| { let [x, y] = tile.center(); [(position.x - x).abs(), (position.y - y).abs()] };
+        let ahead = (-1..=1).flat_map(|dx| (-1..=1).map(move |dy| here.offset(dx, dy)))
+            .filter(|tile| away(*tile).into_iter().all(|distance| distance <= killer_assets::tiles::TILE_SIZE))
+            .filter(|tile| !self.is_loaded(*tile) && !self.failed.contains(tile) && self.postponed_until(*tile).is_none_or(|again| Instant::now() >= again))
+            .min_by(|a, b| away(*a).iter().sum::<f32>().total_cmp(&away(*b).iter().sum::<f32>()));
+        if let Some(tile) = ahead { self.jobs.push_back(Job::Load(tile)); }
+    }
+
     /// Queues the next ground that waits for its turn again.
     fn resume(&mut self, now: Instant) -> bool {
         let due = |(again, job): &(Instant, Job)| now >= *again && matches!(job, Job::Reseam(_));
@@ -527,6 +543,36 @@ mod tests {
         assert!(!set.brings(west), "what failed doesn't come");
         set.postpone(Job::Load(north));
         assert!(!set.brings(north) && set.expects(north, Instant::now()), "refused files have a wait of their own");
+    }
+
+    #[test]
+    fn a_far_view_asks_for_the_tiles_on_this_side_before_the_window_does() {
+        let main = TileId { x: 22, y: 22 };
+        let [cx, cy] = main.center();
+        let position = Vec3::new(cx + 3000.0, cy + 1000.0, 0.0);
+        let mut set = NeighbourSet::new(main, empty_level());
+        set.follow(position);
+        assert!(set.jobs.is_empty(), "the window waits for 8192 u");
+        for name in ["23_22", "22_23", "23_23"] {
+            set.look_ahead(position);
+            set.look_ahead(position);
+            assert!(set.jobs == [Job::Load(TileId::parse(name).unwrap())], "{name}, and only once");
+            set.jobs.clear();
+            set.attach(tile(name), position);
+            set.jobs.clear();
+        }
+        set.look_ahead(position);
+        assert!(set.jobs.is_empty(), "the other side is far enough away");
+        assert!(set.follow(position).is_empty(), "nothing of it is dropped again");
+        let west = Vec3::new(cx - 1000.0, cy + 1000.0, 0.0);
+        set.fail(TileId { x: 21, y: 22 });
+        set.look_ahead(west);
+        assert!(set.jobs == [Job::Load(TileId { x: 21, y: 23 })], "what failed isn't asked for");
+        set.jobs.clear();
+        set.attach(tile("21_23"), west);
+        set.jobs.clear();
+        set.look_ahead(west);
+        assert!(set.jobs.is_empty(), "there is room for no more");
     }
 
     #[test]

@@ -10,8 +10,9 @@ export async function digest(value) {
 }
 
 export async function cacheKey(files,settings,tile,build) {
-    // Where the windows are has no part in a map, and it changes with every window that is moved.
-    const options=Object.entries(JSON.parse(settings)).filter(([name])=>name!=='windowsinfo.ini').sort(([a],[b])=>compare(a,b));
+    // Where the windows are and how loud it is have no part in a map, and they change with every move of a window or a slider.
+    const options=Object.entries(JSON.parse(settings)).filter(([name])=>name!=='windowsinfo.ini').sort(([a],[b])=>compare(a,b))
+        .map(([name,text])=>[name,name==='option.ini' && typeof text==='string'?text.replace(/^\[Audio\][^[]*/mi,''):text]);
     return digest(JSON.stringify({format:1,build,tile,options,files:manifest(files)}));
 }
 

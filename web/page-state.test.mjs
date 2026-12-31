@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {savedState,keepState,pictureSize,followPicture,viewerSettings} from './page-state.mjs';
+import {savedState,keepState,pictureSize,followPicture,viewerOptions,keepViewerOptions} from './page-state.mjs';
 
 const OPTIONS='[Video]\r\nAntiAliasing=4\r\n\r\n[Game]\r\nIs2ExpandShortcutWnd=True\r\nNPCName=False\r\n\r\n[Audio]\r\nSoundVolume=0.300000\r\n';
 function browser(entries) {
@@ -12,18 +12,37 @@ const played=()=>browser({
     'killer.hud':'modern=true\nscale=2\n','killer.login':'secret','killer.frame-limit':'30','killer.viewer-layout':'large place 12 left 5 top 7\n',
 });
 
-test('a viewer starts with fixed windows, and the graphics and sound of the player',()=>{
+const option=(text,key)=>new RegExp(`^${key}=(.*)$`,'m').exec(text)?.[1].trim();
+
+test('a viewer starts with fixed windows and graphics and sound of their own, whatever the player set',()=>{
     const {storage,writes}=played();
     const state=savedState(storage,true,'classic');
-    const files=JSON.parse(state.settings);
+    const files=JSON.parse(state.settings),text=files['option.ini'];
     assert.deepEqual(Object.keys(files),['option.ini']);
-    assert.match(files['option.ini'],/AntiAliasing=4/);
-    assert.match(files['option.ini'],/SoundVolume=0\.300000/);
-    assert.match(files['option.ini'],/Is2ExpandShortcutWnd=False/);
-    assert.match(files['option.ini'],/NPCName=True/);
-    assert.equal(files['option.ini'].match(/\[Game\]/g).length,1);
-    assert.deepEqual([state.preferences,state.login,state.frameLimit,state.viewerLayout],['modern=false\n','',30,'large place 12 left 5 top 7\n']);
+    assert.deepEqual(['TextureDetail','IsKeepMinFrameRate','AntiAliasing','SoundVolume','AudioMuteOn','Terrain','NPCName','Is2ExpandShortcutWnd'].map(key=>option(text,key)),['0','False','2','0.500000','False','12.000000','True','False']);
+    for (const section of ['Video','Game','Audio','L2WaterEffect','ClippingRange']) assert.equal(text.split(`[${section}]`).length,2,section);
+    assert.deepEqual([state.preferences,state.login,state.frameLimit,state.viewerLayout],['modern=false\n','',0,'large place 12 left 5 top 7\n']);
     assert.deepEqual(writes,[]);
+});
+
+test('what a viewer chooses is kept, checked, and forgotten by a reset',()=>{
+    const {storage,values,writes}=played();
+    const chosen={detail:'low',distance:'farthest',frames:30,sound:0,music:1};
+    assert.deepEqual(keepViewerOptions(storage,chosen),chosen);
+    assert.deepEqual(writes,['killer.viewer-options']);
+    const state=savedState(storage,true,'classic'),text=JSON.parse(state.settings)['option.ini'];
+    assert.deepEqual([state.frameLimit,...['TextureDetail','Terrain','SoundVolume','MusicVolume'].map(key=>option(text,key))],[30,'2','16.000000','0.000000','1.000000']);
+    const defaults={detail:'high',distance:'far',frames:0,sound:.5,music:.3};
+    assert.deepEqual(keepViewerOptions(storage,{detail:'constructor',distance:7,frames:45,sound:'loud',music:-1}),defaults);
+    assert.deepEqual(keepViewerOptions(storage,{}),defaults);
+    assert.equal(values.has('killer.viewer-options'),false);
+});
+
+test('a phone starts with less',()=>{
+    const {storage}=browser({});
+    assert.deepEqual(viewerOptions(null,true),{detail:'low',distance:'near',frames:0,sound:.5,music:.3});
+    assert.equal(option(JSON.parse(savedState(storage,true,'classic',undefined,true).settings)['option.ini'],'Terrain'),'4.000000');
+    assert.equal(viewerOptions({distance:'normal'},true).distance,'normal');
 });
 
 test('nothing of the player is written while watching',()=>{
@@ -48,9 +67,11 @@ test('a player keeps everything as before, and no layout for watching',()=>{
 
 test('a browser without storage and damaged settings still start',()=>{
     const warnings=[],storage=()=>{throw new Error('blocked');};
-    for (const spectator of [true,false]) assert.equal(savedState(storage,spectator,'classic',text=>warnings.push(text)).settings,'{}');
+    assert.equal(savedState(storage,false,'classic',text=>warnings.push(text)).settings,'{}');
+    assert.match(savedState(storage,true,'classic',text=>warnings.push(text)).settings,/TextureDetail=0/);
     assert.equal(warnings.length,1);
-    for (const text of ['','{','null','[]','{"option.ini":5}']) assert.equal(viewerSettings(text),'{}');
+    assert.equal(keepViewerOptions(storage,{detail:'low'}).detail,'low');
+    for (const text of ['','{','null','[]','5']) assert.equal(savedState(browser({'killer.viewer-options':text}).storage,true,'classic').frameLimit,0);
 });
 
 test('the picture follows the size and the density of the page',()=>{
